@@ -515,7 +515,7 @@ function allocateCache(m: ScanCacheManifest, start: number, total: number) {
     && Number.isSafeInteger(m.count) && Number.isSafeInteger(m.capacity) && m.count >= 0 && m.capacity >= m.count
     && record(m.meta) && record(m.bundles), "invalid manifest");
   const table: TransferableArrayData = { count: m.count, capacity: m.capacity, meta: m.meta, bundles: {} };
-  const parts: CachePart[] = [];
+  const parts: (CachePart & { bundle: string })[] = [];
   let next = start;
   for (const [name, { def, meta, channels }] of Object.entries(m.bundles)) {
     checkCache(name !== "__proto__" && record(meta) && record(def.channels) && record(channels)
@@ -529,7 +529,7 @@ function allocateCache(m: ScanCacheManifest, start: number, total: number) {
         && info.offset === next && next + info.length <= total, "invalid channel");
       const a = new format.array(m.capacity * format.components);
       arrays[key] = a;
-      parts.push({ offset: next, bytes: new Uint8Array(a.buffer) });
+      parts.push({ bundle: name, offset: next, bytes: new Uint8Array(a.buffer) });
       next += info.length;
     }
     table.bundles[name] = { def, meta, channels: arrays };
@@ -544,12 +544,32 @@ type CacheOptions = Partial<CacheIdentity> & Pick<Options, "onProgress"> & {
   signal?: AbortSignal; concurrency?: number; sliceBytes?: number;
 };
 
-export async function loadScanCache(url: string, {
+/** A scan whose base channels are filled. `rest` is there while its view-dependent color is still being read. */
+export type StagedScan = { data: SplatData; rest?: { bundle: string; loaded: Promise<void> } };
+
+export async function loadScanCache(url: string, options: CacheOptions = {}): Promise<SplatData> {
+  return (await readScanCache(url, options, Infinity)).data;
+}
+
+/**
+ * Open a saved copy as soon as everything but the view-dependent color (SH) is in. SH is read behind it into the same
+ * arrays, and rest.loaded settles once it is complete. A copy with less than restMin bytes of SH is read whole.
+ */
+export function openScanCache(url: string, { restMin = 64 * 1024 * 1024, ...options }: CacheOptions & { restMin?: number } = {}) {
+  return readScanCache(url, options, restMin);
+}
+
+async function readScanCache(url: string, {
   signal, onProgress, concurrency = 8, sliceBytes = 64 * 1024 * 1024, stamp, formatKey,
-}: CacheOptions = {}): Promise<SplatData> {
+}: CacheOptions, restMin: number): Promise<StagedScan> {
   const stop = new AbortController();
   const active = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
   let total = 0;
+  function fail(error: unknown): never {
+    stop.abort();
+    signal?.throwIfAborted();
+    throw Error("scanCache: unusable " + (error instanceof Error ? error.message : String(error)));
+  }
   async function fill(offset: number, bytes: Uint8Array) {
     active.throwIfAborted();
     const { body, totalBytes } = await fetchPlyRange(url, offset, offset + bytes.length - 1, active);
@@ -587,31 +607,41 @@ export async function loadScanCache(url: string, {
     checkCache((stamp === undefined || manifest.stamp === stamp) && (formatKey === undefined || manifest.formatKey === formatKey),
       "stale copy");
     const { data, parts } = allocateCache(manifest, start, total);
-    function* slices() {
-      for (const { offset, bytes } of parts) {
-        for (let i = 0; i < bytes.length; i += sliceBytes) {
-          yield { offset: offset + i, bytes: bytes.subarray(i, i + sliceBytes) };
+    let done = start;
+    async function read(group: CachePart[]) {
+      function* slices() {
+        for (const { offset, bytes } of group) {
+          for (let i = 0; i < bytes.length; i += sliceBytes) {
+            yield { offset: offset + i, bytes: bytes.subarray(i, i + sliceBytes) };
+          }
         }
       }
-    }
-    const pending = slices();
-    let done = start;
-    async function run() {
-      for (const slice of pending) {
-        await fill(slice.offset, slice.bytes);
-        active.throwIfAborted();
-        done += slice.bytes.length;
-        onProgress?.(done / total);
+      const pending = slices();
+      async function run() {
+        for (const slice of pending) {
+          await fill(slice.offset, slice.bytes);
+          active.throwIfAborted();
+          done += slice.bytes.length;
+          onProgress?.(done / total);
+        }
       }
+      const count = group.reduce((sum, p) => sum + Math.ceil(p.bytes.length / sliceBytes), 0);
+      await Promise.all(Array.from({ length: Math.min(count, concurrency) }, run));
+      active.throwIfAborted();
+      return count;
     }
-    const count = parts.reduce((sum, p) => sum + Math.ceil(p.bytes.length / sliceBytes), 0);
-    await Promise.all(Array.from({ length: Math.min(count, concurrency) }, run));
-    active.throwIfAborted();
-    if (!count) onProgress?.(1);
-    return data;
+    // Find SH by its bundle. Its place in the file is not part of the format.
+    const bundle = Sh.find(data.bundles)?.name;
+    const rest = parts.filter(p => p.bundle === bundle);
+    if (bundle === undefined || rest.reduce((sum, p) => sum + p.bytes.length, 0) < restMin) {
+      if (!await read(parts)) onProgress?.(1);
+      return { data };
+    }
+    await read(parts.filter(p => p.bundle !== bundle));
+    const loaded = read(rest).then(() => {}, fail);
+    loaded.catch(() => {}); // It can fail before the caller has the promise.
+    return { data, rest: { bundle, loaded } };
   } catch (error) {
-    stop.abort();
-    signal?.throwIfAborted();
-    throw Error("scanCache: unusable " + (error instanceof Error ? error.message : String(error)));
+    return fail(error);
   }
 }

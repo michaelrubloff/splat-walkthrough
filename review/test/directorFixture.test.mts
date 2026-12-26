@@ -7,10 +7,11 @@ import { join } from "node:path";
 import { buildFilm } from "../src/film.mts";
 import { pathToFileURL } from "node:url";
 import {
-  DIRECTOR_ENGINE_KEY, DIRECTOR_FIXTURE, RADIX_FIXTURE, SPARK_FIXTURE, directorFixture, removeTempProject, tempProject,
+  DIRECTOR_ENGINE_KEY, DIRECTOR_FIXTURE, RADIX_FIXTURE, SLOW, SPARK_FIXTURE, WAIT_MS, directorFixture, removeTempProject,
+  tempProject,
 } from "./helpers.mts";
 
-const TEST_TIMEOUT = { timeout: 60_000 };
+const TEST_TIMEOUT = SLOW;
 
 test("the director fixture builds a film with every row the timeline work needs", TEST_TIMEOUT, async () => {
   const dir = await directorFixture();
@@ -35,10 +36,10 @@ test("the director fixture builds a film with every row the timeline work needs"
     assert.match(portals.segments[1].detail ?? "", /^crossed at /, "the walk goes through the open ring");
     assert.ok(film.track.fx !== undefined, "track.fx is defined");
     assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
-    const fx = spawnSync(process.execPath, [join(dir, "scripts", "fxcheck.mts")], { cwd: dir, encoding: "utf8", timeout: 50_000 });
+    const fx = spawnSync(process.execPath, [join(dir, "scripts", "fxcheck.mts")], { cwd: dir, encoding: "utf8", timeout: WAIT_MS });
     assert.equal(fx.status, 0, `fxcheck failed:\n${fx.stdout}\n${fx.stderr}`);
     // the command the fixture README gives, on the copy
-    const pc = spawnSync(process.execPath, ["scripts/portalcheck.mts"], { cwd: dir, encoding: "utf8", timeout: 50_000 });
+    const pc = spawnSync(process.execPath, ["scripts/portalcheck.mts"], { cwd: dir, encoding: "utf8", timeout: WAIT_MS });
     assert.equal(pc.status, 0, `portal check failed:\n${pc.stdout}\n${pc.stderr}`);
     assert.match(pc.stdout, /PASS/, "portalcheck prints PASS");
   } finally {
@@ -89,7 +90,7 @@ test("a test process that changes a tracked fixture file fails, whatever its tes
   const helpers = pathToFileURL(join(import.meta.dirname, "helpers.mts")).href;
   const run = (code: string) => spawnSync(process.execPath, ["--input-type=module", "-e",
     `import { guardFixtures } from ${JSON.stringify(helpers)}; import fs from "node:fs"; process.chdir(${JSON.stringify(root)});
-     guardFixtures(${JSON.stringify(root)}); ${code}`], { encoding: "utf8", timeout: 20_000 });
+     guardFixtures(${JSON.stringify(root)}); ${code}`], { encoding: "utf8", timeout: WAIT_MS });
   assert.equal(run('fs.writeFileSync("room/out/log", "more"); fs.writeFileSync("room/public/scene.ply", "scan");').status, 0);
   const changed = run('fs.writeFileSync("room/public/scene.ply", "scan changed");');
   assert.equal(changed.status, 1);

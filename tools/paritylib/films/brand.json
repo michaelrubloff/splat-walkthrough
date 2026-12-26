@@ -1,0 +1,26 @@
+{
+  "PLACEHOLDER": "Every text and color in this file is a placeholder. Replace it from the real identity of the place or organization before the first review ([brand-research], story.md 9). Never present it as a design.",
+  "eyebrow": "PLACEHOLDER: the place",
+  "title": [
+    "Placeholder headline:",
+    "the film's promise."
+  ],
+  "titleIn": 0.3,
+  "titleOut": 3.8,
+  "lower": "PLACEHOLDER: place name · captured <month year>",
+  "lowerIn": 4.0,
+  "lowerOut": 7.5,
+  "endCardS": 5.0,
+  "colors": {
+    "ground": "#111418",
+    "accent": "#8FA3B8",
+    "light": "#E8ECF0",
+    "body": "#D2D8DE",
+    "white": "#FFFFFF"
+  },
+  "card": {
+    "lead": "PLACEHOLDER: the place",
+    "pre": "captured with",
+    "wordmark": "PLACEHOLDER"
+  }
+}

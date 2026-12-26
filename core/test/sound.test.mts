@@ -258,7 +258,7 @@ test("nothing that draws imports the sound code", { timeout: 30000 }, async t =>
     mkdirSync(join(dir, "src/generated"), { recursive: true });
     for (const name of ["scene.json", "generated"]) cpSync(join(RADIX_FIXTURE, "src", name), join(dir, "src", name), { recursive: true });
     const { metafile } = await build({ entryPoints: [join(dir, entry)], bundle: true, write: false, outdir: join(dir, "o"), metafile: true,
-      format: "esm", jsx: "automatic", packages: "external", logLevel: "silent" });
+      format: "esm", jsx: "automatic", packages: "external", loader: { ".woff2": "dataurl" }, logLevel: "silent" });
     const inputs = Object.keys(metafile.inputs);
     assert.ok(inputs.some(f => /blocking\.ts$/.test(f)), adapter);
     assert.deepEqual(inputs.filter(f => /sound(State)?\.ts$/.test(f)), [], adapter);

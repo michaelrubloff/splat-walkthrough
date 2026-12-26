@@ -69,7 +69,8 @@ export const GFX: GfxConfig = {
   // touch blue; full sun is 1). Compare a still with and without (debug.noGfx) before trusting it.
   light: { exposure: 1, wb: [1, 1, 1] },
   textured: true,
-  // Google Fonts families (the brand's) and the weights to draw with; the render stops if one cannot be loaded
+  // Google Fonts families (the brand's) and the weights to draw with; the render stops if one cannot be loaded.
+  // Archivo and Source Sans 3 ship in src/fonts/; any other family needs the network at every render
   fonts: { head: "Archivo", headWeight: 800, body: "Source Sans 3", bodyWeight: 500 },
   colors: { plate: BRAND.colors.ground, accent: BRAND.colors.accent, ink: BRAND.colors.light, inkDim: BRAND.colors.body },
 };

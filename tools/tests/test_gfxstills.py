@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime
@@ -425,3 +426,65 @@ class GfxStillsTests(unittest.TestCase):
         self.assertIn(f"sheet {self.out} (12 tiles)", lines)
         self.assertCountEqual(self.pc_frames, [*range(10, 20), 17])
         self.assertTrue(self.marker.exists())
+
+    def placement_run(self, content, *options, scan=None):
+        """One done tile and its off state, with a placement file and a stand-in for the scan."""
+        folder = self.root / "tools/out/gfx"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "placement.json").write_text(content, encoding="utf-8")
+        scene = types.ModuleType("scene")
+        scene.world = scan or (lambda min_op: {k: np.zeros(0) for k in ("x", "h", "z", "op")} | {"col": np.zeros((0, 3))})
+        (self.root / "tools/props_noaudio.json").write_text("{}")
+        with patch.dict(sys.modules, scene=scene), patch.object(self.tool.ff, "node_cli", return_value=["node", "cli.js"]):
+            lines = self.run_tool("remotion", [tile("done", 4), tile("off", 4, False)], *options, renderer=self.remotion_png)
+        return lines, (folder / "sheet.jpg").read_bytes(), sorted(p.name for p in folder.glob("*.jpg"))
+
+    @staticmethod
+    def remotion_png(cmd, **kwargs):
+        # cmd: ... "Walkthrough", <folder>, "--sequence", ...
+        folder = Path(cmd[cmd.index("Walkthrough") + 1])
+        folder.mkdir()
+        Image.new("RGB", (480, 270), (120, 40, 40) if folder.name == "set-0" else (40, 40, 120)).save(folder / "0.png")
+
+    PLACED = dict(name="sign", kind="sign", mode="hang", frame=4, dir=[0, 1, 0], facing=[0, 0, 1], lens=[0, 1, 4], gap=None,
+                  points=[dict(label="rod", gap=None)], contacts=[dict(label="rod", at=[0, 2, 0], pixel=[960, 100])],
+                  outline=[[[900, 100], [1000, 100]]], world=[[[0, 2, 0], [1, 2, 0]]])
+
+    def test_placement_sheet_beside_an_unchanged_contact_sheet(self):
+        data = json.dumps(dict(size=[1920, 1080], items=[self.PLACED]))
+        plain, before, names = self.placement_run(data)
+        self.assertEqual(names, ["sheet.jpg"])
+        folder = self.root / "tools/out/gfx"
+        for stale in ("placement.jpg", "placement-2.jpg", "placement-mine.jpg"):
+            (folder / stale).write_bytes(b"old")
+        lines, after, names = self.placement_run(data, "--placement", "tools/out/gfx/placement.json")
+        self.assertEqual(after, before)
+        self.assertEqual(names, ["placement-mine.jpg", "placement.jpg", "sheet.jpg"])
+        self.assertEqual(lines, [*plain, "placement sheet tools/out/gfx/placement.jpg (1 piece)"])
+        with Image.open(folder / "placement.jpg") as sheet:
+            self.assertEqual(sheet.width, 1600)
+            # The picture with graphics on, not the off state.
+            self.assertGreater(sheet.getpixel((20, 200))[0], sheet.getpixel((20, 200))[2])
+
+    def test_a_bad_placement_file_or_scan_leaves_the_contact_sheet(self):
+        good = json.dumps(dict(size=[1920, 1080], items=[self.PLACED]))
+        plain, before, _ = self.placement_run(good)
+
+        def no_scan(min_op):
+            sys.exit("no scan\nhere")
+        for content, scan in (("{", None), ("[]", None), (json.dumps(dict(size=[0, 0], items=[self.PLACED])), None), (good, no_scan)):
+            with self.subTest(content=content[:12], scan=scan):
+                (self.root / "tools/out/gfx/placement.jpg").write_bytes(b"old")
+                lines, after, names = self.placement_run(content, "--placement", "tools/out/gfx/placement.json", scan=scan)
+                self.assertEqual((after, names), (before, ["sheet.jpg"]))
+                self.assertEqual(lines[:-1], plain)
+                self.assertRegex(lines[-1], "^placement sheet (not made|leaves out sign): ")
+        self.assertEqual(lines[-1], "placement sheet not made: no scan here")
+
+    def test_a_stop_signal_while_the_placement_sheet_is_made_still_stops(self):
+        def stopped(min_op):
+            sys.exit(143)
+        with self.assertRaises(SystemExit) as caught:
+            self.placement_run(json.dumps(dict(size=[1920, 1080], items=[self.PLACED])), "--placement",
+                               "tools/out/gfx/placement.json", scan=stopped)
+        self.assertEqual(caught.exception.code, 143)

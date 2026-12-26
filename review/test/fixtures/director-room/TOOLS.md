@@ -36,6 +36,7 @@ src/phone.ts           the renderer: Radix splats on WebGPU (WebGL2 fallback), p
 src/camera-sim.ts      the sensor (rolling shutter, motion blur, distortion) and ISP (exposure, sharpening, noise) shaders (and camera-sim.tsl.ts for Radix)
 src/glow.tsl.ts        the sky backdrop and keyed half-float bloom pass for Radix
 src/plyStream.ts       streaming reader for very large PLY captures;  src/capturePick.ts  grid-indexed ray picking
+src/scanStage.ts       uploads a saved scan's view-dependent color in slices after its first picture (review window)
 src/room.ts            the room frame and the blocking types;  src/floor.ts  the floor under any point
 src/places.ts          a film of several places: each place unfolded into the first one's world through its portal
 src/portalState.ts     the portals' state at any time, from the walk alone: ring radius, which place the lens is in
@@ -104,6 +105,8 @@ tools/gfxstills.py --tiles-file <f> --out tools/out/gfx/sheet.jpg
                                       batches sparse frames in request order with original film inputs. gfx-add writes
                                       the tiles to tools/out/gfx/tiles.json (--tiles <json> takes them inline).
                                       Use --expect-only for the time estimate without rendering.
+                                      --placement tools/out/gfx/placement.json also draws placement.jpg from the same
+                                      stills: outline, crop and side cut for each piece (gfx-add passes it).
 tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
 tools/wallat.py U,V,Y --toward U,V    the wall at a clicked point: which way it faces, how wide and how high it is flat
 tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
