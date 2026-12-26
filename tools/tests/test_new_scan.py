@@ -136,6 +136,18 @@ class NewScanFromTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
+    def test_a_reduced_preview_copy_is_refused_before_anything_is_made(self):
+        names = "x y z opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3 f_dc_0 f_dc_1 f_dc_2".split()
+        copy = self.folder / "copy.ply"
+        copy.write_bytes(b"ply\nformat binary_little_endian 1.0\n"
+                         b"comment splat-walkthrough preview copy, not for final renders\nelement vertex 0\n"
+                         + "".join(f"property float {n}\n" for n in names).encode() + b"end_header\n")
+        result = subprocess.run([sys.executable, "-I", ROOT / "tools/new_scan.py", "--name", "Film", "--ply", copy],
+                                text=True, capture_output=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("reduced preview copy", result.stderr)
+        self.assertEqual([p.name for p in self.folder.iterdir() if p.is_dir()], [])
+
     def test_generated_project_typechecks(self):
         review = ROOT / "review"
         tsc = review / "node_modules/typescript/bin/tsc"

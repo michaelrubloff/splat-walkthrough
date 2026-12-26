@@ -11,7 +11,7 @@ export type GpuFacts = {
   memoryUsedMiB: number | null;
   memoryFreeMiB: number | null;
   unified: boolean;
-  source: "nvidia-smi" | "macos" | "unknown";
+  source: "nvidia-smi" | "macos" | "windows" | "unknown";
 };
 
 export type MachineFacts = {

@@ -16,6 +16,7 @@ import {
   parseProgressLine,
   UNKNOWN_ENGINE_REASON,
 } from "./renderPlan.mts";
+import { childPath, renderPythonAdvice, renderPythonChoice, type RenderPythonDeps } from "./renderPython.mts";
 import type {
   MachineFacts,
   RenderChoiceId,
@@ -170,6 +171,7 @@ export type RenderRunnerDeps = {
   exitFinalizeDelayMs?: number;
   now?: () => number;
   platform?: string;
+  python?: RenderPythonDeps;
 };
 
 export type StartRenderResult =
@@ -651,7 +653,8 @@ export const createRenderRunner = (
 
   const plan = async (film: FilmDoc, look?: string): Promise<RenderPlan> => {
     const machine = await machineFn(root);
-    return computeProjectRenderPlan(root, film, machine, { look, reservedOutputs: abandonedOutputs });
+    const python = renderPythonChoice(root, machine.platform, deps?.python).exe;
+    return computeProjectRenderPlan(root, film, machine, { look, python, reservedOutputs: abandonedOutputs });
   };
 
   const start = async (
@@ -734,6 +737,9 @@ export const createRenderRunner = (
         detached: platform !== "win32",
         windowsHide: true,
       };
+      const env = deps?.python?.env ?? process.env;
+      const path = childPath(renderPlan.machine.platform, env.PATH);
+      if (path !== env.PATH) spawnOpts.env = { ...env, PATH: path };
       const child = spawnFn(chosen.command.command, chosen.command.args, spawnOpts);
       const trackedPid = typeof child.pid === "number" && child.pid > 0 ? child.pid : null;
       if (trackedPid !== null && spawnFn === defaultSpawn) {
@@ -836,6 +842,9 @@ export const createRenderRunner = (
         }
 
         if (spawnErr) {
+          const python = renderPythonChoice(root, renderPlan.machine.platform, deps?.python);
+          const missing = (spawnErr as NodeJS.ErrnoException).code === "ENOENT" && chosen.command?.command === python.exe;
+          const reason = missing ? renderPythonAdvice(python, renderPlan.machine.platform) : spawnErr.message;
           pushLastLine(job, spawnErr.message);
           cleanupPartialOutputs(job.absOutPath);
           broadcast({
@@ -844,7 +853,7 @@ export const createRenderRunner = (
             label: job.label,
             engine: job.engine,
             outputFile: job.outputFile,
-            message: spawnErr.message,
+            message: reason,
             exitCode: null,
             lastLines: [...job.lastLines],
             elapsedSeconds,
