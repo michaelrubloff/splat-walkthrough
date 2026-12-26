@@ -261,6 +261,40 @@ class NewScanFromTests(unittest.TestCase):
                     self.assertEqual((dest / "src/generated" / filename).read_text(encoding="utf-8"), placeholder)
 
 
+    def make_source_with(self, scene, *names):
+        src = self.make_calibrated_source()[0]
+        for name in names:
+            (src / "public" / name).write_bytes(name.encode())
+        path = src / "src/scene.json"
+        path.write_text(json.dumps(json.loads(path.read_text(encoding="utf-8")) | scene), encoding="utf-8")
+        return src
+
+    def test_from_links_the_sky_and_further_places(self):
+        names = ["scene_sky.ply", "chambers.ply", "chambers_sky.ply"]
+        src = self.make_source_with({"sky": names[0], "places": [{"name": "chambers", "file": names[1], "sky": names[2]}]},
+                                    *names)
+        out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
+        for name in names:
+            self.assertTrue((self.folder / "Second/public" / name).samefile(src / "public" / name), name)
+        self.assertNotIn("Warning: public/", out)
+
+    def test_from_warns_about_a_missing_sky_and_never_follows_a_path(self):
+        (self.folder / "outside.ply").write_bytes(b"outside")
+        src = self.make_source_with({"sky": "scene_sky.ply", "places": [{"name": "b", "file": "../../outside.ply"}]})
+        out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
+        self.assertEqual(sorted(p.name for p in (self.folder / "Second/public").iterdir()), ["scene.ply"])
+        self.assertEqual(out.count("Warning: public/"), 2)
+        self.assertIn("tools/addplace.py --sky", out)
+        self.assertEqual((self.folder / "outside.ply").stat().st_nlink, 1)
+
+    def test_from_without_a_sky_links_only_the_scan(self):
+        src = self.make_calibrated_source()[0]
+        (src / "public/scene_old.ply").write_bytes(b"old")
+        out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
+        self.assertEqual([p.name for p in (self.folder / "Second/public").iterdir()], ["scene.ply"])
+        self.assertNotIn("Warning: public/", out)
+        self.assertEqual((self.folder / "Second/src/scene.json").read_bytes(), (src / "src/scene.json").read_bytes())
+
     def save_splat(self, src, *, moved=False, place=0, sky=None, name="Source_night_3s_v1.ply", **changes):
         """A PLY and its record, as core/scripts/save-splat.mts writes them."""
         saved = self.folder / name
@@ -407,6 +441,23 @@ class NewScanFromTests(unittest.TestCase):
         saved = self.save_splat(src, name="Second.ply", place=1, effects=effects)
         self.assertIn("EFFECTS[0] (night)", self.run_new_scan("--name", "Second", "--from", src, "--ply", saved).stdout)
         self.assertNotIn("EFFECTS[0]", self.run_new_scan("--name", "Starter", "--ply", saved).stdout)
+
+    def test_saved_look_resets_exposure_and_keeps_further_places_even_if_its_sky_is_lost(self):
+        place = {"name": "chambers", "file": "chambers.ply", "sky": "chambers_sky.ply"}
+        src = self.make_source_with({"sky": "scene_sky.ply", "skyNear": 700, "places": [place]},
+                                    "scene_sky.ply", place["file"], place["sky"])
+        saved = self.save_splat(src, sky=b"recolored sky")
+        saved.with_name(saved.stem + "_sky.ply").unlink()
+        out = self.run_new_scan("--name", "Second", "--from", src, "--scan", saved).stdout
+        dest = self.folder / "Second"
+        self.assertRegex(out, "WARNING: .*no sky")
+        scene = json.loads((dest / "src/scene.json").read_text(encoding="utf-8"))
+        self.assertFalse({"sky", "skyNear"} & scene.keys())
+        self.assertFalse((dest / "public/scene_sky.ply").exists())
+        self.assertEqual(scene["places"], [place])
+        for name in (place["file"], place["sky"]):
+            self.assertTrue((dest / "public" / name).samefile(src / "public" / name))
+        self.assertEqual(self.generated_of("Second")["exposure.json"], new_scan.GENERATED_PLACEHOLDERS["exposure.json"])
 
 
 class ScanFormatTests(unittest.TestCase):

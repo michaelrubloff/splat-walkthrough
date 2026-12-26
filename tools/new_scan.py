@@ -34,9 +34,11 @@ usage: python -I new_scan.py --name <scan> --scan <capture> [--lod <n>] [--engin
               shared files must stay identical: [multi-film]); its blocking, script and branding come along to rewrite.
               When --ply is the same scan as the source's public/scene.ply, its room calibration (src/scene.json) and
               src/generated/ files (afdepth.json, floor.json, floors.json, exposure.json, survey.json) are kept; when
-              the scan differs, neutral placeholders are written with a warning. A look saved from that scan
-              (tools/save_splat.py) keeps src/scene.json and the floor maps, and autofocus if no splat moved. Its sky
-              comes along too. The effects that are already in that scan are named: remove them from the copy.
+              the scan differs, neutral placeholders are written with a warning.
+              For the same scan, --from links the sky and further places and copies public/air.json if present.
+              A look saved from that scan (tools/save_splat.py) keeps src/scene.json and the floor maps, and autofocus
+              if no splat moved. Its sky comes along too. The effects that are already in that scan are named:
+              remove them from the copy.
               The copy keeps that project's engine. (For a project's walk in another engine, make a project for that
               engine without --from and give it the walk: node scripts/export-track.mts --from <project>.)
   --tts-venv  a Python venv with kokoro-onnx, soundfile, scipy and faster-whisper, linked as .venv-tts (432 MB; one is
@@ -62,7 +64,7 @@ from pathlib import Path
 # Isolated Python leaves the script directory off the import path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deps
-from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, starter_entries, with_package_name
+from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, is_plain_name, scene_scans, starter_entries, with_package_name
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core/tools"))
 import scanin
 
@@ -241,6 +243,31 @@ def link_scan_cache(src, dest):
             os.link(file, target / file.name)
     except OSError:
         pass  # Optional speed-up. The review window can always decode the PLY.
+
+
+def link_scene_files(src, dest, skip_first_sky=False):
+    """Hard-link the sky and the further places that the kept src/scene.json names."""
+    try:
+        scene = json.loads((Path(src) / "src/scene.json").read_text(encoding="utf-8-sig"))
+        named = list(scene_scans(scene))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return  # the engine reports a broken scene.json
+    for place, key, name in named:
+        if skip_first_sky and not place:
+            continue
+        problem = "it is not a plain file name in public/"
+        if is_plain_name(name):
+            source, target = Path(src) / "public" / name, Path(dest) / "public" / name
+            if os.path.lexists(target):
+                continue
+            try:
+                os.link(os.path.realpath(source, strict=True), target)
+                continue
+            except OSError as exc:
+                problem = exc.strerror or str(exc)
+        again = (f"python -I tools/addplace.py --sky <file>{f' --place {place}' if place else ''}" if key == "sky" else
+                 'take the place out of "places" in src/scene.json, then python -I tools/addplace.py <name> <capture>')
+        print(f"Warning: public/{name} was not linked from the source project ({problem}). Add it again: {again}")
 
 
 def neutral_scene_json(ply):
@@ -501,6 +528,8 @@ def main(argv=None):
         kept_files.insert(0, "src/scene.json")
         if moved is not None and not sky:
             sky_note = carry_sky(src, dest, saved_sky is None)
+        # For saved looks, carry_sky or attach_sky owns the first sky, even when the saved sky went missing.
+        link_scene_files(src, dest, skip_first_sky=not same_scan or sky is not None)
     else:
         neutral = neutral_scene_json(ply)
         if original:
