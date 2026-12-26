@@ -1,6 +1,13 @@
 /** What the set dressing kinds share (string lights, lanterns): how they sway, light up and are measured. Plain numbers. */
-import { fnv1a32 } from "../gfxDesign.ts";
 import type { V3 } from "../gfxPlan.ts";
+
+// The same hash as fnv1a32 in gfxDesign.ts. It is copied, not imported: gfxDesign.ts reaches the renderer's
+// types through formation.ts, and a plan file must type-check in a project that has only the plan.
+function fnv1a32(value: string): number {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(value)) hash = Math.imul(hash ^ byte, 0x01000193);
+  return hash >>> 0;
+}
 
 export const DRESSING_HEADROOM = 2.1; // m: glass a walker passes beneath stays this far over the floor
 // Stored color before tint. A bright white surface reflects more than the dark wire,
