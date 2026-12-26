@@ -214,6 +214,43 @@ def _settle(h):
     return h
 
 
+def _sparse_surface(s, g, rough, dense):
+    """Find a thin upper surface over diffuse, buried returns missed by the solid-layer search."""
+    # Look independently of the fine height window. In a sparse capture the opaque splats that
+    # connect the search can lie an entire step below a much thinner, less opaque sheet.
+    iz, ix, k = cells(g, s, (s["op"] > SOLID / 2) & (s["vert"] < NEEDLE) & (s["up"] > .9))
+    at = iz // WIDE * rough.shape[1] + ix // WIDE
+    h = s["h"][k]
+    delta = h - rough.ravel()[at]
+    near = (delta > -OFF) & (delta < CLIMB)
+    count = np.bincount(at[near & (s["op"][k] > SOLID)], minlength=rough.size).reshape(rough.shape)
+    sparse = ((ndimage.uniform_filter(dense.astype(float), 7) < .1)
+              & (ndimage.uniform_filter(count.astype(float), 5) < 2.5))
+    # Take the upper two-sigma extent, requiring support from three distinct columns within
+    # five search squares. Exclude dense columns so a curb lip cannot vote for the road.
+    peak = np.full(rough.shape, -np.inf)
+    use = near & ~dense.ravel()[at]
+    np.maximum.at(peak.ravel(), at[use], (h + 2 * s["vert"][k])[use])
+    upper = ndimage.rank_filter(peak, -3, 5)
+
+    iz, ix, k = cells(g, s, (s["op"] > SOLID) & (s["mid"] > RES) & (s["vert"] >= NEEDLE))
+    at = iz // WIDE * rough.shape[1] + ix // WIDE
+    below = upper.ravel()[at] - s["h"][k]
+    buried = at[(below > OFF) & (below < CLIMB + RES)]
+    mass = np.bincount(buried, minlength=rough.size).reshape(rough.shape)
+    cloud = ndimage.uniform_filter(mass.astype(float), 3)
+    core = sparse & (cloud > 1) & (upper > rough + OFF)
+    if not core.any():
+        return None
+    # At a sparse patch's rim take the vote from its interior only if the local upper
+    # returns agree. This vote cannot change the search mask or seed further growth.
+    distance, index = ndimage.distance_transform_edt(~core, return_indices=True)
+    sheet = upper[tuple(index)]
+    use = (~dense & (distance * COARSE <= 1) & (cloud > .5)
+           & (np.abs(sheet - upper) < OFF) & (sheet < rough + CLIMB + RES))
+    return np.where(use.repeat(WIDE, 0).repeat(WIDE, 1), upsample(sheet, WIDE), -np.inf)
+
+
 def ground(s, route, reach):
     """Ground height on 5 cm squares, up to `reach` meters from the walk (rows of x, lens height, z)."""
     lo = np.floor(route[:, [0, 2]].min(0) - reach - 1)
@@ -232,6 +269,7 @@ def ground(s, route, reach):
         raise ValueError("No ground under the walk: the scan has no solid splats there.")
     at, height, op = iz // WIDE * wide[1] + ix // WIDE, s["h"][k].astype(float), s["op"][k]
     found = _spread(wide, _layers(at, height, op), walk[0] * wide[1] + walk[1], route[:, 1])
+    dense = np.isfinite(found)
     # Where the capture is thin, a few broad splats make the road. There each counts by the area it covers, and has
     # to lie close to the ground beside it, because broad splats also float.
     broad = _layers(at, height, op * np.clip((s["mid"][k] / .02) ** 2, 1, 6))
@@ -242,6 +280,7 @@ def ground(s, route, reach):
     mound = rough > ndimage.grey_opening(rough, round(MOUND / COARSE), mode="nearest") + .3
     g.search = ~np.isnan(found) & ~mound
     rough = _nearest(found, g.search)
+    sheet = _sparse_surface(s, g, rough, dense | mound)
     low, high = ndimage.minimum_filter(rough, 3), ndimage.maximum_filter(rough, 3)
     # The coarse search can climb onto an object and reject the whole cell, including real
     # ground visible at its foot. Let thin splats near the surrounding floor vote there too.
@@ -270,7 +309,10 @@ def ground(s, route, reach):
     if not g.have.any():
         raise ValueError("No ground under the walk: nothing flat enough was found.")
     share = np.maximum(total[1], 1e-9)
-    height = _nearest(np.where(g.have, total[2] / share, 0), g.have)
+    height = total[2] / share
+    if sheet is not None:
+        height = np.maximum(height, sheet)
+    height = _nearest(np.where(g.have, height, 0), g.have)
     g.lum = np.where(g.have, total[3] / share, 0)
     g.filled = close(g.have, round(GAP / 2 / RES)) & ~g.have & inside
     g.known = g.have | g.filled
@@ -679,6 +721,57 @@ def _hollow(top, res, gain, most):
     return 1 - np.clip((blur(top, .1 if res == FINE else .2, res) - top) * gain, 0, most)
 
 
+def _sides(g, grid, res, keep, top, tone, op, zone=None):
+    """Close exposed faces between treads. A tilted top alone cannot span a discontinuity."""
+    for axis in (0, 1):
+        a, b = (slice(None, -1), slice(None)), (slice(1, None), slice(None))
+        if axis:
+            a, b = a[::-1], b[::-1]
+        jump = top[b] - top[a]
+        face = keep[a] & keep[b] & (np.abs(jump) > .008)
+        if zone is not None:
+            # The coarse grid owns the join. Inside the fine grid use the actual pressed heights.
+            face &= ~(zone[a] & zone[b])
+            # On a continuous ramp the tangent splats already meet. Check that the grade
+            # carries on for two squares in both directions before omitting a face.
+            face &= ((ndimage.minimum_filter1d(jump, 5, axis) <= .4 * jump)
+                     & (ndimage.maximum_filter1d(jump, 5, axis) >= .4 * jump))
+        iz, ix = np.nonzero(face)
+        if not len(ix):
+            continue
+        left = iz, ix
+        right = iz + 1 - axis, ix + axis
+        step = jump[left]
+        sign = np.sign(step)
+        low = np.minimum(top[left], top[right])
+        # Place centers just inside the lower square. A fine edge can miss the measured
+        # boundary by 1 cm, so clamp to the same support as the lower square's center.
+        coords = []
+        owners = []
+        for offset, origin, i, across in ((grid.x0, g.x0, ix, axis), (grid.z0, g.z0, iz, 1 - axis)):
+            middle = offset + (i + .5 + .5 * across) * res
+            center = offset + (i + .5 + (step < 0) * across) * res
+            owner = ((center - origin) / RES).astype(int)
+            edge = origin + owner * RES
+            coords.append(np.clip(middle - .0001 * sign * across, edge + .0001, edge + RES - .0001))
+            owners.append(owner)
+        base = g.h[owners[1], owners[0]]
+        normal = np.column_stack([-axis * sign * np.sqrt(8), np.ones(len(ix)), -(1 - axis) * sign * np.sqrt(8)]) / 3
+        wide, thin = (.017, .010) if res == FINE else (.033, .013)
+        # The growth table ends at 600 mm. On exceptionally high walls stop there
+        # and extend only the last splat, without piling coincident centers at the limit.
+        span = np.minimum(np.abs(step), np.maximum(.6 - (low - base), 0))
+        count = np.maximum(1, np.ceil(span / wide).astype(int))
+        row = np.repeat(np.arange(len(ix)), count)
+        part = np.arange(len(row)) - (np.cumsum(count) - count)[row]
+        y = low[row] + (part + .5) / count[row] * span[row]
+        extra = np.where(part == count[row] - 1, np.abs(step[row]) - span[row], 0)
+        pos = np.column_stack([coords[0][row], y, coords[1][row]])
+        color = np.clip(WHITE * (.5 * (tone[left] + tone[right]))[:, None], 0, 1)
+        yield Splats(pos, normal[row], wide + extra, thin + extra / 3, color[row],
+                     np.minimum(op[left], op[right])[row], y - base[row])
+
+
 def floor_splats(g, sf, light, seed=2):
     rng = np.random.default_rng(seed)
     top = sf.ground + sf.depth
@@ -717,9 +810,11 @@ def floor_splats(g, sf, light, seed=2):
                       np.clip(y - base, 0, .6))
 
     op = .95 * smooth(sf.fade * 3) * sf.feather
-    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, normal, shade, op, .033, .006)
+    keep = sf.keep & (op > .05)
+    floor = lay(g.x0, g.z0, RES, keep & ~sf.zone, top, normal, shade, op, .033, .006)
+    sides = list(_sides(g, g, RES, keep, top, shade, op, sf.zone))
     if sf.fine is None:
-        return floor
+        return merge(floor, *sides) if sides else floor
     f = sf.fine
     x = f.x0 + (np.arange(f.top.shape[1]) + .5) * FINE
     z = f.z0 + (np.arange(f.top.shape[0]) + .5) * FINE
@@ -735,7 +830,9 @@ def floor_splats(g, sf, light, seed=2):
     change += (1 - change) * .38 * smooth(rut * 3)
     tone = sample(g, shade, X, Z) * change * (1 - .24 * f.tire)
     op = sample(g, op, X, Z)
-    return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, normal, tone, op, .013, .004))
+    keep = f.keep & (op > .05)
+    fine = lay(f.x0, f.z0, FINE, keep, f.top, normal, tone, op, .013, .004)
+    return merge(floor, fine, *sides, *_sides(g, f, FINE, keep, f.top, tone, op))
 
 
 def caps(s, g, c, light, depth=.10, under=None, fragments=None):

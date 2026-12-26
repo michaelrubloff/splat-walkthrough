@@ -105,6 +105,45 @@ def built(s, route=None, reach=6.0, steps=None, **options):
     return g, c, c.blocked, snow.surface(g, c, c.blocked, steps=steps, **options)
 
 
+def side_samples(grid, res, top, keep, select):
+    """Sample shared faces every 4 mm or less, including the ends of each vertical segment."""
+    points = []
+    for axis in (0, 1):
+        a, b = (slice(None, -1), slice(None)), (slice(1, None), slice(None))
+        if axis:
+            a, b = a[::-1], b[::-1]
+        iz, ix = np.nonzero(keep[a] & keep[b] & (np.abs(top[a] - top[b]) > .01))
+        x = grid.x0 + (ix + .5 + .5 * axis) * res
+        z = grid.z0 + (iz + 1 - .5 * axis) * res
+        use = select(x, z)
+        h, end = top[a][iz, ix][use], top[b][iz, ix][use]
+        count = np.ceil(np.abs(end - h) / .004).astype(int) + 1
+        row = np.repeat(np.arange(len(h)), count)
+        t = (np.arange(len(row)) - (np.cumsum(count) - count)[row]) / (count[row] - 1)
+        y = h[row] + t * (end - h)[row]
+        for offset in np.linspace(-res / 2, res / 2, int(np.ceil(res / .004)) + 1):
+            points.append(np.column_stack([x[use][row] + offset * (1 - axis), y, z[use][row] + offset * axis]))
+    return np.concatenate(points)
+
+
+def uncovered(out, points):
+    """Count samples outside every oriented two-sigma ellipsoid."""
+    from scipy.spatial import cKDTree
+    tree = cKDTree(out.pos)
+    missed = 0
+    for start in range(0, len(points), 4000):
+        p = points[start:start + 4000]
+        neighbors = tree.query_ball_point(p, 2 * out.wide.max())
+        row = np.repeat(np.arange(len(p)), list(map(len, neighbors)))
+        k = np.concatenate(neighbors).astype(int)
+        d = p[row] - out.pos[k]
+        depth = np.sum(d * out.normal[k], axis=1) ** 2
+        radius = np.sum(d * d, axis=1) - depth
+        hit = radius / out.wide[k] ** 2 + depth / out.thin[k] ** 2 <= 4
+        missed += len(p) - np.unique(row[hit]).size
+    return missed
+
+
 class Timed(unittest.TestCase):
     """Every test here ends: a hung one prints where it stood and stops the run."""
     limit = LIMIT
@@ -146,6 +185,18 @@ class Ground(Timed):
         buried = patch(-5, 5, -3, 3, lambda x, z: -np.random.default_rng(8).uniform(0.02, 0.1, x.size), seed=10)
         g = snow.ground(join(patch(-5, 5, -3, 3), buried), walk(), 5)
         self.assertLess(np.abs(g.h[g.have]).max(), 0.01)
+
+    def test_sparse_visible_sheet_above_a_buried_broad_layer(self):
+        # Only the buried returns are opaque enough to carry the search out from the walk.
+        sunk = lambda x, z: -.24 * np.clip(x / 1.5, 0, 1)
+        s = join(patch(-5, 0, -3, 3),
+                 patch(0, 5, -3, 3, sunk, step=.17, mid=.09, vert=.045),
+                 patch(0, 5, -3, 3, sunk, step=.23, mid=.09, vert=.025, seed=3),
+                 patch(0, 5, -3, 3, -.012, step=.16, mid=.03, vert=.006, op=.22, seed=4))
+        g = snow.ground(s, walk(-3, -.5), 6)
+        x = np.linspace(2, 4, 60)
+        self.assertTrue(at(g, g.known, x, 0.).all())
+        self.assertLess(np.max(np.abs(at(g, g.h, x, 0.))), .02)
 
     def test_a_small_gap_is_closed_on_the_plane_of_its_rim(self):
         s = patch(-5, 5, -3, 3, lambda x, z: 0.1 * x)
@@ -564,6 +615,31 @@ class Surface(Timed):
                     np.testing.assert_allclose(y - out.rise, floor, atol=1e-9)
                     for w in (.05, .1, .25, .5, 1):
                         self.assertTrue((y - (1 - w) * out.rise > floor).all())
+
+    def test_step_side_is_covered_across_tracks_prints_and_grid_joins(self):
+        g, c, blocked, _ = built(patch(-4, 4, -3, 3), reach=3)
+        x = g.x0 + (np.indices(g.shape)[1] + .5) * g.res
+        g.h = g.raw = np.where(x >= 0, .16, 0.)
+        # A shoe center and both wheels cross the riser. Include the ends of the fine strip.
+        prints = feet(-2.7, 3, .6)
+        tires = [((-3, -.75), (3, -.75))]
+        along = lambda x, z: (np.abs(x) < .015) & (np.abs(z) < 2.4)
+        for name, options in (("plain", {}), ("prints", dict(steps=prints)),
+                              ("both", dict(steps=prints, tires=tires))):
+            with self.subTest(name=name):
+                sf = snow.surface(g, c, blocked, vary=0, **options)
+                out = snow.floor_splats(g, sf, np.ones(g.shape))
+                points = side_samples(g, g.res, sf.ground + sf.depth, sf.keep & ~sf.zone, along)
+                if sf.fine is not None:
+                    f = sf.fine
+                    fine = side_samples(f, snow.FINE, f.top, f.keep, along)
+                    self.assertGreater(len(fine), 1000)
+                    # A fine face can be 1 cm from the true edge of the measured tread.
+                    edge = fine.copy()
+                    edge[:, 0] = 0
+                    points = np.vstack([points, fine, edge])
+                self.assertGreater(len(points), 10000)
+                self.assertEqual(uncovered(out, points), 0)
 
     def test_an_isolated_bad_vote_does_not_raise_a_drift_on_flat_road(self):
         g, _, _, _ = built(patch(-4, 4, -3, 3), reach=3)
