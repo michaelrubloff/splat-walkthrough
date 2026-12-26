@@ -58,11 +58,15 @@ none of this and renders exactly as it always did.
 
 ## Built snow
 
-For a one-place Radix walk, run `node scripts/export-timeline.mts` then `python -I tools/snowbuild.py --install`.
-Open streets always take snow, even under decks open along a long side. Check doors and walls.
-Read U,V in meters on `tools/out/snow/map.png`, a review pin or with `pick.py`. Use `--under 0` for dry
-shelter or `--under 1` for full depth. Override with `--dry=-5,0:2,6` or `--full=2,0:7,6` (opposite corners,
-dry wins). See `TOOLS.md` for tracks. Rebuild after route changes. Meter again for arrival or melt.
+For a one-place Radix walk, run `node scripts/export-timeline.mts` then `python -I tools/snowbuild.py`.
+**Open `tools/out/snow/map.png` and confirm or override every roof and enclosed opening before installing.**
+Match the IDs to the printed decisions. Outdoor decks and open ground connected to the range edge
+or the largest outdoor area get snow. Indoor and unsure regions stay dry. Enclosed openings are unsure.
+Use `--full` for a courtyard. Leave a gap in the scanned ceiling bare.
+Read U,V in meters on the map, a review pin or with `pick.py`. Check each box for other ground.
+Rebuild with `--dry=-5,0:2,6` or `--full=2,0:7,6` (opposite corners, dry wins). Check again, then repeat
+the approved command with `--install`. Use `--under 0` for dry shelter or `--under 1` for full depth.
+See `TOOLS.md` for tracks. Rebuild after route changes. Meter again for arrival or melt.
 
 With no cue the snow stays up. In `EFFECTS`, `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }` raises it over three
 seconds and melts it from second eight. Add `snow` for flakes and haze. PlayCanvas cannot draw added files.

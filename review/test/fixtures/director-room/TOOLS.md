@@ -134,25 +134,27 @@ tools/popcheck.py <video>             no flash and no dark frame
 
 ```
 node scripts/export-timeline.mts
-python -I tools/snowbuild.py --install --tires=-14,5:10,5
-node scripts/fxcheck.mts
+python -I tools/snowbuild.py --tires=-14,5:10,5
 ```
 
 Omit `--tires` for just footprints. Each pair of points in room meters gives a vehicle centerline.
 Repeat for another lane. `--prints none` leaves out footprints. The defaults are `--depth 0.10 --range 25`
 in meters. Under 10 cm the crosswalk can show through. Rebuild after changing the walk.
 
-Without `--install`, inspect `snow.ply`, `map.png` and `report.json` in `tools/out/snow`. Installation
-links `public/snow.ply` and adds `"added": ["snow.ply"]` to `src/scene.json`. Use `--install` again
-to refresh the link. To remove the layer, remove its filename and `builtSnow` cue.
-The scan and sky stay untouched. Survey views, fixed lighting probes and scan exports omit added files.
-Installation changes the scene, so survey coverage needs checking again.
+Open `tools/out/snow/map.png`. Confirm or override every roof and enclosed opening before installing.
+Match IDs to the printed decisions. Outdoor roofs and open ground connected to the range edge or
+the largest outdoor area get snow. Indoor and unsure regions stay dry. Enclosed openings are unsure.
+Use `--full` for a courtyard. Leave gaps in the scanned ceiling bare.
 
-Open streets always take snow, including under decks open along a long side. Check missing walls and
-ceilings. Read U,V in meters on `map.png`, a review pin or with `pick.py`. The tool lists covered patches
-by enclosing rectangle. Check the corners before using `--full=-5,0:2,6` or `--dry=2,0:7,6`. Repeat as
-needed. Dry wins overlaps and can uncover ground paint. Edges taper over 70 cm. Rectangles override
-`--under` (0 for dry shelter, 1 for full snow everywhere, fractions for thinner snow under cover).
+Read U,V in meters on the map, a review pin or with `pick.py`. A box may include other ground.
+Rebuild with `--full=-5,0:2,6` or `--dry=2,0:7,6` and check again. Repeat as needed.
+Dry wins overlaps and can uncover paint. Edges taper over 70 cm. Boxes override `--under` (0 dry shelter,
+1 full everywhere, fractions thinner under cover).
+
+Repeat the approved command with `--install`, then run `node scripts/fxcheck.mts`. Installation links
+`public/snow.ply` and lists it in `src/scene.json` under `added`. Repeat to refresh. To remove, drop its
+filename and cue. The scan and sky stay untouched. Survey views, fixed lighting probes and scan exports
+omit added files. Check survey coverage again after installation.
 
 Snow stays up unless `EFFECTS` includes `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }`.
 Times are seconds. Omit `melt` to keep snow. `meltS` defaults to `grow`. Use one cue per place.

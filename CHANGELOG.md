@@ -10,10 +10,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
-- Open streets take snow between parked cars and facades. Covered patches have U,V bounds in the build output and a grid on `map.png`. Check entrances and correct them with `--dry` or `--full`. Snow tapers at the edges. Rebuild after route changes. `fxcheck` warns about mismatches on new builds.
+- Open streets take snow between parked cars and facades. The builder compares open edges with tall walls. Unsure roofs and open patches enclosed by interiors stay bare. Use `--full` for a courtyard. Confirm each labeled region on `map.png` or correct its U,V bounds with `--dry` or `--full` before installing. Snow tapers at the edges. Rebuild after route changes. `fxcheck` warns about mismatches on new builds.
 - Metering follows snow growth and melt. Meter again after changing the snow. Snow keeps its depth over painted graphics. Survey views and fixed light probes omit added files.
 
-- Build snow with footprints and tire tracks on a one-place walk. After exporting the timeline, run `python -I tools/snowbuild.py --install`. Check the cover map and use `--under` to override the depth under shelter.
+- Build snow with footprints and tire tracks on a one-place walk. After exporting the timeline, run `python -I tools/snowbuild.py`. Add `--install` after checking the map. Use `--under` to override the depth under shelter.
 - Remotion and HyperFrames draw a place's `added` splat files. The `builtSnow` cue raises and melts the installed layer. See `guide-effects.md`.
 
 - The review window shows a scan's first picture before its view-dependent color (reflections and sheen) has loaded. The badge reads `sharpening` until the full picture is drawn, which is the same picture as before. Stills, notes and captures wait for it. This applies to Radix projects on WebGPU, to scans with at least 64 MiB of view-dependent color whose decoded copy is already saved, and to films without fitted graphics. Everything else opens as before, and renders are not affected. `?firstpicture=0` in the address waits for the whole scan.

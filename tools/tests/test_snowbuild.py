@@ -54,6 +54,12 @@ def wall(side, a, b, height=4, swap=False):
     return face
 
 
+def car(x, z):
+    return [wall(z - .9, x, x + 4.5, 1.45), wall(z + .9, x, x + 4.5, 1.45),
+            wall(x, z - .9, z + .9, 1.45, True), wall(x + 4.5, z - .9, z + .9, 1.45, True),
+            patch(x, x + 4.5, z - .9, z + .9, 1.45)]
+
+
 def column(x, z, h0, h1, radius=0.12, n=3000, seed=5):
     """The skin of a pole."""
     rng = np.random.default_rng(seed)
@@ -80,6 +86,16 @@ def feet(x0=-3.0, x1=3.0, step=0.72):
 
 def at(g, field, x, z):
     return field[((np.asarray(z) - g.z0) / g.res).astype(int), ((np.asarray(x) - g.x0) / g.res).astype(int)]
+
+
+class Room:
+    @staticmethod
+    def to_uv(x, z):
+        return x, z
+
+
+def open_rows(g, c):
+    return [r for r in snow.region_list(g, c, Room) if r.get("openPatch")]
 
 
 def built(s, route=None, reach=6.0, steps=None, **options):
@@ -194,7 +210,7 @@ class Cover(Timed):
         self.assertFalse(at(g, blocked, np.linspace(2.1, 2.9, 30), np.zeros(30)).any())
 
     def test_open_streets_between_facades_and_a_path_between_railings(self):
-        for width, height in ((6, 8), (9, 8), (11, 8), (8, 1.1)):
+        for width, height in ((6, 8), (9, 8), (11, 8), (14, 8), (8, 1.1)):
             with self.subTest(width=width):
                 side = width / 2
                 street = join(patch(-10, 10, -side, side), wall(-side, -10, 10, height),
@@ -204,19 +220,21 @@ class Cover(Timed):
                 self.assertTrue(at(g, sf.keep, np.arange(-9, 9, .1), 0).all())
 
     def test_parked_cars_leave_the_lane_and_both_sidewalks_snowy(self):
-        street = join(patch(-12, 12, -9, 9), wall(-9, -12, 12, 8), wall(9, -12, 12, 8))
-        for z in (-5, 5):
-            for x in (-11, -5.7, -.4, 4.9):
-                street = join(street, wall(z - .9, x, x + 4.5, 1.45), wall(z + .9, x, x + 4.5, 1.45),
-                              wall(x, z - .9, z + .9, 1.45, True), wall(x + 4.5, z - .9, z + .9, 1.45, True),
-                              patch(x, x + 4.5, z - .9, z + .9, 1.45))
-            g, c, blocked, sf = built(street, walk(-10, 10), reach=13)
-            self.assertGreater(sf.keep.sum() * g.res ** 2, 400)
-            for line in (-7.3, 0, 7.3):
-                self.assertTrue(at(g, sf.keep, np.arange(-11, 11, .1), line).all())
+        for gap, sides in ((.8, (-5,)), (.8, (-5, 5)), (2.5, (-5, 5)), (7.5, (-5, 5))):
+            with self.subTest(gap=gap, sides=sides):
+                parts = [patch(-12, 12, -9, 9), wall(-9, -12, 12, 8), wall(9, -12, 12, 8)]
+                for z in sides:
+                    for x in np.arange(-11, 7.5, 4.5 + gap):
+                        parts.extend(car(x, z))
+                g, c, blocked, sf = built(join(*parts), walk(-10, 10), reach=13)
+                self.assertGreater(sf.keep.sum() * g.res ** 2, 400)
+                for line in (-7.3, 0, 7.3):
+                    self.assertTrue(at(g, sf.keep, np.arange(-11, 11, .1), line).all())
 
     def test_a_street_into_a_hall_with_a_door_or_a_wide_mouth(self):
-        for width, gap in ((10, 2.4), (10, 10), (14, 14), (20, 20), (20, 4.5), (20, 8)):
+        mouths = [(w, w) for w in (6, 10, 11, 12, 13, 14, 16, 20)]
+        doors = [(20, d) for d in (2.4, 4, 4.5, 5, 6, 8)]
+        for width, gap in [(10, 2.4)] + mouths + doors:
             with self.subTest(width=width, gap=gap):
                 half = width / 2
                 parts = [patch(-12, 0, -12, 12), patch(0, 26, -half, half), patch(0, 26, -half, half, 4),
@@ -233,13 +251,20 @@ class Cover(Timed):
                 self.assertLess(at(g, sf.feather, -.075, 0), .1)
                 self.assertGreater(np.count_nonzero((row > .005) & (row < .095)), 6)
 
-    def test_missing_patches_of_ceiling_do_not_make_a_room_outdoors(self):
+    def test_missing_patches_of_ceiling_in_a_closed_room(self):
         ceiling = patch(-8, 8, -5, 5, 3)
         keep = (np.floor(ceiling["x"] / 4) * 7 + np.floor(ceiling["z"] / 2.5) * 3) % 10 < 6
         s = join(patch(-8, 8, -5, 5), {k: v[keep] for k, v in ceiling.items()})
+        # Without the walls the same sheets look like an open deck.
+        _, _, _, deck = built(s, walk(-6, 6), reach=8)
+        self.assertGreater(deck.keep.sum() * snow.RES ** 2, 150)
+        s = join(s, wall(-5, -8, 8), wall(5, -8, 8), wall(-8, -5, 5, swap=True), wall(8, -5, 5, swap=True))
         g, c, _, sf = built(s, walk(-6, 6), reach=8)
         self.assertGreater((~c.closed & g.known).sum() * g.res ** 2, 25)
         self.assertFalse(sf.keep.any())
+        rows = open_rows(g, c)
+        self.assertGreaterEqual(len(rows), 4)
+        self.assertTrue(all(r["answer"] == "unsure" for r in rows))
 
     def test_a_closed_room_with_half_its_ceiling_missing_in_one_piece(self):
         for a, b, fraction in ((8, 5, .5), (12, 8, .5), (15, 10, .8)):
@@ -248,7 +273,197 @@ class Cover(Timed):
                             wall(-b, -a, a), wall(b, -a, a), wall(-a, -b, b, swap=True), wall(a, -b, b, swap=True))
                 g, c, _, sf = built(room, walk(2 - a, a - 2), reach=b + 3)
                 self.assertGreater((~c.closed & g.known).sum() * g.res ** 2, 70)
-                self.assertEqual(sf.keep.sum() * g.res ** 2, 0)
+                self.assertFalse(sf.keep.any())
+                row, = open_rows(g, c)
+                self.assertEqual(row["answer"], "unsure")
+                self.assertEqual(c.regions[at(g, c.region, -a / 2, 0) - 1]["answer"], "indoors")
+                c.override = snow.areas(g, Room, [snow.rectangle(row["corners"])], [])
+                corrected = snow.surface(g, c, c.blocked)
+                self.assertTrue(at(g, corrected.keep, a * fraction, 0))
+                self.assertFalse(at(g, corrected.keep, -a / 2, 0))
+
+    def test_open_sky_in_random_yards_streets_and_partial_roofs(self):
+        rng = np.random.default_rng(7)
+        g = snow.ground(patch(-7, 7, -5, 5), walk(-6, 6), 7)
+        z, x = np.ogrid[:g.shape[0], :g.shape[1]]
+        x, z = g.x0 + (x + .5) * g.res, g.z0 + (z + .5) * g.res
+        floor = (abs(x) < 6.8) & (abs(z) < 4.8)
+        for trial in range(120):
+            with self.subTest(trial=trial):
+                parts = [wall(-5, -7, 7)]
+                if trial % 2:
+                    parts.append(wall(5, -7, 7))
+                if trial % 3 == 0:
+                    parts.extend([wall(-7, -5, 5, swap=True), wall(7, -5, 5, swap=True)])
+                for _ in range(rng.integers(5)):
+                    a = rng.uniform(-7, 2)
+                    parts.append(wall(rng.uniform(-4, 4), a, a + 4.5, rng.choice([1.1, 1.45, 2.])))
+                clear = floor.copy()
+                for _ in range(rng.integers(4)):
+                    a, b = sorted(rng.integers(-28, 29, 2) / 4)
+                    d, e = sorted(rng.integers(-20, 21, 2) / 4)
+                    if a < b and d < e:
+                        parts.append(patch(a, b, d, e, 4))
+                        clear &= (x < a - 1.1) | (x > b + 1.1) | (z < d - 1.1) | (z > e + 1.1)
+                c = snow.cover(join(*parts), g)
+                sf = snow.surface(g, c, c.blocked)
+                # Check detected sky and the drawn layout independently, with
+                # room for rib closing and the taper beside standing objects.
+                sky = floor & g.known & ~c.blocked & ~c.closed
+                away = snow.ndimage.distance_transform_edt(~c.blocked) * g.res > .7
+                bare = (sky | (clear & g.known)) & away & ~sf.keep
+                if bare.any():
+                    # Check enclosure independently of the patch labels.
+                    # The outside of the drawn yard can reach any unwalled
+                    # side, but cannot cross a dry roof.
+                    dry = np.array([False] + [r["answer"] != "outdoors" and not r.get("openPatch")
+                                              for r in c.regions])[c.region]
+                    boundary = z < -4.9
+                    if trial % 2:
+                        boundary = boundary | (z > 4.9)
+                    if trial % 3 == 0:
+                        boundary = boundary | (abs(x) > 6.9)
+                    walls = boundary & (abs(x) <= 7) & (abs(z) <= 5)
+                    inside = snow.ndimage.binary_fill_holes(walls | dry) & ~dry
+                    self.assertTrue(inside[bare].all())
+                    rows = open_rows(g, c)
+                    for k in np.unique(c.region[bare]):
+                        self.assertGreater(k, 0)
+                        self.assertTrue(c.regions[k - 1].get("openPatch"))
+                        self.assertTrue((snow.ndimage.binary_dilation(c.region == k) & dry).any())
+                        self.assertTrue(any(r["answer"] == "unsure" and at(g, c.region, *r["marker"]) == k
+                                            for r in rows))
+                        self.assertFalse(sf.keep[c.region == k].any())
+
+    def test_open_ended_eight_meter_street_with_three_roofs(self):
+        street = join(patch(-22, 22, -4, 4), wall(-4, -22, 22), wall(4, -22, 22),
+                      patch(-5.5, -.5, -2.5, 1.75, 3.5), patch(11.25, 15.25, -3.5, 2, 3.5),
+                      patch(.75, 11, .25, 3.5, 3.5))
+        g, c, blocked, sf = built(street, walk(-18, 18), reach=14)
+        self.assertFalse(open_rows(g, c))
+        self.assertTrue(sf.keep[g.known & ~blocked & ~c.closed].all())
+
+    def test_half_roofed_yard_with_and_without_an_open_side(self):
+        # The roof meets two walls. Closing the opposite side should change
+        # the open floor's answer without changing the roof's score.
+        yard = join(patch(-22, 22, -12.5, 12.5), wall(12.5, -22, 22),
+                    wall(-22, -12.5, 12.5, swap=True), wall(22, -12.5, 12.5, swap=True),
+                    patch(-22, 9.25, -5.25, 12.5, 3.5))
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                s = join(yard, wall(-12.5, -22, 22)) if closed else yard
+                g, c, blocked, sf = built(s, walk(-18, 18), reach=14)
+                self.assertEqual(c.regions[0]["answer"], "unsure")
+                if closed:
+                    self.assertFalse(sf.keep.any())
+                    row, = open_rows(g, c)
+                    self.assertEqual(row["answer"], "unsure")
+                else:
+                    sky = g.known & ~blocked & ~c.closed
+                    self.assertTrue(c.outside[sky].all())
+                    away = snow.ndimage.distance_transform_edt(~blocked) * g.res > .7
+                    self.assertTrue(sf.keep[sky & away].all())
+
+    def test_deck_edges_ignore_cars_and_railings(self):
+        road = patch(-25, 25, -12, 12)
+        deck = patch(-25, 25, -8, 8, 5)
+        for kind, starts in (("empty", []), ("railings", []), ("cars", np.arange(9) * 5.3 - 24),
+                             ("break", [-24, -18.7, -13.4, 4, 9.3, 14.6])):
+            with self.subTest(kind=kind):
+                parts = [road, deck]
+                for z in (-8, 8):
+                    if kind == "railings":
+                        parts.append(wall(z, -25, 25, 1.1))
+                    for x in starts:
+                        parts.extend(car(x, z))
+                g, c, _, sf = built(join(*parts), walk(-20, 20), reach=14)
+                self.assertGreater((c.closed & sf.keep).sum() * g.res ** 2, 760)
+                region = c.regions[at(g, c.region, 0, 0) - 1]
+                self.assertEqual(region["answer"], "outdoors")
+                self.assertEqual(region["wallM"], 0)
+
+    def test_no_open_edge_at_a_range_cut_and_too_little_edge(self):
+        g = snow.ground(patch(-9, 9, -8, 8), walk(), 4)
+        roof = np.ones(g.search.shape, bool)
+        for gap in (0, 1):
+            roof[16, 28] = not gap
+            _, (region,) = snow.roof_regions(g, roof, np.zeros_like(roof))
+            self.assertEqual(region["answer"], "unsure")
+            self.assertEqual(region["openM"], gap)
+            self.assertEqual(region["wallM"], 0)
+            self.assertEqual(region["score"], 1 if gap else None)
+
+    def test_hall_captured_for_only_twelve_meters(self):
+        s = join(patch(-12, 0, -12, 12), patch(0, 12, -7, 7), patch(0, 12, -7, 7, 4),
+                 wall(-7, 0, 12), wall(7, 0, 12))
+        g, c, _, sf = built(s, walk(-10, 8), reach=14)
+        self.assertIn(c.regions[at(g, c.region, 5, 0) - 1]["answer"], ("indoors", "unsure"))
+        self.assertFalse(sf.keep[c.closed].any())
+        self.assertTrue(at(g, sf.keep, -4, 0))
+
+    def test_wide_mouth_seen_from_two_meters_inside_can_be_corrected(self):
+        s = join(patch(-14, 0, -12, 12), patch(0, 35, -10, 10), patch(0, 35, -10, 10, 4),
+                 wall(-10, 0, 35), wall(10, 0, 35))
+        g, c, _, _ = built(s, walk(-12, 2), reach=10)
+        class Room:
+            def to_uv(x, z):
+                return x, z
+        region, = snow.region_list(g, c, Room)
+        c.override = snow.areas(g, Room, [], [snow.rectangle(region["corners"])])
+        sf = snow.surface(g, c, c.blocked)
+        self.assertTrue(at(g, sf.keep, -4, 0))
+        self.assertFalse(at(g, sf.keep, 4, 0))
+
+    def test_courtyard_inside_roofed_galleries_needs_full(self):
+        s = join(patch(-12, 12, -12, 12), wall(-12, -12, 12), wall(12, -12, 12),
+                 wall(-12, -12, 12, swap=True), wall(12, -12, 12, swap=True),
+                 patch(-12, 12, -12, -8.5, 4), patch(-12, 12, 8.5, 12, 4),
+                 patch(-12, -8.5, -12, 12, 4), patch(8.5, 12, -12, 12, 4))
+        g, c, _, sf = built(s, walk(-6, 6), reach=18)
+        self.assertFalse(sf.keep.any())
+        yard, = open_rows(g, c)
+        self.assertEqual(yard["answer"], "unsure")
+        c.override = snow.areas(g, Room, [snow.rectangle(yard["corners"])], [])
+        corrected = snow.surface(g, c, c.blocked)
+        self.assertGreater((~c.closed & corrected.keep).sum() * g.res ** 2, 280)
+        self.assertFalse(at(g, corrected.keep, 10, 0))
+
+    def test_alleys_underpasses_and_viaducts(self):
+        # A near tie between tall sides and open ends needs the director.
+        for length, widths in ((12, (2.5, 3.5, 6, 10)), (16, (8, 11, 14)), (17, (18,)), (20, (18,))):
+            for width in widths:
+                with self.subTest(length=length, width=width):
+                    a, b = length / 2, width / 2
+                    end = 16 if length > 16 else a
+                    s = join(patch(-16, 16, -b, b), patch(-a, a, -b, b, 5),
+                             wall(-b, -end, end, 6), wall(b, -end, end, 6))
+                    g, c, _, sf = built(s, walk(-14, 14), reach=13)
+                    answer = c.regions[at(g, c.region, 0, 0) - 1]["answer"]
+                    self.assertIn(answer, ("indoors", "unsure"))
+                    if length >= 17:
+                        self.assertEqual(answer, "unsure")
+                    self.assertFalse(at(g, sf.keep, 0, 0))
+                    self.assertTrue(at(g, sf.keep, 13, 0))
+
+    def test_shelter_with_a_back_and_optional_sides(self):
+        for sides in ([], [wall(-2, 3, 4.5, 2.5, True), wall(2, 3, 4.5, 2.5, True)]):
+            s = join(patch(-7, 7, -6, 6), patch(-2, 2, 3, 4.5, 2.6), wall(4.5, -2, 2, 2.5), *sides)
+            g, c, _, sf = built(s, reach=7)
+            if sides:
+                self.assertFalse(at(g, sf.keep, 0, 4))
+            else:
+                self.assertTrue(at(g, sf.keep, 0, 4))
+            self.assertTrue(at(g, sf.keep, 0, 2))
+
+    def test_deck_with_missing_ground(self):
+        road = patch(-20, 20, -12, 12)
+        blocks = np.random.default_rng(1).random((60, 40))
+        for share in (.2, .4, .6):
+            have = blocks[((road["x"] + 20) // .8).astype(int), ((road["z"] + 12) // .8).astype(int)] >= share
+            s = join({k: v[have] for k, v in road.items()}, patch(5, 20, -12, 12, 4))
+            g, c, blocked, sf = built(s, walk(-15, 15), reach=18)
+            self.assertGreater(sf.keep[g.known & ~blocked & c.closed].mean(), .85)
+            self.assertFalse(sf.keep[~g.known].any())
 
     def test_automatic_and_override_boundaries_round_grid_steps_and_fade_inwards(self):
         g, c, _, _ = built(patch(-7, 7, -6, 6))
@@ -291,6 +506,10 @@ class Cover(Timed):
         labels = []
         with mock_patch.object(snow.ImageDraw.ImageDraw, "text", lambda self, xy, text, **kw: labels.append(text)):
             image = snow.room_map(g, Room, [("Depth", panel)])
+        region = dict(id="R7", marker=[3.5, 1.5])
+        with mock_patch.object(snow.ImageDraw.ImageDraw, "text", lambda self, xy, text, **kw: labels.append(text)):
+            snow.room_map(g, Room, [("Height", panel), ("Cover", panel)], [region])
+        self.assertEqual(labels.count("R7"), 1)
         self.assertIn("U5", labels)
         self.assertIn("V-5", labels)
         # U starts at -3 and V at -5. The center of the patch is (3.5, 1.5).
@@ -593,22 +812,35 @@ class RealWalks(Timed):
         g, c, _, sf = built(s, route, 25, steps)
         self.assertFalse(sf.keep.any())
         self.assertFalse(len(snow.caps(s, g, c, np.ones(g.shape)).pos))
+        rows = open_rows(g, c)
+        self.assertGreater(sum(row["areaM2"] for row in rows), 40)
+        self.assertTrue(all(row["answer"] == "unsure" for row in rows))
 
     def test_queensboro_plaza(self):
         s, route, steps = self.scan("q.npz")
         self.assertEqual(len(route), 779)
         center, along, across = np.array([9.4, 1.33]), np.array([.7034, -.7108]), np.array([.7108, .7034])
         tires = [(center - 14 * along + 5 * across, center + 10 * along + 5 * across)]
-        for start in (0, 250, 300, 350, 450):
-            with self.subTest(start=start):
-                g, c, _, sf = built(s, route[start:], 25, steps if not start else None, tires=[] if start else tires)
+        cases = [(0, 778, 25), (0, 299, 25), (0, 399, 25), (250, 778, 25), (300, 778, 25),
+                 (350, 778, 25), (450, 778, 25), (0, 778, 15), (0, 778, 20), (300, 778, 15), (300, 778, 10)]
+        for start, end, reach in cases:
+            with self.subTest(start=start, end=end, reach=reach):
+                full = (start, end, reach) == cases[0]
+                g, c, blocked, sf = built(s, route[start:end + 1], reach, steps if full else None,
+                                          tires=tires if full else [])
                 covered = c.closed & g.known
                 self.assertGreater((sf.keep & covered).sum() / covered.sum(), .92)
+                share = sf.keep[covered & ~blocked].mean()
+                if full:
+                    baseline = share
+                self.assertAlmostEqual(share, baseline, delta=.1 * baseline)
                 self.assertTrue(sf.keep[g.dist < .025].all())
-                point = center - 9.4 * along + 11.4 * across
-                self.assertTrue(at(g, sf.keep, *point))
-                self.assertGreater(at(g, sf.depth, *point), .07)
-                if start:
+                # Both the car-side patch and the near-walk hole at U -5, V 15.
+                for u, v in ((-9.4, 11.4), (-5, 15)):
+                    point = center + u * along + v * across
+                    self.assertTrue(at(g, sf.keep, *point))
+                    self.assertGreater(at(g, sf.depth, *point), .07)
+                if not full:
                     continue
                 z, x = np.ogrid[:g.shape[0], :g.shape[1]]
                 x, z = g.x0 + (x + .5) * g.res - center[0], g.z0 + (z + .5) * g.res - center[1]
@@ -648,7 +880,10 @@ class Tool(Timed):
         turn = self.turn(cfg)
         s = patch(-7, 7, -6, 6, h, step=0.05)
         if roof:
-            s = join(s, patch(-7, 0, -6, 6, 5.0, step=0.05, seed=1))
+            s = join(s, patch(-7, 7 if roof == "all" else 0, -6, 6, 5.0, step=0.05, seed=1))
+        if roof == "room":
+            s = join(s, wall(-4, -5, 5), wall(4, -5, 5), wall(-5, -4, 4, swap=True),
+                     wall(5, -4, 4, swap=True), patch(2, 3, 1, 2, .8, step=.03))
         world = np.column_stack([s["x"], s["h"] + cfg["floor"], s["z"]])
         rows = np.zeros((len(world), 14), "<f4")
         rows[:, :3] = world @ turn / cfg["scale"]
@@ -730,6 +965,12 @@ class Tool(Timed):
         for words in ("Snow on", "judged indoors", "Under cover", "open and covered", "--full", "--dry", "--under"):
             self.assertIn(words, done.stdout)
         report = json.loads((root / "tools/out/snow/report.json").read_bytes())
+        region, = report["decision"]["regions"]
+        self.assertEqual(region["id"], "R1")
+        self.assertEqual(region["answer"], "outdoors")
+        self.assertEqual(region["score"], 1)
+        self.assertIn("R1 outdoors, score 100.0% open", done.stdout)
+        self.assertIn("--dry=" + region["corners"], done.stdout)
         self.assertGreater(report["decision"]["coveredBareM2"], 20)
         self.assertGreater(report["decision"]["coveredSnowM2"], 5)
         for key, flag in (("coveredSnow", "--dry="), ("coveredBare", "--full=")):
@@ -739,6 +980,44 @@ class Tool(Timed):
             for patch in patches:
                 snow.rectangle(patch["corners"])
                 self.assertIn(flag + patch["corners"], done.stdout)
+
+    def test_unsure_warning_and_printed_full_rectangle(self):
+        root = self.project(roof="all")
+        done = self.run_tool(root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stdout, r"(?m)^Unsure about .* dry by default\.$")
+        report = root / "tools/out/snow/report.json"
+        initial = json.loads(report.read_bytes())
+        self.assertEqual(initial["splats"], 0)
+        row, = initial["decision"]["regions"]
+        self.assertIsNone(row["score"])
+        self.assertIn("R1 unsure, score unknown", done.stdout)
+        flag = "--full=" + row["corners"]
+        self.assertIn(flag, done.stdout)
+        done = self.run_tool(root, flag)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertGreater(json.loads(report.read_bytes())["floorM2"], 100)
+
+    def test_enclosed_open_patch_has_a_label_and_a_working_full_rectangle(self):
+        root = self.project(roof="room")
+        done = self.run_tool(root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("open patches inside an interior were left bare: a courtyard needs --full, "
+                      "a gap in the scanned ceiling does not", done.stdout.splitlines())
+        report = root / "tools/out/snow/report.json"
+        before = json.loads(report.read_bytes())
+        yard, = [r for r in before["decision"]["regions"] if r.get("openPatch")]
+        self.assertEqual(yard["answer"], "unsure")
+        self.assertIn(yard["id"] + " unsure, open patch", done.stdout)
+        flag = "--full=" + yard["corners"]
+        self.assertIn(flag, done.stdout)
+        self.assertGreater(before["floorM2"], 15)  # The street outside stays snowy.
+        self.assertEqual(before["capSplats"], 0)
+        done = self.run_tool(root, flag)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        after = json.loads(report.read_bytes())
+        self.assertGreater(after["floorM2"], before["floorM2"] + 30)
+        self.assertGreater(after["capSplats"], 0)
 
     def test_install_links_and_refreshes_only_its_own_snow(self):
         root = self.project(dict(added=["extra.ply"], sky="sky.ply"))
