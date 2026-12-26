@@ -32,26 +32,37 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
     }
     const active = fxItemActive(it, time);
     const say = (state: PlanEffect["state"], sentence: string) => { plan.effects.push({ label, kind: it.kind, state, sentence }); };
+    const leave = (part: string) => { if (!plan.leftOut.includes(part)) plan.leftOut.push(part); };
     if (it.kind === "morph") {
-      if (active) plan.refused.push(`${label}: ${FX_SAVE.morph.sentence}`);
-      return active ? say("left out", FX_SAVE.morph.sentence) : say("idle", "It is not playing at this moment.");
+      if (!active) return say("idle", "It is not playing at this moment.");
+      plan.refused.push(`${label}: ${FX_SAVE.morph.sentence}`);
+      leave("the morph");
+      return say("left out", FX_SAVE.morph.sentence);
     }
     if (it.place !== place) return say("elsewhere", `It is in ${film.places[it.place]}.`);
     if (!active) return say("idle", "It is not playing at this moment.");
     if (it.kind === "pattern" && it.layout) {
       const why = `${FX_SAVE.pattern.volumetric.sentence} Saving it is not supported yet.`;
       plan.refused.push(`${label}: ${why}`);
+      leave("the copies of the scan");
       return say("left out", why);
     }
-    if (it.kind === "pattern" && it.mode === 0) return say("left out", FX_SAVE.pattern.passthrough.sentence);
+    if (it.kind === "pattern" && it.mode === 0) {
+      leave("a pattern that changes nothing");
+      return say("left out", FX_SAVE.pattern.passthrough.sentence);
+    }
     plan.scan.push(it);
     if (film.sky && FX_ON_SKY.includes(it.kind)) plan.sky.push(it);
+    if (it.kind === "night" && it.stars) leave("the stars");
+    if (it.kind === "night" && it.sky) leave("the night's sky");
+    if (it.kind === "snow" && it.fog) leave("the haze");
+    if (it.kind === "snow" && it.flakes) leave("the falling snow");
     const whole = (it.kind === "night" && !it.stars && !it.sky) || (it.kind === "snow" && !it.flakes && !it.fog);
     const rule = FX_SAVE[it.kind];
     if (whole) say("saved", "All of it stays as it is at this moment.");
     else say(rule.save === "yes" ? "saved" : "partly", rule.sentence);
   });
-  if (film.ring ? film.ring.glow > 0 : film.fx && film.fx.glow > 0 && fxDefGlows(film.fx)) plan.leftOut.push("glow");
+  if (film.ring?.glow || film.fx && film.fx.glow > 0 && fxDefGlows(film.fx)) plan.leftOut.push("glow");
   if (film.background) plan.leftOut.push("background");
   if (film.ring) plan.leftOut.push("the portal rings and their light");
   if (film.graphics) plan.leftOut.push(`${film.graphics} graphic${film.graphics > 1 ? "s" : ""} with their light and shade`);

@@ -36,11 +36,27 @@ test("each kind is saved, partly saved or left out with the engine's own sentenc
   assert.equal(plan.scan.length, 7);
   assert.deepEqual(plan.sky, [stars, snow], "a sky file takes night and snow only");
   const skyless = splatPlan(film([stars], { sky: false }), 3, 0);
-  assert.deepEqual([skyless.sky, skyless.leftOut], [[], [CAMERA]]);
-  assert.deepEqual([plan.refused, plan.leftOut], [[], [CAMERA]]);
+  assert.deepEqual([skyless.sky, skyless.leftOut], [[], ["the stars", CAMERA]]);
+  assert.deepEqual([plan.refused, plan.leftOut], [[], ["the stars", "the haze", "the falling snow", CAMERA]]);
   // A night without stars or a sky, and snow without flakes or haze, lose nothing.
   assert.deepEqual(splatPlan(film([night, { ...snow, fog: 0, flakes: 0 }]), 3, 0).effects.map(e => e.state), ["saved", "saved"]);
   assert.equal(splatPlan(film([{ ...night, sky: { day: [zero, zero], night: [zero, zero] } }]), 3, 0).effects[0].state, "partly");
+});
+
+test("the left-out list names every part of an effect that the file will not hold", { timeout: 5000 }, () => {
+  const stars = { count: 9, radius: 30 }, sky: typeof night.sky = { day: [zero, zero], night: [zero, zero] };
+  const lost = (...items: FxItem[]) => splatPlan(film(items, { sky: false }), 3, 0).leftOut.slice(0, -1);
+  assert.deepEqual(lost({ ...night, stars }), ["the stars"]);
+  assert.deepEqual(lost({ ...night, sky }), ["the night's sky"]);
+  assert.deepEqual(lost({ ...snow, flakes: 0 }), ["the haze"]);
+  assert.deepEqual(lost({ ...snow, fog: 0 }), ["the falling snow"]);
+  assert.deepEqual(lost({ ...night, stars, sky }, snow, { ...night, stars }), ["the stars", "the night's sky", "the haze", "the falling snow"], "each part once");
+  assert.deepEqual(lost(dissolve, night, { ...snow, fog: 0, flakes: 0 }, pattern), [], "nothing of these is lost");
+  assert.deepEqual(lost({ ...night, stars, t0: 5 }, { ...snow, place: 1 }), [], "not in this picture");
+  // Whatever the Effect lines call left out or partly saved has its part in the list.
+  assert.deepEqual(splatPlan(film([morph], { sky: false }), 2, 0).leftOut, ["the morph", CAMERA]);
+  assert.deepEqual(lost({ ...pattern, layout: "volumetricKaleidoscope" }), ["the copies of the scan"]);
+  assert.deepEqual(lost({ ...pattern, mode: 0 }), ["a pattern that changes nothing"]);
 });
 
 test("an effect at rest or in another place is listed and not saved", { timeout: 5000 }, () => {
@@ -69,7 +85,8 @@ test("everything drawn outside the scan is named", { timeout: 5000 }, () => {
   const all = splatPlan(film([dissolve], { fx: { items: [dissolve], glow: 0.5, glowKey: 1.4 }, background: { color: [0, 0, 0] }, graphics: 2, ring: { glow: 0.4, glowKey: 1.05 } }), 3, 0);
   assert.deepEqual(all.leftOut, ["glow", "background", "the portal rings and their light", "2 graphics with their light and shade", SKY, CAMERA]);
   assert.equal(all.glowKey, 1.05, "a glowing ring sets the key, as in the picture");
-  assert.equal(splatPlan(film([dissolve], { ring: { glow: 0, glowKey: 1.05 } }), 3, 0).glowKey, 1.4);
+  const dull = splatPlan(film([dissolve], { fx: { items: [dissolve], glow: 0.5, glowKey: 1.4 }, ring: { glow: 0, glowKey: 1.05 } }), 3, 0);
+  assert.deepEqual([dull.glowKey, dull.leftOut[0]], [1.4, "glow"], "under a ring without glow the effects' own glow is drawn");
   assert.deepEqual(splatPlan({ ...film([]), fx: undefined, sky: false }, 3, 0).leftOut, [CAMERA]);
 });
 
@@ -129,7 +146,7 @@ test("a look is saved beside the film as a new scan with a record, and the scan 
   assert.match(text, /partly.*Stars and the sky cannot be saved/);
   assert.match(text, /400 -> 400 \(0 dropped, 400 changed/);
   assert.match(text, /Original unchanged/);
-  assert.match(text, /Left out: .*camera's lens/);
+  assert.match(text, /^Left out: the stars, .*camera's lens/m);
   assert.match(text, /^Next .*Remove EFFECTS\[0\] \(dissolve\) from it/m, "the film's own effect was saved with the look; the look is not in the film");
 
   const out = file("out/splats", `${base}_v1.ply`), record = JSON.parse(readFileSync(out + ".json", "utf8"));
@@ -181,7 +198,10 @@ test("a dry run lists the plan and writes nothing", { timeout: 60000 }, async t 
   const { pass, file } = await project(t);
   const text = pass("--look", "blue", "--held", "--time", "1.5", "--dry-run");
   assert.match(text, /night .*partly/);
+  assert.match(text, /^Left out: the stars, /m);
   assert.match(text, /At most 400 splats/);
+  writeFileSync(file("src/looks/white.json"), JSON.stringify({ ...NIGHT, id: "white", effects: [{ kind: "snow", grow: 1 }] }));
+  assert.match(pass("--look", "white", "--held", "--time", "1.5", "--dry-run"), /^Left out: the haze, the falling snow, /m);
   assert.ok(!existsSync(file("out/splats")));
 });
 
