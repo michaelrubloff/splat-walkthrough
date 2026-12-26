@@ -12,9 +12,9 @@ import { apertureFor, dofRadius } from "../src/dof.ts";
 import { frameRuns, readingFrames, sharpLetters } from "../src/gfxFocus.ts";
 import { contactOf, letterEnds } from "../src/gfxContact.ts";
 import { maxSplatRadius } from "../src/shape.ts";
-import { GFX } from "../src/gfxItems.ts";
+import { GFX as AUTHORED } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
-import { designOf, needsFit } from "../src/gfxDesign.ts";
+import { designOf, needsFit, withoutFormations } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
 import { boardFront, boardGrid, boardSettle, boardSpan } from "../src/kinds/boardPlan.ts";
 import { marqueeFront, marqueeLayout, marqueeChaseRate, type MarqueeDesign } from "../src/kinds/marqueePlan.ts";
@@ -27,6 +27,9 @@ import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrameFromFront, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
 
+// A word made of the scan's splats (kind gather) is an effect: it has no plate to project.
+const GFX = withoutFormations(AUTHORED), formed = AUTHORED.items.length - GFX.items.length;
+if (formed) console.log(`${formed} graphic(s) made of the scan's own splats: not projected here`);
 const { unknown } = treatmentsFor(GFX.theme);
 if (unknown.length) console.warn(`Warning: unknown theme words: ${unknown.join(", ")}`);
 for (const it of GFX.items) designOf(it);

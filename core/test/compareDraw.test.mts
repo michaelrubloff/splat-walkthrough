@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { Engine } from "../src/phone.ts";
 import type { VersionDef } from "../src/compare.ts";
-import type { FrameInputs } from "../src/track.ts";
+import type { FrameInputs, FxDef } from "../src/track.ts";
 
 const a: VersionDef = { id: "film", label: "Film", background: { color: [1, 0.5, 0] } };
 const b: VersionDef = { id: "night", label: "Night", background: { sky: { top: [1, 1, 1], low: [0, 0, 0] } },
@@ -109,6 +109,15 @@ test("queued recuts draw only missing or stale sides, with one wait per picture"
   await c.draw({ ...input, frame: 1 }, "final", cut(0));
   await c.recut(cut(0.5));
   assert.deepEqual(calls, ["compare-night", "cut", "finish", "compare-film", "cut", "finish"]);
+});
+
+test("a film with a figure made of splats is compared without it, as without its other graphics", { timeout: 30000 }, async t => {
+  const { make, draws } = await setup(t);
+  const word = { kind: "formation", name: "Uptown word", place: 1, t0: 3, until: 9 } as unknown as FxDef["items"][number];
+  const c = make([{ ...a, fx: { ...b.fx!, items: [word] } }, { ...b, fx: { ...b.fx!, items: [word, ...b.fx!.items] } }]);
+  await c.draw(input, "final", cut(0.5));
+  assert.equal(draws[0].effects, undefined);
+  assert.equal(draws[1].effects!.extras.length, 1, "the night and its stars stay");
 });
 
 test("replace drops orders before private effects and keeps the other side", { timeout: 30000 }, async t => {

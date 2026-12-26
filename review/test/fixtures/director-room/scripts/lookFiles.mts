@@ -131,7 +131,7 @@ function limitation(item: FxItem) {
     if (item.mode === 0) return FX_SAVE.pattern.passthrough.sentence;
   }
   if (item.kind === "night" && !item.sky && !item.stars) return;
-  const rule = FX_SAVE[item.kind];
+  const rule = item.kind === "night" && item.pick ? FX_SAVE.night.pick : FX_SAVE[item.kind];
   if (rule.save !== "yes") return rule.sentence;
 }
 
@@ -271,11 +271,12 @@ export function lookFromArgs(source: string, args: string[], track = false): Res
 export function writeLookOutput(out: string, value: unknown, source: string) {
   const exposure = resolve(project, "src/generated/exposure.json");
   if (resolve(out) === exposure) throw new Error("Choose --out outside src/generated/exposure.json");
-  const target = statSync(out, { throwIfNoEntry: false });
+  // bigint: on Windows a file's number can be too large for an ordinary one, and two files would look like the same.
+  const target = statSync(out, { bigint: true, throwIfNoEntry: false });
   if (target) {
     for (const file of [exposure, resolve(folder, "looks.json"),
       source.endsWith(".json") ? resolve(source) : resolve(folder, source + ".json")]) {
-      const input = statSync(file, { throwIfNoEntry: false });
+      const input = statSync(file, { bigint: true, throwIfNoEntry: false });
       if (input && input.ino === target.ino && input.dev === target.dev) throw new Error(`Choose --out outside the input file ${file}`);
     }
   }
