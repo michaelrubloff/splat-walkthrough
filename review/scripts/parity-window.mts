@@ -3,6 +3,7 @@
 // exact Final frames as PNG, and writes the film's keys, the backend and, when asked, frame times as JSON.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { FilmDoc } from "../src/film-types.ts";
 import { closeChrome, headlessChrome, launchChrome, type Chrome } from "./cdp.mts";
 import { inspect, openPage } from "./liveWindow.mts";
 
@@ -14,7 +15,7 @@ const limit = (label: string) => {
   clearTimeout(timer);
   timer = setTimeout(() => stop.abort(Error("Timed out waiting for " + label)), 240_000);
 };
-const keys = ["engineKey", "compileKey", "viewKey", "sceneKey", "fxKey", "walkKey"] as const;
+const keys = ["engineKey", "compileKey", "viewKey", "sceneKey", "fxKey", "walkKey"] as const satisfies readonly (keyof FilmDoc)[];
 
 let chrome: Chrome | undefined;
 let open = false;
@@ -57,4 +58,9 @@ try {
   stop.abort();
   if (chrome) await closeChrome(chrome, 20_000).catch(err => console.error(err));
 }
-process.exit();
+// The process ends by itself: process.exit() right after a fetch can end Node 24 on Windows with 0xC0000409 in place of
+// the exit code. The requests, the event stream and the DevTools socket ended with `stop`, the browser is closed. Should
+// something still hold on, this says so and ends the process late.
+setTimeout(() => {
+  process.stderr.write("[parity] something was still open 10 s after the end, so the process was stopped\n", () => process.exit());
+}, 10_000).unref();

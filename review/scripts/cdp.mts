@@ -78,6 +78,7 @@ export async function connect(chrome: Chrome, url: string, stop: AbortController
       }
     } catch (err) { stop.abort(err); }
   };
+  /** One command's whole answer. */
   const send = async <T,>(method: string, params = {}): Promise<T> => {
     signal.throwIfAborted();
     let cancel: () => void;

@@ -7,7 +7,8 @@ import {
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
 import { apertureFor, dofRadius } from "./dof.ts";
-import { loadPlyParallel, loadPlyStream, loadScanCache, PlyWorkerPool, PlyWorkerStartError } from "./plyStream.ts";
+import { loadPlyParallel, loadPlyStream, loadScanCache, openScanCache, PlyWorkerPool, PlyWorkerStartError, type StagedScan } from "./plyStream.ts";
+import { createScanStage, uploadBase, type ScanStage, type StagePart } from "./scanStage.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
 import { createFormations, type Formations } from "./formationDraw.ts";
@@ -49,6 +50,7 @@ export type EngineDebug = {
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
+  profile?: boolean; // Radix's GpuProfiler as renderer.inspector, with timestamps where the browser gives them
 };
 export type ScanTables = Map<string, { name: string; stamp: string; data: ArrayData }>;
 export type EngineOptions = {
@@ -67,6 +69,12 @@ export type EngineOptions = {
   fxModes?: FxModeSet;
   fit?: boolean;
   onGpu?: (info: GpuInfo) => void;
+  /**
+   * Return once a saved scan's base color is up, and leave its view-dependent color to engine.stage. Only on WebGPU and
+   * without fitted graphics, whose light is baked from the scan. Whoever asks must finish the stage: a render never does.
+   */
+  baseFirst?: boolean;
+  onMark?: (name: "base-read" | "base-uploaded" | "rest-read") => void;
 };
 type LayerEntry = { place: number; visible: boolean; object: AnySplatObject };
 type StoredEntry = LayerEntry & {
@@ -163,21 +171,24 @@ export type Engine = {
   effects?: Fx; glow?: ReturnType<typeof createBloom>; effectsGlow: number;
   glowKey?: number; fxModes?: FxModeSet; bindLights?: (fx: Fx) => void;
   debugNoFx?: boolean; debugNoGlow?: boolean; debugClear?: number;
+  /** Present while and after a scan opened from its base color. Pictures lack view-dependent color until it is done. */
+  stage?: ScanStage;
   pending?: Promise<void>; disposed?: boolean; release: () => void;
 };
 
 // WebGPU retains the canvas image when its presented texture expires. WebGL2 needs
 // its drawing buffer preserved from the first getContext call on that canvas.
-async function phoneRenderer(backend?: EngineDebug["backend"]) {
+async function phoneRenderer({ backend, profile }: EngineDebug = {}) {
+  const timed = profile && { profile };
   const fallback = () => {
     const canvas = document.createElement("canvas");
     if (!canvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false, alpha: true })) {
       throw new Error("WebGL2 context creation failed");
     }
-    return createRenderer({ canvas, backend: "webgpu-gl", directCanvas: true, antialias: false });
+    return createRenderer({ canvas, backend: "webgpu-gl", directCanvas: true, antialias: false, ...timed });
   };
   if (backend === "webgl2" || !("gpu" in navigator) || !navigator.gpu) return fallback();
-  const renderer = await createRenderer({ directCanvas: true, antialias: false });
+  const renderer = await createRenderer({ directCanvas: true, antialias: false, ...timed });
   if ("getParameter" in rendererContext(renderer)) {
     // Device creation failed and three selected WebGL2 on its original canvas.
     await renderer.dispose();
@@ -271,11 +282,11 @@ async function loadScan(url: string, workers?: PlyWorkerPool, signal?: AbortSign
   return loadSplats(url);
 }
 
-async function loadScans(places: { files: string[] }[], o: EngineOptions) {
+type LoadedScan = { data: ArrayData; rest?: StagedScan["rest"]; source: NonNullable<StoredEntry["source"]> };
+async function loadScans(places: { files: string[] }[], o: EngineOptions, baseFirst: boolean, controller: AbortController) {
   const workers = o.scanWorkers && typeof Worker !== "undefined" ? new PlyWorkerPool(o.scanWorkers) : undefined;
-  const controller = new AbortController();
   try {
-    return await Promise.all(places.map((def, place) => Promise.all(def.files.map(async (name, file) => {
+    return await Promise.all(places.map((def, place) => Promise.all(def.files.map(async (name, file): Promise<LoadedScan> => {
       const url = place === 0 && file === 0 ? o.plyUrl : (o.fileUrl?.(name) ?? name);
       const table = o.preloaded?.get(url);
       const source = { url, name, stamp: table?.stamp ?? o.stamps?.[name] ?? "" };
@@ -284,11 +295,10 @@ async function loadScans(places: { files: string[] }[], o: EngineOptions) {
       const cached = cache?.url(name);
       if (cached) {
         try {
-          const data = await loadScanCache(cached, {
-            signal: controller.signal, stamp: o.stamps?.[name], formatKey: cache?.formatKey,
-          });
+          const options = { signal: controller.signal, stamp: o.stamps?.[name], formatKey: cache?.formatKey };
+          const scan: StagedScan = baseFirst ? await openScanCache(cached, options) : { data: await loadScanCache(cached, options) };
           cache?.result?.(name, true);
-          return { data, source };
+          return { ...scan, source };
         } catch {
           controller.signal.throwIfAborted();
         }
@@ -314,7 +324,8 @@ async function loadScans(places: { files: string[] }[], o: EngineOptions) {
 export function takeTables(e: Engine): ScanTables {
   const tables: ScanTables = new Map();
   for (const entry of e.layers.flat()) {
-    if (entry.kind === "effect" || !entry.source) continue;
+    // A table still being filled would be kept as if it were whole.
+    if (entry.kind === "effect" || !entry.source || e.stage?.incomplete(entry.data)) continue;
     const { url, name, stamp } = entry.source;
     tables.set(url, { name, stamp, data: entry.data });
   }
@@ -386,7 +397,7 @@ export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxMod
 
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
-  const renderer = await phoneRenderer(debug?.backend);
+  const renderer = await phoneRenderer(debug);
   const cleanup: (() => void)[] = [];
   const own = <T extends { dispose(): void }>(resource: T) => {
     cleanup.push(() => resource.dispose());
@@ -421,12 +432,17 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       refTan[0] / refTan[1], 0.1, film?.far ?? 200);
     const layers: PlaceObject[][] = [];
     const places = film?.places ?? [{ files: ["scene.ply"], matrix: captureMatrix(o.scene).elements }];
-    const scans = await loadScans(places, o);
+    const reading = new AbortController();
+    const scans = await loadScans(places, o, !!o.baseFirst && gpu.backend === "webgpu" && !o.fit, reading);
+    const staged: StagePart[] = [];
+    if (scans.flat().some(scan => scan.rest)) cleanup.push(() => reading.abort());
+    o.onMark?.("base-read");
     for (const [place, def] of places.entries()) {
       const matrix = new THREE.Matrix4().fromArray(def.matrix);
       const layer: PlaceObject[] = [];
-      for (const [file, { data, source }] of scans[place].entries()) {
-        const arrays = own(GpuArrays.fromData(renderer, data));
+      for (const [file, { data, source, rest }] of scans[place].entries()) {
+        const arrays = own(rest ? uploadBase(renderer, data, rest.bundle) : GpuArrays.fromData(renderer, data));
+        if (rest) staged.push({ data, arrays, ...rest });
         const leaves = leafIndices(data);
         let object: AnySplatObject;
         if (leaves) {
@@ -439,6 +455,9 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
         layer.push({ place, file, kind: file === 0 ? "capture" : "sky", visible: true, data, arrays, matrix, object, leaves, captured: object, source });
       }
       layers.push(layer);
+    }
+    if (o.onMark && gpu.backend === "webgpu") {
+      void Promise.resolve(finishFrame({ renderer })).then(() => o.onMark!("base-uploaded"), () => {});
     }
     const ringGlow = glowingRing(film);
     const formations = hasFormation(o.fx) ? own(createFormations(renderer)) : undefined;
@@ -501,6 +520,14 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       debugNoSpill: debug?.noSpill, fileUrl: o.fileUrl,
     };
     syncEffectsGlow(engine);
+    if (staged.length) {
+      // The degree is a uniform and at 0 the shader skips the SH textures, so switching it back compiles nothing.
+      const { objectParams } = splats;
+      const { maxShDegree } = objectParams;
+      objectParams.maxShDegree = 0;
+      engine.stage = createScanStage(staged, () => { objectParams.maxShDegree = maxShDegree; });
+      if (o.onMark) void engine.stage.loaded.then(() => o.onMark!("rest-read"), () => {});
+    }
     return engine;
   } catch (error) {
     release();
@@ -516,7 +543,7 @@ export const getEngine = (o: EngineOptions) => enginePromise ??= createEngine(o)
   error => { enginePromise = undefined; throw error; },
 );
 
-export const finishFrame = (e: Engine) => {
+export const finishFrame = (e: Pick<Engine, "renderer">) => {
   const context = rendererContext(e.renderer);
   if ("getConfiguration" in context) return context.getConfiguration().device.queue.onSubmittedWorkDone();
   context.finish();
