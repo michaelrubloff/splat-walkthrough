@@ -196,6 +196,7 @@ test("each film a pack cannot show is refused by name, and leaves nothing behind
   assert.throws(refuse(f => { f.supports.sky = false; }), /engine_sync/);
   assert.throws(refuse(f => { f.track.fx = { items: [{ kind: "morph" }], glow: 0, glowKey: 1 } as never; }), /morph/);
   assert.throws(refuse(f => { f.track.fx = { items: [{ kind: "formation" }], glow: 0, glowKey: 1 } as never; }), /formation/);
+  assert.throws(refuse(f => { f.track.fx = { items: [{ kind: "fog" }], glow: 0, glowKey: 1 } as never; }), /fog/);
   assert.throws(refuse(f => { f.track.fx = { items: [{ kind: "hologram" }], glow: 0, glowKey: 1 } as never; }), /hologram/);
 
   const dir = tutorialProject(t), p = quiet(t, dir), parent = dirname(p.out);

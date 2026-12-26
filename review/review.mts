@@ -34,7 +34,6 @@ const usage = (): never => {
       "  node review/review.mts notes [project] [--all] [--json]",
       '  node review/review.mts notes [project] --done <id> "<reply>"',
       "  node review/review.mts notes [project] --reopen <id>",
-      "  node review/review.mts standby (internal worker, requires IPC)",
     ].join("\n"),
   );
   process.exit(1);

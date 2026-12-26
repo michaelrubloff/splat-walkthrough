@@ -30,8 +30,13 @@ const SYNC = "This project has an older engine. Run tools/engine_sync.py on it, 
 // Everything these effects need is in film.json. Add a kind here once that is true of it.
 const KINDS: FxItem["kind"][] = ["dissolve", "scan", "night", "snow", "unroll", "ripple", "pattern"];
 
-function checkEffects(fx: FilmDoc["track"]["fx"], where: string) {
-  for (const { kind } of fx?.items ?? []) if (!KINDS.includes(kind)) throw new PackError(`${where} uses ${quoted(kind)}, which a pack cannot show yet.`);
+function checkEffects(fx: FilmDoc["track"]["fx"], lookId?: string) {
+  for (const { kind } of fx?.items ?? []) {
+    if (KINDS.includes(kind)) continue;
+    const where = lookId === undefined ? "This film" : `Look ${lookId}`;
+    const hint = lookId === undefined ? "" : " Use --looks to list only the looks you want to keep and leave this look out.";
+    throw new PackError(`${where} uses ${quoted(kind)}, which a pack cannot show yet.${hint}`);
+  }
 }
 
 /**
@@ -45,8 +50,8 @@ export function standFilm(film: FilmDoc, looks: FilmLook[], scanFile: string): S
   if (film.values.graphics.length) throw new PackError("This film has graphics, which a pack cannot show yet.");
   if (track.film?.portals.length) throw new PackError("This film has a portal, which a pack cannot show yet.");
   if (places && places.length > 1) throw new PackError("This film has several places. A pack shows one place.");
-  checkEffects(track.fx, "This film");
-  for (const look of looks) checkEffects(look.fx, `Look ${look.id}`);
+  checkEffects(track.fx);
+  for (const look of looks) checkEffects(look.fx, look.id);
   const sky = places?.[0].files[1];
   if (sky !== undefined && extname(sky).toLowerCase() !== ".ply") throw new PackError(`The film's sky ${quoted(sky)} is not a PLY, which a pack cannot show yet.`);
   const { scale, flipX, rot, floor, position, quat, matrix } = track.scene;
