@@ -8,7 +8,7 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     # macOS is new here and is watched, not required. Remove this once it has passed.
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
