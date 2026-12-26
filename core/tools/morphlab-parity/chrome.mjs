@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -23,11 +23,15 @@ export function headlessChrome(browser) {
   throw Error("set HYPERFRAMES_BROWSER_PATH or --browser to the HyperFrames Chrome executable");
 }
 
-export function launchChrome(browser, url, { dxc = false, extraArgs = [] } = {}) {
-  const profile = mkdtempSync(join(tmpdir(), "morphlab-chrome-"));
+// `profile` names a browser profile to use and keep. The caller deletes it. Without one, each launch gets its own and
+// removes it on close.
+export function launchChrome(browser, url, { dxc = false, extraArgs = [], profile: kept, headed = false } = {}) {
+  const profile = kept ?? mkdtempSync(join(tmpdir(), "morphlab-chrome-"));
+  // The last launch's port file would send the caller to a browser that is gone.
+  if (kept) rmSync(join(kept, "DevToolsActivePort"), { force: true });
   const angle = { win32: "d3d11", darwin: "metal", linux: "gl-egl" }[process.platform];
   // The same WebGPU flags HyperFrames uses for hardware renders; without use_dxc disabled, Windows can lose the adapter.
-  const child = spawn(browser, ["--headless", "--enable-unsafe-webgpu", ...(dxc ? [] : ["--disable-dawn-features=use_dxc"]), "--ignore-gpu-blocklist",
+  const child = spawn(browser, [...(headed ? [] : ["--headless"]), "--enable-unsafe-webgpu", ...(dxc ? [] : ["--disable-dawn-features=use_dxc"]), "--ignore-gpu-blocklist",
     "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
     "--enable-gpu-rasterization", "--use-gl=angle", "--use-angle=" + angle, "--disable-software-rasterizer",
     ...extraArgs, "--user-data-dir=" + profile, url],
@@ -49,6 +53,7 @@ export function launchChrome(browser, url, { dxc = false, extraArgs = [] } = {})
     }
     await closed;
     clearTimeout(timeout);
+    if (kept) return;
     try {
       await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
     } catch (error) {

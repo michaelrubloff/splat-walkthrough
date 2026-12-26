@@ -1,6 +1,7 @@
 declare module "@project/plyStream.ts" {
   export const encodeScanCache: typeof import("../../../core/src/plyStream.ts").encodeScanCache | undefined;
   export const loadScanCache: typeof import("../../../core/src/plyStream.ts").loadScanCache | undefined;
+  export const openScanCache: typeof import("../../../core/src/plyStream.ts").openScanCache | undefined;
   export const loadPlyStream: typeof import("../../../core/src/plyStream.ts").loadPlyStream | undefined;
   export const loadPlyParallel: typeof import("../../../core/src/plyStream.ts").loadPlyParallel | undefined;
 }
@@ -31,6 +32,8 @@ declare module "@project/phone.ts" {
     noFx?: boolean;
     sortTries?: number;
     sortBits?: 24 | 32;
+    backend?: "webgl2";
+    profile?: boolean;
   };
 
   export type EngineOptions = {
@@ -51,6 +54,8 @@ declare module "@project/phone.ts" {
     beforeSortUpdate?: (spark: unknown) => void;
     onWebGl?: (info: { renderer: string; software: boolean }) => void;
     onGpu?: (info: GpuInfo) => void;
+    baseFirst?: boolean;
+    onMark?: import("../../../core/src/phone.ts").EngineOptions["onMark"];
   };
 
   export type SparkEngine = {
