@@ -124,3 +124,30 @@ for it in P['items']:
 if json_path is not None:
     with open(json_path, 'w', encoding='utf-8') as output:
         json.dump(dict(fps=fps, step=step, items=report_items), output)
+
+    if '--projection' not in a and any('contact' in it for it in P['items']):
+        import tempfile
+
+        def write_placement(data):
+            folder = os.path.dirname(src)
+            tmp = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=folder, delete=False)
+            try:
+                with tmp:
+                    json.dump(data, tmp, allow_nan=False)
+                os.replace(tmp.name, os.path.join(folder, 'gfx_placement.json'))
+            finally:
+                if os.path.exists(tmp.name):
+                    os.unlink(tmp.name)
+
+        try:
+            import gfxplace
+            rows = gfxplace.measure(P['items'], w)
+            data = dict(items=rows)
+            if len(rows) == 1 and 'error' in rows[0]:
+                data['error'] = rows[0]['error']  # retain the single-piece error key
+            write_placement(data)
+        except Exception as error:
+            try:
+                write_placement(dict(error=str(error)))
+            except OSError:
+                pass  # An unwritable placement file must not change coverage or its exit code.
