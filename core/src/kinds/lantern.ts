@@ -20,6 +20,7 @@ import type { PieceLight } from "../fitShade.ts";
 import { flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { lightReach } from "../lightBudget.ts";
 import { treatmentsFor } from "../themes.ts";
+import { lampEmission } from "./dressing.ts";
 import { facingCamera, festiveColors, geometryOf } from "./festoon.ts";
 import { lanternSolids } from "./lanternParts.ts";
 import { LANTERN, lanternLayout, lanternPower, lanternState } from "./lanternPlan.ts";
@@ -30,7 +31,7 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
   const { fitted, backlight } = x;
   if (!fitted || !backlight) throw new Error(`graphic "${it.name}" (lantern) requires scan fitting`);
   designOf(it);
-  const { design, h, w, pivot, top, bottom } = lanternLayout(it), d = LANTERN[design];
+  const { design, h, w, pivot, top, bottom, lamp: center } = lanternLayout(it), d = LANTERN[design];
   const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
   const own: RGB = it.color ? lampColor(it, [1, 1, 1]) : kelvinColor(d.kelvin);
   const color = treatments.includes("festive") ? festiveColors(own)[0] : own;
@@ -63,8 +64,11 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
   draw(hanging, solids.brass, () => fitted({ color: [0.7, 0.53, 0.25], roughness: 0.38, metalness: 0.85 }));
   // glass that glows is brightest where it faces you and darker toward its edge, so it has a shape
   const round = facing.pow(0.8).mul(0.62).add(0.38);
-  draw(hanging, solids.lamp, () => lamp(tint.mul(level).mul(round).mul(backlight(design === "opalGlobe" ? d.glow : 15)), {}));
-  const paper = draw(hanging, solids.paper, () => lamp(tint.mul(level).mul(facing.mul(0.35).add(0.65)).mul(attribute("lanternGlow", "float")).mul(backlight(d.glow)),
+  // The chimney is inside the housing, shaded by its roof even in daylight.
+  const glass = lampEmission(backlight(d.glow));
+  draw(hanging, solids.lamp, () => lamp(tint.mul(level).mul(round).mul(glass),
+    design === "carriage" ? { color: [0.45, 0.44, 0.4] } : {}));
+  const paper = draw(hanging, solids.paper, () => lamp(tint.mul(level).mul(facing.mul(0.35).add(0.65)).mul(attribute("lanternGlow", "float")).mul(glass),
     { color: [0.86, 0.8, 0.68], roughness: 0.85 }));
   if (paper) {
     // the lamp is at the middle: the paper there is lit most, the ends least
@@ -85,20 +89,25 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
   for (const mesh of meshes) mesh.userData.lanternLevel = level; // for a test to read back
   x.e.scene.add(root);
 
+  const drive = lanternPower(it), phase = flickerPhase(x.seed), flicker = treatments.includes("flicker");
+  const reach = Math.min(6, 3 * h / d.size);
+  const sphere = new THREE.Vector4(), pool = new THREE.Vector4(), position = new THREE.Vector3();
   const step = (s: number) => {
     const { arrive, lit, swing } = lanternState(it, s);
     arriving.scale.setScalar(Math.max(1e-4, arrive)); // it grows out of its fixing point
     hanging.rotation.set(swing, 0, crooked + 0.4 * swing);
     level.value = dead ? 0 : lit;
+    const at = hanging.localToWorld(position.set(0, center[1] - pivot[1], 0));
+    sphere.set(at.x, at.y, at.z, reach);
+    pool.set(color[0], color[1], color[2], 0).multiplyScalar(level.value * (flicker ? flickerGain(it.t0 + s, phase) : 1));
   };
   step(0);
-  const drive = lanternPower(it), phase = flickerPhase(x.seed), flicker = treatments.includes("flicker");
   const light: PieceLight = {
     name: it.name, at: lanternLightAt(it), color, radius: lightReach(drive),
     power: t => dead || t < it.t0 || t >= (it.until ?? Infinity) ? 0 : drive * lanternState(it, t - it.t0).lit * (flicker ? flickerGain(t, phase) : 1),
   };
   return {
-    objects: [root], lights: [light], step,
+    objects: [root], lights: [light], lamps: [{ sphere, tint: pool }], step,
     metrics: `lantern "${it.name}" ${design} ${it.mount}, ${w.toFixed(2)}x${h.toFixed(2)} m, lowest point ${bottom.toFixed(2)} m${dead ? ", dark" : ""}, ${meshes.length} draw calls`,
     dispose: () => { root.removeFromParent(); for (const mesh of meshes) mesh.geometry.dispose(); },
   };

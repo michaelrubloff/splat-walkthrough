@@ -52,7 +52,7 @@ import { applyTreatments, gateWear } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
-import { budgetLights, lightsLine, setPieceLights, type PieceLight } from "./fitShade.ts";
+import { budgetLights, lightsLine, nightLamps, setPieceLights, type NightLamp, type PieceLight } from "./fitShade.ts";
 import { lightLine } from "./lightBudget.ts";
 import { grain, matched, soften, wear } from "./gfxLook.ts";
 import { makeTicker } from "./kinds/ticker.ts";
@@ -126,7 +126,7 @@ export type Ctx = {
   frames?: ScreenFrames; // a screen's clip (src/kinds/screenFrames.ts), loaded by buildGfx before it builds
 };
 export type Built = {
-  objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[];
+  objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[]; lamps?: NightLamp[];
   dispose?: () => void; // Detach the piece and release resources owned by this build.
   prepare?: (t: number) => Promise<void>; // load what the frame at film time t shows (a screen's clip frame)
 };
@@ -532,6 +532,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const probes: (THREE.CubeTexture | FitLight | undefined)[] = [];
   const plate = e.debugWhitePlate;
   if (plate && !e.fit) throw new Error("debug.whitePlate needs the fitting layer: a film with a fitted piece");
+  let night: ReturnType<typeof nightLamps> | undefined;
   let whitePlate: ReturnType<typeof makeWhitePlate> | undefined;
   let screenTest: Awaited<ReturnType<typeof makeScreenTest>> | undefined;
   let seat: Engine["paintSeat"];
@@ -621,7 +622,11 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       const line = lightsLine(budget);
       if (line) console.log(`gfx-${line}`);
       for (const light of budgeted) console.log(lightLine(light));
+      const groups = built.flatMap(({ it, b }) => b.lamps && !lampsOff(it) ? [b.lamps] : []);
+      // A rebuild can keep the same number of ordinary lights but change the bulbs and shader.
+      if (groups.length || e.pieceLights?.night) e.pieceLights = undefined;
       setPieceLights(e, budgeted, 0);
+      if (groups.length) e.pieceLights!.night = night = nightLamps(groups);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }
   } catch (error) {
@@ -655,6 +660,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   e.paintSeat = seat;
   const updateLights = (light: SceneLight) => {
     e.fitDaylight = light.cues.reduce((day, cue) => cue.kind === "night" ? day * (1 - cue.weight) : day, 1);
+    if (night) night.weight.value = 1 - e.fitDaylight;
     for (const setLight of lights) setLight(light);
   };
   // Effects use mid-readout time, while the item animation starts at the frame timestamp.
@@ -683,6 +689,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       for (const { it, b } of built) {
         const show = on && t >= it.t0 && (it.until === undefined || t < it.until);
         for (const o of b.objects) o.visible = show;
+        if (!show && b.lamps) for (const lamp of b.lamps) lamp.tint.setScalar(0);
         if (show) {
           const started = profile?.start();
           b.step(t - it.t0);
@@ -691,6 +698,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       }
       if (whitePlate) whitePlate.mesh.visible = on;
       if (screenTest) screenTest.mesh.visible = on && t >= screenTest.tOn;
+      night?.update();
       if (budgeted.length) setPieceLights(e, budgeted, t);
     },
   };

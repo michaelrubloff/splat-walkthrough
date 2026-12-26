@@ -1,8 +1,9 @@
 // Each draw reads the film clock, world-space lens and stored splat index. Seeking
 // to a frame selects the same objects and uniforms as rendering it in sequence.
+import { Loop, uniformArray } from "three/tsl";
 import { Color, Matrix4, Quaternion, Vector3 } from "three/webgpu";
 import { GpuSplats, SplatGenerator, SplatProjector, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
-import { FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
+import { FX_LUMA, FX_NIGHT, FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
   fxDissolveSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
@@ -96,6 +97,28 @@ export function spillGainNode(state: PieceLightState, position: TslNode): TslNod
   return gain;
 }
 
+// Like a night pick, add light even on a dark receiver. Fade to zero at the lamp's reach.
+// The shade on a string bulb cuts the light above its rim. Rough splat normals get the same
+// allowance as daylight spill.
+export function nightPoolNode(sphere: TslNode, tint: TslNode, position: TslNode, normal: TslNode) {
+  const v = sphere.xyz.sub(position), d2 = v.dot(v);
+  const q = d2.div(sphere.w.mul(sphere.w));
+  const edge = q.oneMinus().max(0);
+  const toward = v.div(d2.max(1e-6).sqrt());
+  const facing = normal.dot(toward).mul(1 - SPILL_WRAP).add(SPILL_WRAP);
+  const shade = tint.w.mul(TSL.smoothstep(-0.2, 0.3, toward.y).oneMinus()).oneMinus();
+  return tint.xyz.mul(edge.mul(edge).div(q.mul(8).add(1)).mul(facing).mul(shade));
+}
+
+export function nightSpillNode(stored: TslNode, pool: TslNode, weight: TslNode) {
+  // Estimate the original brightness from the darkened capture. For gray this inverts
+  // nightDark exactly. Keep the texture of the scan and soften overlapping pools.
+  const gray = FX_LUMA.reduce((sum, k, i) => sum + k * (FX_NIGHT.darkLumTint[i] + FX_NIGHT.darkBaseTint[i]), 0);
+  const lum = stored.dot(v3(FX_LUMA)).div(mix(float(1), float(gray), weight)).clamp(0, 1);
+  const light = pool.mul(-1.5).exp().oneMinus().mul(FX_NIGHT.pickSpillStrength * 1.6);
+  return stored.add(light.mul(lum.add(FX_NIGHT.pickSpillLumBase)).mul(weight.mul(weight)));
+}
+
 /**
  * The selected source already contains the ordered capture effects, including night. Each piece light multiplies a
  * splat's color, in linear light, by 1 + its tint times its irradiance there over the place's light ([spill];
@@ -114,10 +137,13 @@ export function spillOnCapture(source: AnySplatObject, state: PieceLightState): 
       const center = out.get("center");
       const position = ctx.objectToWorld.mul(vec4(center, 1)).xyz.toVar();
       const samples = state.slots.map(slot => ({ slot, reach: spillReach(slot, position) }));
-      If(samples.map(s => s.reach.d.lessThan(s.slot.sphere.w)).reduce((a, b) => a.or(b)), () => {
+      const surfaceNormal = () => {
         const axis = GpuSplats.normalOf(splat ?? GpuSplats.fromCov(out));
         const facing = axis.dot(ctx.viewOrigin.sub(center)).lessThan(0).select(axis.negate(), axis);
-        const normal = ctx.objectToWorld.mul(vec4(facing, 0)).xyz.normalize().toVar();
+        return ctx.objectToWorld.mul(vec4(facing, 0)).xyz.normalize().toVar();
+      };
+      If(samples.map(s => s.reach.d.lessThan(s.slot.sphere.w)).reduce((a, b) => a.or(b)), () => {
+        const normal = surfaceNormal();
         const gain = vec3(0).toVar();
         for (const { slot, reach } of samples) {
           gain.addAssign(slot.radiance.mul(spillIrradianceNode(slot, position, normal, reach)));
@@ -128,6 +154,30 @@ export function spillOnCapture(source: AnySplatObject, state: PieceLightState): 
           out.get("rgb").assign(spillColorNode(stored, gain));
         });
       });
+      const night = state.night;
+      if (night) {
+        const spheres = uniformArray(night.lamps.map(l => l.sphere), "vec4");
+        const tints = uniformArray(night.lamps.map(l => l.tint), "vec4");
+        If(night.weight.greaterThan(0), () => {
+          const pool = vec3(0).toVar();
+          let start = 0;
+          for (const { low, high, count } of night.bounds) {
+            const inside = position.sub(low).min(high.sub(position));
+            const first = start;
+            If(inside.x.min(inside.y).min(inside.z).greaterThan(0), () => {
+              const normal = surfaceNormal();
+              Loop({ start: first, end: first + count }, ({ i }) => {
+                pool.addAssign(nightPoolNode(spheres.element(i), tints.element(i), position, normal));
+              });
+            });
+            start += count;
+          }
+          If(pool.x.max(pool.y).max(pool.z).greaterThan(0), () => {
+            const stored = out.get("rgb").toVar();
+            out.get("rgb").assign(nightSpillNode(stored, pool, night.weight));
+          });
+        });
+      }
       return out;
     },
   } };

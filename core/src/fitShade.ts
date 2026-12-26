@@ -12,7 +12,32 @@ function lightSlot() {
   return { sphere: uniform(new THREE.Vector4()), radiance: uniform(new THREE.Vector3()), span: uniform(new THREE.Vector3()) };
 }
 
+// One pair per actual bulb. xyz is its moving center and w its reach. The tint includes
+// the current strike and flicker. Skip a whole string outside its bounding box.
+export type NightLamp = { sphere: THREE.Vector4; tint: THREE.Vector4 };
+export function nightLamps(groups: NightLamp[][]) {
+  const lamps = groups.flat(), corner = new THREE.Vector3();
+  const bounds = groups.map(group => ({
+    low: uniform(new THREE.Vector3()), high: uniform(new THREE.Vector3()), count: group.length,
+  }));
+  return {
+    weight: uniform(0), lamps, bounds,
+    update() {
+      groups.forEach((group, i) => {
+        const { low, high } = bounds[i];
+        low.value.setScalar(Infinity);
+        high.value.setScalar(-Infinity);
+        for (const { sphere: s } of group) {
+          low.value.min(corner.set(s.x - s.w, s.y - s.w, s.z - s.w));
+          high.value.max(corner.set(s.x + s.w, s.y + s.w, s.z + s.w));
+        }
+      });
+    },
+  };
+}
+
 export type PieceLightState = {
+  night?: ReturnType<typeof nightLamps>;
   slots: ReturnType<typeof lightSlot>[];
   objects: WeakMap<AnySplatObject, AnySplatObject>;
 };

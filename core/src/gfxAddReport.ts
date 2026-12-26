@@ -369,7 +369,8 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
     if (covered.startsWith("covered while read")) line.warnings.push(`FAIL - ${covered}`);
     // A piece that is never wholly in frame (from its front) once finished cannot be read in the film.
     if (!sample.ground && !seenFinished(item.inFrame, item.done, item.f1)) {
-      line.warnings.push("FAIL - never seen finished from the front: move it, turn it, or start it earlier");
+      if (SCENIC.has(piece.kind)) line.warnings.push("FAIL - never in frame once lit: check its position and timing");
+      else line.warnings.push("FAIL - never seen finished from the front: move it, turn it, or start it earlier");
     }
     if (sample.ground && item.groundAreaPx !== undefined) {
       line.groundAreaPx = item.groundAreaPx;

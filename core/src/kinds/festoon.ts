@@ -22,6 +22,7 @@ import type { FlickerHook } from "../fitLight.ts";
 import { deadMask, failingTube, flickerGain, flickerPhase, plateUv } from "../gfxTreat.ts";
 import { lightReach } from "../lightBudget.ts";
 import { treatmentsFor } from "../themes.ts";
+import { lampEmission } from "./dressing.ts";
 import { cablePath, dropParts, endParts } from "./festoonParts.ts";
 import { FESTOON, festoonLayout, festoonPower, festoonState } from "./festoonPlan.ts";
 import { merged, tube, type Part } from "./parts.ts";
@@ -120,10 +121,11 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
   place(parts.shade, fitted({ color: [0.035, 0.13, 0.1], roughness: 0.22, metalness: 0 }));
   // the white inside takes its own bulb's light, most of it near the holder
   place(parts.liner, lamp(tint().mul(level()).mul(backlight(1.6)), { color: [0.84, 0.83, 0.79], roughness: 0.35, rustproof: false }));
-  place(parts.filament, lamp(mix(tint(), vec3(1, 1, 1), 0.35).mul(level()).mul(backlight(d.glow)), { color: [0.34, 0.33, 0.32], roughness: 0.4, metalness: 0.8 }));
+  const bulb = lampEmission(backlight(d.glow));
+  place(parts.filament, lamp(mix(tint(), vec3(1, 1, 1), 0.35).mul(level()).mul(bulb), { color: [0.34, 0.33, 0.32], roughness: 0.4, metalness: 0.8 }));
   if (design === "opal") {
     // an opal ball is brightest where it faces you and darker toward its edge, so it reads as a ball
-    place(parts.glass, lamp(tint().mul(level()).mul(facing.pow(0.8).mul(0.62).add(0.38)).mul(backlight(d.glow)), { color: [0.88, 0.87, 0.83], roughness: 0.16 }));
+    place(parts.glass, lamp(tint().mul(level()).mul(facing.pow(0.8).mul(0.62).add(0.38)).mul(bulb), { color: [0.88, 0.87, 0.83], roughness: 0.16 }));
   } else {
     const glass = lamp(mix(tint(), vec3(1, 1, 1), facing.pow(2).mul(0.3)).mul(level()).mul(backlight(1.2)),
       { color: [0.9, 0.93, 0.95], roughness: 0.05, seeThrough: true });
@@ -139,17 +141,25 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
   // ------------------------------------------------------------------------------------------------ the frame's state
   const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), lean = new THREE.Quaternion(), size = new THREE.Vector3();
   const X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
+  const phase = flickerPhase(x.seed);
+  const lamps = bulbs.map(() => ({ sphere: new THREE.Vector4(), tint: new THREE.Vector4() }));
+  const center = new THREE.Vector3();
   const step = (s: number) => {
     const st = festoonState(it, s);
     ends.geometry.setDrawRange(0, st.drawn >= 1 ? Infinity : near.index.length); // the far fixing is there once the cable reaches it
     cableMesh.geometry.setDrawRange(0, st.drawn >= 1 ? cableCount : Math.floor(st.drawn * steps) * 6 * SIDES);
     swinging.quaternion.setFromAxisAngle(axis, st.swing);
+    swinging.updateWorldMatrix(true, false);
     bulbs.forEach((b, i) => {
       q.setFromAxisAngle(X, st.drops[i]).multiply(lean.setFromAxisAngle(Z, i === loose ? LOOSE : b.tilt));
       const grown = Math.min(1, Math.max(0, (st.drawn - b.k) / 0.06)); // it unfolds as the cable passes it
       m.compose(p.set(...b.at), q, size.setScalar(st.drawn >= 1 ? 1 : Math.max(1e-4, grown)));
       for (const mesh of instanced) mesh.setMatrixAt(i, m);
       lit.array[i] = dead[i] ? 0 : st.lit[i];
+      center.set(0, d.radius - d.cord - d.socket - d.glass, 0).applyMatrix4(m).applyMatrix4(swinging.matrixWorld);
+      lamps[i].sphere.set(center.x, center.y, center.z, 1.5);
+      const c = colors[i], power = lit.array[i] * (i === failing ? flickerGain(it.t0 + s, phase) : 1);
+      lamps[i].tint.set(c[0] * power, c[1] * power, c[2] * power, Number(design === "shaded"));
     });
     for (const mesh of instanced) mesh.instanceMatrix.needsUpdate = true;
     lit.needsUpdate = true;
@@ -157,7 +167,7 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
   step(0);
 
   // ------------------------------------------------------------------------------------------------ the light
-  const drive = festoonPower(it), phase = flickerPhase(x.seed);
+  const drive = festoonPower(it);
   const glowing = (t: number) => {
     const levels = festoonState(it, t - it.t0).lit;
     return bulbs.map((_, i) => dead[i] ? 0 : levels[i] * (i === failing ? flickerGain(t, phase) : 1));
@@ -172,7 +182,7 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
     colorAt: t => mean(glowing(Math.max(it.t0, t))),
   };
   return {
-    objects: [root], lights: [light], step,
+    objects: [root], lights: [light], lamps, step,
     metrics: `festoon "${it.name}" ${design} ${run.toFixed(2)} m, sag ${sag.toFixed(2)} m, ${n} bulbs, ${dead.filter(Boolean).length} dead, `
       + `lowest glass ${layout.low.toFixed(2)} m, ${meshes.length} draw calls`,
     dispose: () => { root.removeFromParent(); for (const mesh of meshes) mesh.geometry.dispose(); },

@@ -204,12 +204,12 @@ def _piece(item, world):
         return result
     if mode not in ("wall", "lie", "stand", "hang", "pin") or not points:
         raise ValueError("invalid mounting points for " + item["name"])
-    direction = _direction(contact["dir"])
+    directions = np.array([_direction(p.get("dir", contact["dir"])) for p in points])
     behind = contact.get("behind")
 
     # Crop once for all the probes, including the longer ray behind a callout.
     centers = np.array([p["at"] for p in points], dtype=float)
-    ends = [centers - 0.5 * direction, centers + 0.5 * direction]
+    ends = [centers - 0.5 * directions, centers + 0.5 * directions]
     if behind:
         back = _direction(behind["dir"])
         ends.extend([behind["at"], behind["at"] + 3 * back])
@@ -224,7 +224,7 @@ def _piece(item, world):
     opacity = world["op"][keep]
     if behind:
         result["behind"] = _probe(xyz, opacity, behind["at"], back, 0, 3)["gap"]
-    for p in points:
+    for p, direction in zip(points, directions):
         at = np.array(p["at"], dtype=float)
         reading = _probe(xyz, opacity, at, direction)
         if reading["gap"] is not None and "surfaces" not in reading:
@@ -239,7 +239,7 @@ def _piece(item, world):
     if mode == "wall" and middle["gap"] is not None:
         # With a pipe in front, follow whichever surface lies behind most of the piece.
         starts = middle.get("surfaces") or [middle.get("along", middle["gap"])]
-        found = [_support(xyz, opacity, points, direction, start) for start in starts]
+        found = [_support(xyz, opacity, points, directions[0], start) for start in starts]
         support = max((s for s in found if s), key=lambda s: s["backed"], default=None)
         if support and support["overhang"]:
             for p in result["points"]:
@@ -357,7 +357,11 @@ def caption(item):
         parts.append("overhangs " + ", ".join(f"{v:.2f} m {side}" for side, v in item["overhang"].items()))
     if item.get("endBlurShare") is not None:
         parts.append(f"blur at its softest end {100 * item['endBlurShare']:.1f} % of the capitals")
-    if item.get("approximate"):
+    if item["kind"] == "festoon":
+        parts.append("outline follows the cable at rest")
+    elif item["kind"] == "lantern":
+        parts.append("outline shows the lantern at rest")
+    elif item.get("approximate"):
         parts.append("outline approximate: its width is an estimate")
     if item["kind"] == "neon":
         parts.append("outline is the lettering, not its backing")
@@ -419,8 +423,9 @@ def _side_cut(cell, item, world):
     if item["mode"] == "free":
         return _say(cell, "Free standing: nothing to touch")
     shown = shown_point(item)
-    at = np.array(next(p["at"] for p in item["contacts"] if p["label"] == shown["label"]), dtype=float)
-    normal = np.array(shown.get("normal") or item["dir"], dtype=float)
+    contact = next(p for p in item["contacts"] if p["label"] == shown["label"])
+    at = np.array(contact["at"], dtype=float)
+    normal = np.array(shown.get("normal") or contact.get("dir", item["dir"]), dtype=float)
     # An upright plane along the way the piece faces. A wall or a pin's surface is cut square to itself, so the bar
     # shows the gap's full length.
     axis = normal if item["mode"] in ("wall", "pin") else np.zeros(3)
@@ -458,13 +463,19 @@ def _side_cut(cell, item, world):
     draw = ImageDraw.Draw(cell)
 
     lines = []
-    if item.get("face"):
+    if item.get("kind") == "festoon":
+        # Show the bolt entering its support and the cable leaving it.
+        lines.append([at + 0.06 * normal, at - 0.03 * normal])
+        lines.extend(item["world"])
+    elif item.get("face"):
         a, b, c, d = np.array(item["face"], dtype=float)  # top left, top right, bottom left, bottom right
         turn = (b - a) @ side
         if abs(turn) > 0.2 * np.linalg.norm(b - a):
             s = min(1, max(0, (at - a) @ side / turn))
             top, bottom = a + s * (b - a), c + s * (d - c)
-            if item["mode"] == "wall":  # its back, which the gap is measured from
+            if item.get("kind") == "lantern":
+                lines.append([at, top])
+            elif item["mode"] == "wall":  # its back, which the gap is measured from
                 back = ((at - top) @ axis) * axis
                 top, bottom = top + back, bottom + back
             else:

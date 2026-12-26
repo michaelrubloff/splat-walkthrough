@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
 import type { FestoonItem, GfxConfig, GfxItem, LanternItem, MarqueeItem, TickerItem, V3 } from "../src/gfxPlan.ts";
 
-import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, MarqueeItem, NeonItem, LabelItem, PaintItem, PylonItem, RouteItem, SignItem, TickerItem, V3 } from "../src/gfxPlan.ts";
+import { evaluate, type Node } from "./evaluateNode.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -43,8 +43,11 @@ const hook = registerHooks({
 });
 
 const THREE = await import("three/webgpu");
-const { SplatCollection } = await import("@sparkjsdev/radix");
-const { shaderHarness } = await import("./shaderBuilder.mts");
+const { SplatCollection, TSL, GpuSplats } = await import("@sparkjsdev/radix");
+const { shaderHarness, shaderBuilder } = await import("./shaderBuilder.mts");
+const { createFx, nightPoolNode, nightSpillNode, spillOnCapture } = await import("../src/fxlib.ts");
+const { shoulder, toLinear } = await import("../src/camera-sim.tsl.ts");
+const { readPlace } = await import("../src/place.ts");
 const { fitSurfaces } = await import("../src/fitLight.ts");
 const { GFX_SEE_THROUGH_LAYER } = await import("../src/fitLayer.ts");
 await import("../src/phone.ts"); // Register the phone's projection.
@@ -95,7 +98,8 @@ const stateOf = ({ e, gfx }: { e: Engine; gfx: Roots }) => {
   for (const root of gfx.objects) root.updateMatrixWorld(true);
   return JSON.stringify([meshesOf(gfx).map(mesh => [mesh.visible, mesh.matrixWorld.elements, String(mesh.geometry.drawRange.count),
     mesh instanceof THREE.InstancedMesh ? [...mesh.instanceMatrix.array, ...(mesh.userData.festoonLit ?? [])] : 0, mesh.userData.lanternLevel?.value ?? 0]),
-    e.pieceLights?.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray(), s.span.value.toArray()])],
+    e.pieceLights?.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray(), s.span.value.toArray()]),
+    e.pieceLights?.night?.lamps.map(l => [l.sphere.toArray(), l.tint.toArray()])],
   (_, v) => typeof v === "number" ? +v.toFixed(6) + 0 : v);
 };
 const power = (e: Engine, i = 0) => e.pieceLights!.slots[i].radiance.value.length();
@@ -259,6 +263,119 @@ const surfaceOf = (mesh: InstanceType<typeof THREE.Mesh>) => fitSurfaces.get(mes
 const glowing = (gfx: Roots) => meshesOf(gfx).filter(m => surfaceOf(m).elementMask);
 type Level = { value: number };
 
+test("night pools follow the actual lamps, including a seek, the switch, dawn and visibility", limit, async t => {
+  const { e, gfx } = await build([festoon({ t0: 0, on: 2, until: 8 }), onWall({ t0: 0, on: 2, until: 8 })], t);
+  const night = e.pieceLights!.night!, bulbs = night.lamps;
+  const state = (time: number) => {
+    gfx.update(time);
+    e.effects?.update(time, e.refCam.position);
+    return bulbs.map(b => [...b.sphere.toArray(), ...b.tint.toArray()]);
+  };
+  state(5);
+  assert.equal(night.weight.value, 0, "no look");
+  e.effects = createFx({ glowKey: 2, glow: 0, items: [
+    { kind: "night", place: 0, t0: 0, fall: 1, tDawn: 5, rise: 1, pick: null, stars: null, sky: null },
+  ] }, 2);
+  e.bindLights!(e.effects);
+  state(1.9);
+  assert.equal(night.weight.value, 1);
+  assert.ok(bulbs.every(b => !b.tint.x));
+  state(2.04);
+  assert.ok(bulbs[0].tint.x > 0 && !bulbs[1].tint.x, "only the first bulb has struck");
+  const full = state(4);
+  for (const [i, { low, high }] of night.bounds.entries()) {
+    const { sphere } = bulbs[i === 0 ? 0 : bulbs.length - 1];
+    assert.ok(low.value.x <= sphere.x - sphere.w && high.value.y >= sphere.y + sphere.w);
+  }
+  assert.ok(bulbs.every(b => b.tint.x > b.tint.y && b.tint.y > b.tint.z));
+  assert.equal(bulbs.length, festoonLayout(festoon()).bulbs.length + 1);
+  assert.equal(bulbs[0].sphere.w, 1.5);
+  assert.equal(bulbs.at(-1)!.sphere.w, 3);
+  const large = await build([lantern({ size: 1.2 })], t);
+  large.gfx.update(5);
+  assert.equal(large.e.pieceLights!.night!.lamps[0].sphere.w, 6);
+  state(5.5);
+  assert.equal(night.weight.value, 0.5);
+  state(6);
+  assert.equal(night.weight.value, 0);
+  state(8);
+  assert.ok(bulbs.every(b => !b.tint.x));
+  assert.deepEqual(state(4), full);
+  gfx.setVisible(false);
+  state(4);
+  assert.ok(bulbs.every(b => !b.tint.x));
+  gfx.setVisible(true);
+  assert.deepEqual(state(4), full);
+  e.effects = undefined;
+  state(4);
+  assert.equal(night.weight.value, 0);
+});
+
+test("night light warms dark surfaces, follows their normals and fades to zero", limit, () => {
+  const { vec3, vec4, float } = TSL;
+  const dark = [0.06, 0.08, 0.16];
+  const pixel = (y: number, n = 1, night = 1, shade = 0, scale = 1) => {
+    const pool = nightPoolNode(vec4(0, 0, 0, 3), vec4(1, 0.61, 0.23, shade), vec3(0, y, 0), vec3(0, n, 0));
+    const lit = nightSpillNode(vec3(...dark).mul(scale), pool, float(night));
+    return dark.map((_, i) => evaluate(lit as Node, i));
+  };
+  const [r, g, b] = pixel(-0.5);
+  assert.ok(r > g && g > b && r > 0.3, [r, g, b].join());
+  assert.ok(r > pixel(-1)[0] && pixel(-1)[0] > pixel(-2)[0]);
+  assert.ok(r > pixel(-0.5, -1)[0] && r > pixel(-0.5, 1, 0.5)[0]);
+  assert.ok(r > pixel(-0.5, 1, 1, 0, 0.5)[0], "texture remains");
+  assert.deepEqual(pixel(-3), dark);
+  assert.deepEqual(pixel(-4), dark);
+  assert.deepEqual(pixel(-0.5, 1, 0), dark);
+  assert.deepEqual(pixel(0.5, -1, 1, 1), dark, "shade stops light above");
+});
+
+test("the capture shader builds with a string and a lantern", limit, async t => {
+  const { e, gfx } = await build([festoon(), lantern()], t);
+  gfx.update(5);
+  const { Fn, vec3, vec4, float, uint } = TSL;
+  const source = { count: 1, generator: { generateSplat: () =>
+    GpuSplats.Splat(vec3(1), vec3(0.2, 0.01, 0.2), vec4(0, 0, 0, 1), vec3(0.1), float(1), uint(0)) } };
+  const lit = spillOnCapture(source, e.pieceLights!);
+  const shader = shaderBuilder("WGSL")(Fn(() => {
+    const s = lit.generator.generateCovSplat!(uint(0));
+    return vec4(s.get("rgb"), s.get("opacity"));
+  })());
+  assert.match(shader, /exp\(/);
+  assert.doesNotMatch(shader, /undefined|NaN/);
+});
+
+test("the carriage chimney stays warm through the sensor and shoulder in bright daylight and at night", limit, async t => {
+  const item = onWall({ design: "carriage", treat: [] });
+  const fallback = await build([item], t);
+  const e = sceneEngine();
+  const white = { level: 0.94, at: [1, 0, 2], normal: [0, 1, 0] };
+  const place = readPlace({ name: "", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null, white } });
+  Object.assign(e.renderer, { readRenderTargetPixelsAsync: async (_target: unknown, _x: number, _y: number, w: number, h: number) =>
+    Uint16Array.from({ length: w * h * 4 }, (_, i) => THREE.DataUtils.toHalfFloat(i % 4 === 3 ? 1 : white.level)) });
+  const calibrated = await buildGfx(e, cfg([item], { place }));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  for (const gfx of [fallback.gfx, calibrated]) {
+    gfx.update(6);
+    const { emission, albedo } = surfaceOf(glowing(gfx)[0]);
+    // Center of the frosted glass. A bright diffuse probe, then the same gray after nightDark.
+    for (const light of [[0.65, 0.65, 0.65], [0.0975, 0.13, 0.26]]) {
+      const linear = toLinear(emission.add(albedo.mul(TSL.vec3(...light)))).mul(2 ** 0.6 * 1.04);
+      const read = (node: Node, i: number): number | undefined => {
+        if (node.method === "dot") return 1; // looking squarely at it
+        if (node.method !== "tanh") return;
+        // One possible float32 lowering of tanh. Infinity / infinity loses this channel at output.
+        const e = Math.fround(Math.exp(2 * evaluate(node.aNode!, i, read)));
+        return (e - 1) / (e + 1);
+      };
+      for (const sample of [read, (n: Node) => n.method === "dot" ? 1 : undefined]) {
+        const rgb = [linear.r, linear.g, linear.b].map(c => evaluate(shoulder(c) as Node, 0, sample));
+        assert.ok(rgb.every(Number.isFinite) && rgb[0] >= rgb[1] && rgb[1] > rgb[2] + 0.1, rgb.join());
+      }
+    }
+  }
+});
+
 test("a lantern's drawn lamp is dark before on, lit after it, and dark for good when its bulb is dead", limit, async t => {
   for (const design of LANTERN_DESIGN_IDS) for (const make of [lantern, onWall]) {
     const it = make({ design, t0: 0, on: 3, treat: [] }), { gfx } = await build([it], t), lamps = glowing(gfx);
@@ -359,6 +476,9 @@ test("dead bulbs, flicker, festive and neglect change the lamps and the light wi
     const { e, gfx } = await build([item], t), out: number[] = [];
     for (const time of times) { gfx.update(time); out.push(power(e)); }
     const lit = meshesOf(gfx).map(m => m.userData.festoonLit as Float32Array).find(Boolean);
+    const pools = e.pieceLights!.night!.lamps;
+    if (lit) assert.deepEqual(pools.map(l => l.tint.x > 0), Array.from(lit, level => level > 0));
+    else assert.equal(pools[0].tint.x > 0, out.at(-1)! > 0);
     return { out, lit: lit && [...lit], state: stateOf({ e, gfx }), color: e.pieceLights!.slots[0].radiance.value.toArray() };
   };
   const plain = await levels(festoon({ treat: [], seed: 3 })), dead = await levels(festoon({ treat: ["deadBulbs"], seed: 3 }));
@@ -421,6 +541,7 @@ test("a lantern beside an old piece leaves it as it was", limit, async t => {
   t.after(() => { if (previous) Object.defineProperty(globalThis, "document", previous); else delete (globalThis as { document?: unknown }).document; });
   const alone = await build([marquee], t), beside = await build([marquee, festoon(), lantern()], t);
   const only = ({ e, gfx }: Awaited<ReturnType<typeof build>>) => { gfx.update(6); return stateOf({ e: { ...e, pieceLights: undefined } as Engine, gfx: { objects: [gfx.objects[0]] } }); };
+  assert.equal(alone.e.pieceLights!.night, undefined);
   assert.equal(only(beside), only(alone));
   assert.deepEqual(beside.e.pieceLights!.slots[0].radiance.value.toArray(), alone.e.pieceLights!.slots[0].radiance.value.toArray());
 });

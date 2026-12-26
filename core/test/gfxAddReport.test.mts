@@ -347,4 +347,8 @@ test("a string of lights behind a column is no fault, one the scan always hides 
   assert.match(screen.warnings.join(), /FAIL - covered while read/, "as before");
   assert.deepEqual(check(1, [1, 2, 4, 5, 6, 7, 8, 9])[0].warnings, ["FAIL - hidden behind the scan whenever it is in frame"]);
   assert.deepEqual(check(0, [])[0].covered, "no");
+  const lamp = { ...dressed("lamp", "lantern"), inFrame: Array(projection.frames).fill(0) };
+  const [hidden] = summarizeChecks({ ...projection, items: [lamp] }, "", { fps: 4, step: 1,
+    items: [{ name: "lamp", kind: "lantern", ground: false, rows: [] }] }, [{ name: "lamp", kind: "lantern", hasText: false }]);
+  assert.deepEqual(hidden.warnings, ["FAIL - never in frame once lit: check its position and timing"]);
 });

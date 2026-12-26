@@ -3,6 +3,9 @@ import { fnv1a32 } from "../gfxDesign.ts";
 import type { V3 } from "../gfxPlan.ts";
 
 export const DRESSING_HEADROOM = 2.1; // m: glass a walker passes beneath stays this far over the floor
+// Emission and reflections add in stored color before the sensor raises them to 2.4.
+// Leave room for the daylight reflection and the phone's gain before the highlight shoulder.
+export const lampEmission = (stored: number) => Math.min(1.05, stored);
 export const WIND_DEFAULT = 0.3;
 export const RISE = 0.15; // seconds a string's bulb takes to come on
 const TAU = 2 * Math.PI;

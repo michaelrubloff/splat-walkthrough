@@ -24,7 +24,7 @@ import { PYLON_RISE, PYLON_SETTLE, pylonLayout, pylonProblems } from "../src/kin
 import { FESTOON, festoonLayout } from "../src/kinds/festoonPlan.ts";
 import { lanternLayout } from "../src/kinds/lanternPlan.ts";
 import { screenOn, screenSpan } from "../src/kinds/screenPlan.ts";
-import { faceOf, lightSpots, paintGroundAt, paintLayout, readableFacing, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
+import { faceOf, festoonPoints, lightSpots, paintGroundAt, paintLayout, readableFacing, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrameFromFront, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
@@ -247,6 +247,7 @@ for (const it of resolved.items) {
     done,
     center: face.center,
     corners: face.corners,
+    ...(it.kind === "festoon" ? { coveragePoints: festoonPoints(it) } : {}),
     ...(faceAt ? { coverageFaces } : {}),
     inFrame: inFrameFlags.map((v) => (v ? 1 : 0)),
     dist: dist.map((d) => (Number.isFinite(d) ? +d.toFixed(3) : null)),
