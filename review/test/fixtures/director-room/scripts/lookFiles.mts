@@ -131,7 +131,7 @@ function limitation(item: FxItem) {
     if (item.mode === 0) return FX_SAVE.pattern.passthrough.sentence;
   }
   if (item.kind === "night" && !item.sky && !item.stars) return;
-  const rule = FX_SAVE[item.kind];
+  const rule = item.kind === "night" && item.pick ? FX_SAVE.night.pick : FX_SAVE[item.kind];
   if (rule.save !== "yes") return rule.sentence;
 }
 
