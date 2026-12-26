@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- `tools/objects.py export` writes the objects of a place as a CSV table, JSON and a USD scene with one named box per object, in `out/objects/`. It takes only the objects the user confirmed. `--all` makes a draft with every object and its status. People are left out unless marked `mayAppear`, and no earlier export is overwritten.
 - `tools/objects.py` keeps an optional inventory of the objects in a scanned place: named by you or the agent, measured from the scan, and checked again after a rescan or a calibration change. It also suggests objects, but misses most of them: it found 14 of 52 listed by hand on the two real scans that were also used to tune it, and many suggestions are not objects. Mark the rest in the Survey views (`TOOLS.md`). Run `tools/engine_sync.py` to give an existing project this tool.
 - On a Mac or Linux, renders started from the review window now use the Python that setup installed; they asked for `python`, which a Mac does not have. A window started from a desktop app on a Mac also finds Homebrew's `ffmpeg` and `node`. Untested on a Mac.
 - The computer no longer goes to sleep by itself during a render, on Windows and macOS (untested on a Mac). Closing a laptop's lid still puts it to sleep. `ENGINE.md` now shows how to start a detached render on each system. Run `tools/engine_sync.py` to update an existing project.

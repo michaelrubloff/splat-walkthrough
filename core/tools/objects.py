@@ -5,6 +5,7 @@ Use --offset N to skip N entries in check, list or the saved proposals. Run prop
 add --batch reads a JSON list. Give each name a proposal number n or a Survey view and
 a pixel box [left,top,right,bottom] or outline [[x,y],...]. Use also for a second view.
 Correct with {"id":"bench","cut":{"view":0,"box":[200,300,340,360]}}, grow or drop.
+export [--format csv|json|usda|all] [--all] writes the user-confirmed objects to out/objects. --all makes a draft.
 """
 import argparse
 import base64
@@ -1131,6 +1132,9 @@ def main():
     proposals = commands.add_parser("propose")
     proposals.add_argument("--box", metavar="u0,u1,v0,v1[,h0,h1]")
     proposals.add_argument("--offset", type=int, default=0)
+    export = commands.add_parser("export")
+    export.add_argument("--format", choices=("csv", "json", "usda", "all"), default="all")
+    export.add_argument("--all", action="store_true", help="a draft with every object and its status")
     argv = sys.argv[1:]
     if "--box" in argv:  # argparse mistakes a comma list starting with a minus sign for an option.
         i = argv.index("--box")
@@ -1147,6 +1151,12 @@ def main():
         propose(scene.PLACE, args.box, args.offset)
     elif args.command == "add":
         add(doc, scene.PLACE, args.batch)
+    elif args.command == "export":
+        from types import SimpleNamespace
+        import objects_export
+        inventory = SimpleNamespace(ROOT=ROOT, PLACE_FLAG=PLACE_FLAG, scene=scene, place_record=place_record,
+                                    metadata=metadata, usable=usable, require=require)
+        objects_export.run(inventory, doc, args)
     elif args.command != "check":
         ask(doc, args)
 
