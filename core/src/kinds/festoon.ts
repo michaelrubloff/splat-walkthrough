@@ -7,7 +7,8 @@
  *   opal       opal balls in cast cups close under the cable
  *
  * The cable is one mesh whose draw range grows; every other part is instanced, one instance a bulb. The whole string
- * turns about the line between its ends, so no vertex is ever written again. One line light lights the scan.
+ * turns about the line between its ends, so no vertex is ever written again. One line light supplies ordinary spill.
+ * At night each bulb also lights the scan around it.
  * Draw calls: filament 7, shaded 9, opal 6 (the metrics line says each piece's).
  */
 import * as THREE from "three/webgpu";
@@ -119,16 +120,19 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
   place(parts.fitting, fitted({ color: [0.045, 0.043, 0.041], roughness: 0.6, metalness: 0 }));
   place(parts.brass, fitted({ color: [0.7, 0.53, 0.25], roughness: 0.4, metalness: 0.85 }));
   place(parts.shade, fitted({ color: [0.035, 0.13, 0.1], roughness: 0.22, metalness: 0 }));
-  // the white inside takes its own bulb's light, most of it near the holder
-  place(parts.liner, lamp(tint().mul(level()).mul(backlight(1.6)), { color: [0.84, 0.83, 0.79], roughness: 0.35, rustproof: false }));
-  const bulb = lampEmission(backlight(d.glow));
-  place(parts.filament, lamp(mix(tint(), vec3(1, 1, 1), 0.35).mul(level()).mul(bulb), { color: [0.34, 0.33, 0.32], roughness: 0.4, metalness: 0.8 }));
+  // The white liner catches less light than the glass. Dark metal leaves the fine wire room to glow.
+  place(parts.liner, lamp(tint().mul(level()).mul(lampEmission("liner", backlight(1.6))),
+    { color: [0.72, 0.71, 0.68], roughness: 0.35, rustproof: false }));
   if (design === "opal") {
     // an opal ball is brightest where it faces you and darker toward its edge, so it reads as a ball
+    const bulb = lampEmission("opal", backlight(d.glow));
     place(parts.glass, lamp(tint().mul(level()).mul(facing.pow(0.8).mul(0.62).add(0.38)).mul(bulb), { color: [0.88, 0.87, 0.83], roughness: 0.16 }));
   } else {
-    const glass = lamp(mix(tint(), vec3(1, 1, 1), facing.pow(2).mul(0.3)).mul(level()).mul(backlight(1.2)),
-      { color: [0.9, 0.93, 0.95], roughness: 0.05, seeThrough: true });
+    const wire = lampEmission("filament", backlight(d.glow));
+    place(parts.filament, lamp(mix(tint(), vec3(1, 1, 1), 0.35).mul(level()).mul(wire),
+      { color: [0.04, 0.038, 0.035], roughness: 0.4, metalness: 1 }));
+    const glass = lamp(mix(tint(), vec3(1, 1, 1), facing.pow(2).mul(0.3)).mul(level()).mul(lampEmission("glass", backlight(1.2))),
+      { color: [0.65, 0.67, 0.69], roughness: 0.05, seeThrough: true });
     glass.opacityNode = facing.oneMinus().pow(2.5).mul(0.55).add(0.1).add(level().mul(0.3));
     place(parts.glass, glass, true);
   }

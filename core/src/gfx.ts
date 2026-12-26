@@ -127,6 +127,7 @@ export type Ctx = {
 };
 export type Built = {
   objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[]; lamps?: NightLamp[];
+  lampWall?: THREE.Vector4; // world plane of a wall lantern's bracket
   dispose?: () => void; // Detach the piece and release resources owned by this build.
   prepare?: (t: number) => Promise<void>; // load what the frame at film time t shows (a screen's clip frame)
 };
@@ -622,7 +623,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       const line = lightsLine(budget);
       if (line) console.log(`gfx-${line}`);
       for (const light of budgeted) console.log(lightLine(light));
-      const groups = built.flatMap(({ it, b }) => b.lamps && !lampsOff(it) ? [b.lamps] : []);
+      const groups = built.flatMap(({ it, b }) => b.lamps && !lampsOff(it)
+        ? [{ name: it.name, bulbs: b.lamps, wall: b.lampWall }] : []);
       // A rebuild can keep the same number of ordinary lights but change the bulbs and shader.
       if (groups.length || e.pieceLights?.night) e.pieceLights = undefined;
       setPieceLights(e, budgeted, 0);

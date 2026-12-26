@@ -3,9 +3,14 @@ import { fnv1a32 } from "../gfxDesign.ts";
 import type { V3 } from "../gfxPlan.ts";
 
 export const DRESSING_HEADROOM = 2.1; // m: glass a walker passes beneath stays this far over the floor
-// Emission and reflections add in stored color before the sensor raises them to 2.4.
-// Leave room for the daylight reflection and the phone's gain before the highlight shoulder.
-export const lampEmission = (stored: number) => Math.min(1.05, stored);
+// Stored color before tint. A bright white surface reflects more than the dark wire,
+// so it has less room for emission. dressing.test checks the sum at reference-white
+// illumination and maximum metered gain against a possible float32 shoulder overflow.
+const emissionLimit = {
+  filament: 1.6, glass: 0.63, liner: 0.4, opal: 0.65,
+  chimney: 1.05, pane: 0.63, paper: 0.68,
+};
+export const lampEmission = (part: keyof typeof emissionLimit, stored: number) => Math.min(emissionLimit[part], stored);
 export const WIND_DEFAULT = 0.3;
 export const RISE = 0.15; // seconds a string's bulb takes to come on
 const TAU = 2 * Math.PI;

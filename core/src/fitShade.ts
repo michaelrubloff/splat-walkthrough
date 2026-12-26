@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { Fn, If, float, max, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4 } from "three/tsl";
 import type { AnySplatObject } from "@sparkjsdev/radix";
 import { spillGainNode, spillShadeNode } from "./fxlib.ts";
+import { FESTOON_MAX_BULBS } from "./kinds/festoonPlan.ts";
 import { budgetLights, lightsLine, spillTint, type PieceLight } from "./lightBudget.ts";
 import type { Engine } from "./phone.ts";
 
@@ -15,23 +16,32 @@ function lightSlot() {
 // One pair per actual bulb. xyz is its moving center and w its reach. The tint includes
 // the current strike and flicker. Skip a whole string outside its bounding box.
 export type NightLamp = { sphere: THREE.Vector4; tint: THREE.Vector4 };
-export function nightLamps(groups: NightLamp[][]) {
-  const lamps = groups.flat(), corner = new THREE.Vector3();
-  const bounds = groups.map(group => ({
-    low: uniform(new THREE.Vector3()), high: uniform(new THREE.Vector3()), count: group.length,
-  }));
+type LampGroup = { name: string; bulbs: NightLamp[]; wall?: THREE.Vector4 };
+export function nightLamps(groups: LampGroup[]) {
+  const lamps: NightLamp[] = [], corner = new THREE.Vector3();
+  const bounds = groups.map(({ name, bulbs, wall }) => {
+    // festoonCheck already rejects longer strings. Bound the shader loop here too,
+    // even for a group built outside the planner. Keep both ends of the run.
+    const first = lamps.length, count = Math.min(bulbs.length, FESTOON_MAX_BULBS);
+    if (count < bulbs.length) {
+      console.warn(`gfx-lights "${name}": ${bulbs.length} bulbs exceed the night limit of ${count}, sampling across the string`);
+      for (let i = 0; i < count; i++) lamps.push(bulbs[Math.round(i * (bulbs.length - 1) / (count - 1))]);
+    } else lamps.push(...bulbs);
+    return { low: uniform(new THREE.Vector3()), high: uniform(new THREE.Vector3()), first, count,
+      wall: wall && uniform(wall) };
+  });
   return {
     weight: uniform(0), lamps, bounds,
     update() {
-      groups.forEach((group, i) => {
-        const { low, high } = bounds[i];
+      for (const { low, high, first, count } of bounds) {
         low.value.setScalar(Infinity);
         high.value.setScalar(-Infinity);
-        for (const { sphere: s } of group) {
+        for (let i = first; i < first + count; i++) {
+          const s = lamps[i].sphere;
           low.value.min(corner.set(s.x - s.w, s.y - s.w, s.z - s.w));
           high.value.max(corner.set(s.x + s.w, s.y + s.w, s.z + s.w));
         }
-      });
+      }
     },
   };
 }

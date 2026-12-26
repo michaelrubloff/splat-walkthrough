@@ -65,10 +65,11 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
   // glass that glows is brightest where it faces you and darker toward its edge, so it has a shape
   const round = facing.pow(0.8).mul(0.62).add(0.38);
   // The chimney is inside the housing, shaded by its roof even in daylight.
-  const glass = lampEmission(backlight(d.glow));
+  const glass = lampEmission(design === "carriage" ? "chimney" : "opal", backlight(d.glow));
   draw(hanging, solids.lamp, () => lamp(tint.mul(level).mul(round).mul(glass),
     design === "carriage" ? { color: [0.45, 0.44, 0.4] } : {}));
-  const paper = draw(hanging, solids.paper, () => lamp(tint.mul(level).mul(facing.mul(0.35).add(0.65)).mul(attribute("lanternGlow", "float")).mul(glass),
+  const paper = draw(hanging, solids.paper, () => lamp(tint.mul(level).mul(facing.mul(0.35).add(0.65))
+    .mul(attribute("lanternGlow", "float")).mul(lampEmission("paper", backlight(d.glow))),
     { color: [0.86, 0.8, 0.68], roughness: 0.85 }));
   if (paper) {
     // the lamp is at the middle: the paper there is lit most, the ends least
@@ -77,7 +78,8 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
       Array.from({ length: y.count }, (_, i) => 0.42 + 0.58 / (1 + (2.1 * (y.getY(i) - middle) / h) ** 4 * 2.4)), 1));
   }
   draw(hanging, solids.glass, () => {
-    const pane = lamp(mix(tint, vec3(1, 1, 1), 0.15).mul(level).mul(backlight(0.7)), { color: [0.86, 0.9, 0.9], roughness: 0.06, seeThrough: true });
+    const pane = lamp(mix(tint, vec3(1, 1, 1), 0.15).mul(level).mul(lampEmission("pane", backlight(0.7))),
+      { color: [0.86, 0.9, 0.9], roughness: 0.06, seeThrough: true });
     pane.opacityNode = facing.oneMinus().pow(2.5).mul(0.5).add(0.12).add(level.mul(0.1));
     return pane;
   }, true);
@@ -91,6 +93,8 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
 
   const drive = lanternPower(it), phase = flickerPhase(x.seed), flicker = treatments.includes("flicker");
   const reach = Math.min(6, 3 * h / d.size);
+  // The bracket stays fixed as the lantern swings. dot(n, p) + w is positive in front.
+  const lampWall = it.mount === "wall" ? new THREE.Vector4(...n, -(n[0] * o[0] + n[2] * o[2])) : undefined;
   const sphere = new THREE.Vector4(), pool = new THREE.Vector4(), position = new THREE.Vector3();
   const step = (s: number) => {
     const { arrive, lit, swing } = lanternState(it, s);
@@ -107,7 +111,7 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
     power: t => dead || t < it.t0 || t >= (it.until ?? Infinity) ? 0 : drive * lanternState(it, t - it.t0).lit * (flicker ? flickerGain(t, phase) : 1),
   };
   return {
-    objects: [root], lights: [light], lamps: [{ sphere, tint: pool }], step,
+    objects: [root], lights: [light], lamps: [{ sphere, tint: pool }], lampWall, step,
     metrics: `lantern "${it.name}" ${design} ${it.mount}, ${w.toFixed(2)}x${h.toFixed(2)} m, lowest point ${bottom.toFixed(2)} m${dead ? ", dark" : ""}, ${meshes.length} draw calls`,
     dispose: () => { root.removeFromParent(); for (const mesh of meshes) mesh.geometry.dispose(); },
   };
