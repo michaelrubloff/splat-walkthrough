@@ -27,17 +27,22 @@ test("every Graphics catalog entry has a recipe or a not-from-note line, and no 
   assert.deepEqual([...Object.keys(RECIPES), ...Object.keys(NOT_FROM_NOTE)].sort(), graphics.map(entry => entry.id).sort());
 });
 
-test("the graphics guide and its set dressing page keep to their lengths and have one row for every Graphics catalog entry", { timeout: 10_000 }, () => {
+test("the graphics guide and its showpieces and set dressing pages keep to their lengths and have a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
   const page = (name: string, limit: number) => {
     const text = readFileSync(resolve(review, "..", name), "utf8").replace(/\r\n/g, "\n"); // a Windows checkout has CRLF; count the text as committed
     assert.ok(text.length < limit, `${name} is ${text.length} characters`);
     return text;
   };
-  const guide = page("guide-graphics.md", 7500), dressing = page("guide-graphics-dressing.md", 4000);
+  const guide = page("guide-graphics.md", 7500), showpieces = page("guide-graphics-showpieces.md", 4000);
+  assert.ok(guide.includes("(guide-graphics-showpieces.md)"), "the guide points to the page");
+  const dressing = page("guide-graphics-dressing.md", 4000);
   assert.ok(guide.includes("(guide-graphics-dressing.md)"), "the guide points to the page");
   const kindsIn = (text: string) => [...text.matchAll(/^\| `([a-z]+)` \|/gm)].map(match => match[1]);
+  // the page says which showpieces the helper adds: exactly those with a recipe
+  for (const [, kind, status] of showpieces.matchAll(/^\| `([a-z]+)` \|.*\| (yes|not yet) \|$/gm)) assert.equal(status === "yes", Object.hasOwn(RECIPES, kind), kind);
+  assert.deepEqual(kindsIn(showpieces), ["gather", "projection", "flock", "swarm"]);
   assert.deepEqual(kindsIn(dressing), readCatalogCopy().entries.filter(entry => entry.family === "Set dressing").map(entry => entry.id));
-  const all = [...kindsIn(guide), ...kindsIn(dressing)], rows = new Set(all);
+  const all = [...kindsIn(guide), ...kindsIn(showpieces), ...kindsIn(dressing)], rows = new Set(all);
   assert.equal(rows.size, all.length, "one row a kind");
   // the page's commands are ones the helper takes, and it names every design
   const commands = [...dressing.matchAll(/^node scripts\/gfx-add\.mts (.+)$/gm)].map(match => parseArgs(match[1].split(" ")));
@@ -166,7 +171,8 @@ test("catalog IDs match the core kind declarations in both directions", () => {
     assert.ok(ts.isStringLiteral(kind.type.literal));
     return kind.type.literal.text;
   });
-  assert.deepEqual(entries.filter(e => e.group === "Effects").map(e => e.id).sort(), kinds.sort());
+  // a formation is a graphic's own effect (GatherItem), never written in EFFECTS
+  assert.deepEqual(entries.filter(e => e.group === "Effects").map(e => e.id).sort(), kinds.filter(kind => kind !== "formation").sort());
 });
 
 test("missing catalog copy leaves the kind and its settings available", () => {
@@ -232,7 +238,8 @@ test("joins project rows and exposes searchable families, IDs and examples for e
   const result = libraryForFilm(film);
   assert.deepEqual(result.entries.find(e => e.id === "pattern")?.patternDefaults, PATTERN_DEFAULTS);
   assert.deepEqual(result.entries.filter(e => e.group === "Effects").map(e => e.id),
-    ["dissolve", "scan", "night", "snow", "unroll", "ripple", "pattern", "morph"]);
+    // Fog follows night in the catalog.
+    ["dissolve", "scan", "night", "fog", "snow", "unroll", "ripple", "pattern", "morph"]);
   for (const [id, labels, families] of [["pattern", PATTERN_LABEL, PATTERN_FAMILY], ["morph", MASK_LABEL, MASK_FAMILY]] as const) {
     const entry = result.entries.find(e => e.id === id)!;
     const modes = entry.modeGroups!.flatMap(g => g.modes.map(m => ({ ...m, family: g.family })));
@@ -364,7 +371,7 @@ test("cueFromExample parses dissolve, every Effects catalog entry, and edge case
   assert.equal(cueFromExample, cueFromExamplePure);
   const copy = readCatalogCopy();
   const effects = copy.entries.filter(e => e.group === "Effects");
-  assert.equal(effects.length, 8);
+  assert.equal(effects.length, 9); // Fog is the ninth effect.
 
   const dissolve = effects.find(e => e.id === "dissolve")!;
   assert.deepEqual(cueFromExample(dissolve.example), {
@@ -399,4 +406,16 @@ test("cueFromExample parses dissolve, every Effects catalog entry, and edge case
   // Strings before the object literal containing braces are skipped; empty object parses
   assert.deepEqual(cueFromExample('const s = "ignore {this}"; const x = {};'), {});
   assert.deepEqual(cueFromExample(`{ 'quoted-key': 'val}', n: 1.5e-2 }`), { "quoted-key": "val}", n: 0.015 });
+});
+
+test("fog fields match the Library descriptions and resolver defaults", { timeout: 10000 }, async () => {
+  const fields = readSchema().Effects.get("fog");
+  assert.ok(fields);
+  const entry = readCatalogCopy().entries.find(it => it.id === "fog")!;
+  const { WEATHER_FIELDS } = await import("../../core/src/weatherFields.ts");
+  assert.deepEqual(Object.keys(entry.settings).sort(), Object.keys(WEATHER_FIELDS).filter(k => k !== "at").sort());
+  for (const [name, value] of Object.entries({ grow: 4, reach: 60, low: 0.5, top: 1.8, drift: 0.25, amount: 1, halo: 0.3, clearS: "grow" })) {
+    assert.equal(fields.find(f => f.name === name)?.default, String(value));
+  }
+  for (const key of Object.keys(entry.settings)) assert.ok(entry.settings[key] && fields.some(f => f.name === key));
 });

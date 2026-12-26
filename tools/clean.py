@@ -103,6 +103,8 @@ RULES = (
          "tools/out/shotqa/ (contact sheets and stills of the checks)", "tools/shotqa.py <video>", None),
     Rule("drafts", "tools/out/gfx", r"gfxstills_\w+", "dir", "tools/out/gfx/gfxstills_*/ (a stopped run's work)",
          "nothing needs it: tools/gfxstills.py deletes its work folder when it finishes", None),
+    Rule("drafts", "tools/out", r"capture", "dir", "tools/out/capture/ (the views that match the capture's photos)",
+         "tools/capture.py pairs, from capture/capture.json", "tools/capture.py"),
     Rule("drafts", "review/out", r"preview_v\d+(\.raw)?\.mp4", "file",
          "review/out/preview_v<N>.mp4 (the review window's drafts)", "the review window's Preview render", None),
 )

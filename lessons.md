@@ -139,6 +139,7 @@ and the topic files are replaced by updates.
 - [fx-cue-check] A cue that is not a number passes every comparison.
 - [fx-hash] One random number, one job.
 - [fx-exports] `src/blocking.ts` must export `EFFECTS` and `FX_LOOK`, even when empty.
+- [save-splat] Bake an effect with the shader's own text, not with a second copy of it.
 
 ### `lessons/graphics.md`: graphics inside the scan
 - [gfx-depth] Draw the objects opaque, writing depth, before the splats.

@@ -2,10 +2,10 @@
 
 A graphic stands inside the capture: real things pass in front of it; the phone's lens, exposure and motion blur
 treat it like the scan. Add graphics only after the walk is approved (Stage 2). Library pieces are only for a film of
-one capture (the helper refuses a film of several places). For string lights and lanterns see
-[set dressing](guide-graphics-dressing.md). For new designs and fitting see
-[the reference](guide-graphics-reference.md). Fitting and every design but the
-original six need Radix on WebGPU (Remotion or HyperFrames); PlayCanvas draws only those six.
+one capture (the helper refuses multiple places). See [showpieces](guide-graphics-showpieces.md) for splat words,
+projected light and birds, [set dressing](guide-graphics-dressing.md) for string lights and lanterns, and
+[the reference](guide-graphics-reference.md) for new designs and fitting. PlayCanvas draws only the original six
+designs. The rest and fitting need Radix on WebGPU (Remotion or HyperFrames).
 
 ## Kinds
 
@@ -26,7 +26,7 @@ original six need Radix on WebGPU (Remotion or HyperFrames); PlayCanvas draws on
 | `screen` | the user's clip or picture on a screen (`ledWall`, `bezel`, `crtStack`); it lights the scan | which clip or picture (never committed); mounted as a `board`; 1.6 m wide unless told | `--src <clip or image>`, `--mount wall\|hang`; `--set <piece>.loop=true` loops it |
 | `ticker` | scrolling LED band between two notes (`classic`, `fullColor`, `newsCrawl` with a label) | the message; pin one note at each end on the structure | `--to-note B`, `--text` (newsCrawl: line one is its label) |
 
-Pin a `neon`, `blade` or `marquee` note on the wall. `node scripts/gfx-add.mts --fields <kind>` lists fields and any defaults.
+Pin `neon`, `blade` or `marquee` on a wall. `node scripts/gfx-add.mts --fields <kind>` lists fields and any defaults.
 
 ## Steps
 
@@ -55,10 +55,10 @@ Pin a `neon`, `blade` or `marquee` note on the wall. `node scripts/gfx-add.mts -
 3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
    below in about 60 words a piece. After a gap warning or a move, open `placement.jpg`.
 4. **Adjust and re-render.** Rebuild with `node scripts/gfx-add.mts --set <piece>.<field>=<value>`; it re-renders
-   stills. After a hand edit to `src/gfxItems.ts`, rerun with `--stills-only`. To recheck light, delete
+   stills. After hand-editing `src/gfxItems.ts`, rerun with `--stills-only`. To recheck light, delete
    `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns, report it
    and offer the fix; never move, resize or retime a piece unasked.
-5. **Report and update `STATE.md`.** Report what was added, the helper's checks, your sheet look.
+5. **Report and update `STATE.md`.** Report what was added, the checks, your sheet look.
    Before a full render, the review and engine rows in `SKILL.md` apply again; after a large or self-lit
    piece, run the metering render and `tools/exposure.py` again.
 
@@ -72,8 +72,8 @@ Pin a `neon`, `blade` or `marquee` note on the wall. `node scripts/gfx-add.mts -
 ## No note, or a new design
 
 - **No note:** run `node scripts/gfx-add.mts --at <u,v> --t0 <s> --kind <kind> --dry-run` (with any piece flags). It prints
-  the entry and an estimate and writes nothing; give the user the estimate first.
-- **A new design** outside the Library is costly (the LED ticker took 120k-590k tokens). Estimate first,
+  the entry and estimate without writing. Give the user the estimate first.
+- **A new design** outside the Library (LED ticker, 120k-590k tokens) — estimate first,
   then use the reference.
 
 ## Rules for this path

@@ -19,7 +19,7 @@ export type TimelineInput = {
   stops: { wp: number; arr: number; dep: number }[];
   looks: ({ t: number; dur: number; target: string; detail?: string } & Edits)[];
   leans: ({ t0: number; t1: number; label: string } & Edits)[];
-  effects: ({ kind: string; place: string; from: number; to: number; fxIndex?: number; draftId?: number } & Edits)[];
+  effects: ({ kind: string; place: string; detail?: string; from: number; to: number; fxIndex?: number; draftId?: number; wake?: boolean } & Edits)[];
   portals: {
     ignite: number;
     openS: number;
@@ -95,8 +95,10 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
         ...edits(e),
         ...(e.fxIndex !== undefined ? { fxIndex: e.fxIndex } : {}),
         ...(e.draftId !== undefined ? { draftId: e.draftId } : {}),
+        ...(e.wake ? { wake: true } : {}),
       };
-      segments.push(e.place ? { t0, t1, label: e.kind, detail: e.place, ...extra } : { t0, t1, label: e.kind, ...extra });
+      const detail = e.detail ?? e.place;
+      segments.push(detail ? { t0, t1, label: e.kind, detail, ...extra } : { t0, t1, label: e.kind, ...extra });
     }
     if (segments.length > 0) {
       rows.push({ id: "effects", label: "Effects", kind: "segments", segments });

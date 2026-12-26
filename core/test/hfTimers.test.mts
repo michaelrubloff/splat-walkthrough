@@ -41,7 +41,7 @@ const stubs: Record<string, string> = {
       globalThis.drawnFrames.push(inp.frame);
     };`,
   "../gfxItems.ts": "export const GFX = { items: [] };",
-  "../gfxDesign.ts": "export const needsFit = () => false;",
+  "../gfxDesign.ts": "export const needsFit = () => false, withoutFormations = cfg => cfg;",
   "../gfx.ts": "export const buildGfx = undefined;",
   "../gfxResolve.ts": "export const filmCamFromMotion = undefined, resolveGfx = undefined;",
   "splat-track": "export default { fps: 30, frameCount: 3, frames: [{ frame: 0 }, { frame: 1 }, { frame: 2 }] };",

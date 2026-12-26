@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
+import { liveWeather } from "../../core/src/weatherFields.ts";
 import type { LensMode, Shape } from "../../core/src/shape.ts";
 import type {
   Exposure,
@@ -599,7 +600,8 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
         })
       : [];
 
-  // FX_WINDOWS lists EFFECTS first, then the graphics' companion cues in graphic order (core/src/fxState.ts).
+  // FX_WINDOWS lists EFFECTS first, then the graphics' companion cues in graphic order, then the graphics that are
+  // themselves made of splats (kind "formation", which names its graphic) (core/src/fxState.ts).
   const blockEffects = blocking.EFFECTS ?? [];
   // a stored end (`back`): its tie (null = a clock time) and the time it resolves to
   const endOf = (x: unknown): { endAnchor?: StopTie | null; endAt?: number } => {
@@ -616,6 +618,12 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     const base = { kind: w.kind, place: w.place, from: w.from, to: w.to };
     if (i < blockEffects.length) {
       return { ...base, ref: { list: "EFFECTS" as const, index: i }, anchor: tieOf(blockEffects[i].at), ...endOf(blockEffects[i].back) };
+    }
+    const formed = fxState.FX?.items[i];
+    if (formed?.kind === "formation") {
+      const index = (gfxItems.GFX?.items ?? []).findIndex((it) => it.name === formed.name);
+      const it = gfxItems.GFX?.items?.[index];
+      return { ...base, detail: formed.name, ...(it && { ref: { list: "GFX" as const, index, name: it.name }, anchor: null, ...endOf(it.until), ...(it.wake ? { wake: true } : {}) }) };
     }
     const c = companions[i - blockEffects.length];
     const owner = c ? gfxItems.GFX?.items?.[c.gfx] : undefined;
@@ -816,11 +824,16 @@ export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string
  * uniforms every frame left out (`setPatternUniforms`, `setMorphUniforms` in core/src/morphlab/uniforms.ts): a
  * pattern's `settings` except `pattern` (the numbers, axis, mirror and debug flags) and a morph's `radius`, `softness` and
  * `style`. The mode, `settings.pattern` (the reveal field is compiled in), mask, timing (`t0`, `ramp`, `back`, `dur`), centre, layout and places stay in the key: they pick
- * the compiled shader, the portal timing or the film's places. A film with no pattern or morph has compileKey === engineKey.
+ * the compiled shader, the portal timing or the film's places. A film with no pattern, morph or fog has compileKey === engineKey.
  */
 const compiledFx = (fx: FxDef | undefined) => {
-  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph")) return fx;
+  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph" || it.kind === "fog")) return fx;
   const items = fx.items.map((it) => {
+    if (it.kind === "fog") {
+      const fixed = { ...it };
+      for (const field of liveWeather) Reflect.deleteProperty(fixed, field.key);
+      return fixed;
+    }
     if (it.kind === "pattern") {
       // settings.pattern picks the reveal field the shader is built with, so it stays in the key
       const { settings, ...rest } = it;

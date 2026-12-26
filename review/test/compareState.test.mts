@@ -72,3 +72,14 @@ test("the applied look's removal keeps its authored effects separate from Withou
   assert.equal(versions.find(v => v.label === "Without effects")?.fx, undefined);
   assert.equal(new Set(versions.map(v => v.id)).size, 4);
 });
+
+test("a word made of splats, which the page leaves out, does not offer Without effects", opts, () => {
+  const withFx = (...kinds: string[]) => ({ ...film, looks: [],
+    track: { ...film.track, fx: { items: kinds.map(kind => ({ kind })) } } }) as unknown as FilmDoc;
+  const word = withFx("formation");
+  assert.deepEqual(choices(word).map(v => v.id), ["film"]);
+  const { b, message } = parseAddress(word, "?a=film&b=none");
+  assert.equal(b, null);
+  assert.match(message, /Add a look to src\/looks/);
+  assert.equal(parseAddress(withFx("formation", "snow"), "").b, "none");
+});

@@ -12,3 +12,6 @@ out
 # A screen's frames: the user's own footage (tools/screenframes.py), never committed. The folder holds the
 # extraction's .<name>.partial staging folders too.
 /public/screens/
+
+# A figure's logo: the user's own picture (gfx-add --logo), never committed.
+/public/logos/

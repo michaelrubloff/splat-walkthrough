@@ -1223,7 +1223,7 @@ test("Remotion sends original values or the prop's fx, background, clock and exp
       continueRender: (h: number) => { if (h === 2) done(); }, cancelRender: (e: Error) => { throw e; } },
     "./phone": { getEngine: (o: Record<string, unknown>) => { calls.push(o.fx, o.background); return {}; }, renderFrame: () => {} },
     "./track": { frameInputs: (...a: unknown[]) => calls.push(a[3], a[5]) },
-    "./gfxItems": { GFX: { items: [] } }, "./gfxDesign": { needsFit: () => false }, "./shape": { frameHFov: () => 60 },
+    "./gfxItems": { GFX: { items: [] } }, "./gfxDesign": { needsFit: () => false, withoutFormations: (cfg: unknown) => cfg }, "./shape": { frameHFov: () => 60 },
     "./blocking": { BACKGROUND: background }, "./generated/exposure.json": { default: exposure },
     "./fxState": { FX: fx, FX_CLOCK: false },
   };

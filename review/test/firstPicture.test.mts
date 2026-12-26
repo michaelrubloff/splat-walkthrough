@@ -17,7 +17,10 @@ const phone = `
   export const ENGINE_KIND = "radix", reviewOptics = {}, GFX = { items: [] };
   export const needsFit = () => globalThis.rig.fit, buildGfx = null, resolveGfx = null;
   export const createEngine = options => globalThis.rig.engine(options);
-  export const renderFrame = async engine => { engine.renderer.domElement.shown = engine.stage.done ? "full" : "base"; };
+  export const renderFrame = async engine => {
+    const fog = engine.fx && (engine.air ??= globalThis.rig.air) + " fog " + engine.fx.items[0].amount + " ";
+    engine.renderer.domElement.shown = (fog ?? "") + (engine.stage.done ? "full" : "base");
+  };
   export const checkAllocation = null, useLiveLight = () => false;
   export const createRadixResize = () => ({ draw: (_, film, light, run) => run(), dispose() {} });
 `;
@@ -33,11 +36,11 @@ function rig(t: TestContext, fit = false) {
   const canvas = () => ({ style: {}, width: 640, height: 360, shown: "nothing", remove() {},
     getContext() { return { drawImage: (image: { src: string }) => { this.shown = image.src.split(",")[1]; } }; },
     toDataURL(type: string) { return `data:${type};base64,${this.shown}`; } });
-  const asked: { baseFirst?: boolean }[] = [];
+  const asked: { baseFirst?: boolean; fx?: object }[] = [];
   const globals = {
-    rig: { fit, engine: (options: object) => {
+    rig: { fit, air: "old", engine: (options: { fx?: object }) => {
       asked.push(options);
-      return { gpu: { backend: "webgpu", adapter: "stand-in" }, stage, renderer: { domElement: canvas() } };
+      return { fx: options.fx, effects: options.fx && { weather: () => ({}) }, gpu: { backend: "webgpu", adapter: "stand-in" }, stage, renderer: { domElement: canvas() } };
     } },
     window: { location: { search: "" }, setTimeout },
     document: { createElement: canvas },
@@ -51,14 +54,14 @@ function rig(t: TestContext, fit = false) {
     for (const name of Object.keys(globals)) Reflect.deleteProperty(globalThis, name);
   };
   t.after(close);
-  const open = async () => {
+  const open = async (fx?: object) => {
     const { createView } = await import("../src/page/view.ts");
-    const film = { background: null, track: { shape: "16:9", camera: { hFov: 60 }, fps: 30, frames: [{ frame: 0 }] } } as unknown as FilmDoc;
+    const film = { background: null, track: { shape: "16:9", camera: { hFov: 60 }, fps: 30, frames: [{ frame: 0 }], fx } } as unknown as FilmDoc;
     const view = await createView({} as never, film, [640, 360], () => false, { baseFirst: true });
     views.push(view);
     return view;
   };
-  return { open, asked, close, finish: () => finish() };
+  return { open, asked, close, finish: () => finish(), setAir: (air: string) => { globals.rig.air = air; } };
 }
 
 const readers: Record<string, (view: View) => Promise<unknown>> = {
@@ -98,6 +101,29 @@ test("the view never asks for base color first when graphics are fitted to the s
     assert.equal(r.asked[0].baseFirst, fit ? undefined : true);
     await r.close();
   }
+});
+
+test("fog keeps its live value and its new air map through sharpening, and a new map never passes base color off as exact", bounded, async t => {
+  const r = rig(t);
+  const view = await r.open({ items: [{ kind: "fog", at: 0, amount: 1 }] });
+  const shown = () => view.canvas.toDataURL().split(",")[1];
+  await view.drawExact(0, "final");
+  assert.equal(shown(), "old fog 1 base");
+  view.setLiveValue(0, "amount", 0.5);
+  r.setAir("new");
+  await view.refreshAir!();
+  assert.equal(shown(), "new fog 0.5 base");
+  assert.equal(view.sharpening, true);
+  r.finish();
+  await view.sharpen!();
+  assert.equal(view.sharpening, true); // The picture on screen still lacks SH.
+  await view.complete!();
+  assert.equal(shown(), "new fog 0.5 full");
+  assert.equal(view.sharpening, false);
+  r.setAir("newer");
+  await view.refreshAir!();
+  assert.equal(shown(), "newer fog 0.5 full");
+  assert.equal(view.sharpening, false);
 });
 
 test("a still and a note wait for the full picture before they move the playhead", bounded, async () => {

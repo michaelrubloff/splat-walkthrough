@@ -197,6 +197,23 @@ class CleanTests(unittest.TestCase):
                 removed = {k for k in before if k not in after}
                 self.assertEqual(removed, {p.relative_to(project).as_posix() for p in made[category]})
 
+    def test_the_capture_views_go_and_the_capture_record_stays(self):
+        plain = run(self.project, "--json")[1]
+        made = write(self.project / "tools" / "out" / "capture" / "pairs.json", "{}")
+        self.assertEqual(clean.plan(self.project, ["drafts"])[0], [])  # not this tool's folder without the tool
+        made.unlink()
+        made.parent.rmdir()
+        write(self.project / "tools" / "capture.py", "#\n")
+        record = write(self.project / "capture" / "capture.json", "{}")
+        self.assertEqual(run(self.project, "--json")[1], plain)
+        write(made, "{}")
+        before = files(self.project)
+        code, out, err = run(self.project, "--drafts", "--apply")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(set(before) - set(files(self.project)), {"tools/out/capture/pairs.json"})
+        self.assertFalse(made.parent.exists())
+        self.assertTrue(record.is_file())
+
     def test_clean_keeps_other_films_linked_scan_cache_readable(self):
         capture = self.project / "public/scene.ply"
         capture.write_bytes(b"ply\nformat ascii 1.0\nelement vertex 0\nend_header\n")

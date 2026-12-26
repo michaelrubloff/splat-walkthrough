@@ -1,7 +1,7 @@
 // Each draw reads the film clock, world-space lens and stored splat index. Seeking
 // to a frame selects the same objects and uniforms as rendering it in sequence.
 import { Loop, uniformArray } from "three/tsl";
-import { Color, Matrix4, Quaternion, Vector3 } from "three/webgpu";
+import { Color, Matrix4, Quaternion, Vector3, type DataTexture } from "three/webgpu";
 import { GpuSplats, SplatGenerator, SplatProjector, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
 import { FX_LUMA, FX_NIGHT, FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
@@ -14,6 +14,8 @@ import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
 import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
 import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
+import { weatherAt } from "./weatherMath.ts";
+import { withoutSplats, type Formations } from "./formationDraw.ts";
 import { fxWindow, type FxDef, type FxItem } from "./track.ts";
 
 const { If, float, mat4, mix, step, uint, uniform, vec3, vec4 } = TSL;
@@ -199,7 +201,7 @@ export const withSpill = (source: AnySplatObject, kind: string, lights: PieceLig
   lights && lights.slots.length && kind === "capture" ? spillOnCapture(source, lights) : source;
 
 export const modifiersFor = (def: FxDef, place: number, fileIndex: number): FxItem[] =>
-  def.items.filter(it => it.kind !== "morph" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
+  def.items.filter(it => it.kind !== "fog" && it.kind !== "morph" && it.kind !== "formation" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
 
 function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNode, s: FxFields,
   pattern?: PatternUniforms, sector?: TslNode, modes?: number[]) {
@@ -287,6 +289,7 @@ export type Fx = {
   bindLight(setLight: (light: SceneLight) => void): void;
   update(t: number, lens: Vector3): void;
   morphObject(index: number, entry: PlaceObject): AnySplatObject;
+  weather?(t: number): ReturnType<typeof weatherAt>;
   sky(t: number): { top: Color; low: Color; ground?: number } | null;
   glows: boolean;
 };
@@ -326,7 +329,7 @@ function createMorphDraw(it: Extract<FxItem, { kind: "morph" }>, modes = [it.mas
 
 // A stills session can compile extra modes once and select among them with the item's live uniforms.
 export type FxModeSet = { pattern?: number[]; morph?: number[]; easePatternProgress?: (progress: number) => number };
-export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
+export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?: Formations): Fx {
   const clock = uniform(0);
   const lens = uniform(new Vector3());
   const extras: Fx["extras"] = [];
@@ -356,6 +359,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
       });
       continue;
     }
+    if (it.kind === "formation") continue; // it needs the scan: install
     let count: number;
     let generate;
     if (it.kind === "night" && it.stars) {
@@ -379,6 +383,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
   }
 
   return {
+    ...(def.items.some(it => it.kind === "fog") && { weather: (t: number) => weatherAt(def, t) }),
     extras, glows: fxDefGlows(def), glowKey: key, glow: def.glow, trackReader,
     bindLight(setLight) {
       const draw = (t: number) => setLight(sceneLightAt(def, t));
@@ -391,6 +396,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
       return trackReader(morph.objectFor(entry));
     },
     install(layers) {
+      const swapped = new Set<PlaceObject>(); // the captures whose reader the draws below set at every time
       for (const entry of layers.flat()) {
         if (entry.kind === "effect") continue;
         const items = modifiersFor(def, entry.place, entry.file).filter(it => it.kind !== "pattern" || it.mode !== 0 || it.layout || modes?.pattern);
@@ -432,6 +438,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
           const [a, b] = fxWindow(it);
           return (t: number) => t > a && t < b;
         });
+        swapped.add(entry);
         // An idle covariance capture uses its original reader, avoiding a round trip
         // through scales and quaternion. Both programs are built once and reused.
         draws.push(t => {
@@ -447,6 +454,36 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
             counts.set(copies, object);
           }
           entry.object = object;
+        });
+      }
+      const giving = new Map<Extract<PlaceObject, { kind: "capture" }>, { table: DataTexture; on(): boolean }[]>();
+      for (const it of def.items) {
+        if (it.kind !== "formation") continue;
+        const capture = layers[it.place]?.find(entry => entry.kind === "capture");
+        if (!capture || !formations) throw new Error(`graphic "${it.name}": a formation needs the engine's formations and the scan of place ${it.place}`);
+        // The film's other effects reach the copies as they reach the scan, by the same stored index.
+        const others = modifiersFor(def, it.place, 0).filter(other => other.kind !== "pattern");
+        const reader = SplatGenerator.forArrays(capture.arrays, { remap: "indices",
+          modifiers: others.length ? [createWorldModifier(others, key, clock, lens, capture.matrix)] : undefined });
+        const formed = formations.draw(it, capture, reader);
+        const extra = { kind: "effect" as const, place: it.place, visible: false, object: trackReader(formed.object) };
+        draws.push(t => { extra.visible = formed.update(t); });
+        extras.push(extra);
+        const table = formed.taken;
+        if (table) giving.set(capture, [...giving.get(capture) ?? [], { table, on: () => extra.visible }]);
+      }
+      // While a figure's splats are away the scan is drawn without them; before and after it is its own reader again.
+      for (const [capture, figures] of giving) {
+        const stored = capture.captured ??= capture.object;
+        const without = new Map<AnySplatObject, Map<string, AnySplatObject>>();
+        draws.push(() => {
+          const whole = swapped.has(capture) ? capture.object : stored;
+          const away = figures.filter(figure => figure.on()), key = figures.map(figure => +figure.on()).join("");
+          if (!away.length) { capture.object = whole; return; }
+          const made = without.get(whole) ?? new Map<string, AnySplatObject>();
+          without.set(whole, made);
+          if (!made.has(key)) made.set(key, trackReader(withoutSplats(whole, away.map(figure => figure.table))));
+          capture.object = made.get(key)!;
         });
       }
       for (const extra of extras) {

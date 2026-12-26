@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { shownFilm, shownIndex, switchLook, latestLook } from "../src/page/lookPreview.ts";
-import { applyItemValues, filmChangeFor } from "../src/page/liveValues.ts";
+import { applyItemValues, filmChangeFor, isLiveValue } from "../src/page/liveValues.ts";
 import { createResizeQueue } from "../src/page/resizeQueue.ts";
 import type { FilmDoc } from "../src/film-types.ts";
 import { pageFunctions } from "./pageFunctions.mts";
@@ -185,7 +185,7 @@ async function releaseThenEndPreview() {
   const { tryLook, liveField, changeField } = await pageFunctions(
     ["canDrawSky", "drawableBackground", "tryLook", "liveField", "changeField"], {
     film: doc, switches, state: { ready: true, background: null }, initPromise: Promise.resolve(),
-    latestLook, switchLook, shownFilm, shownIndex, scanQueue: createResizeQueue(), scanReleasing: false, reloading: false,
+    latestLook, switchLook, shownFilm, shownIndex, isLiveValue, scanQueue: createResizeQueue(), scanReleasing: false, reloading: false,
     switchingLook: false, swapWaitingForDraw: false, currentDrawPromise: null, renderVersion: 0,
     view: {
       swapFx: async (next: FilmDoc) => { drawn = structuredClone(next.track.fx!.items) as never; },

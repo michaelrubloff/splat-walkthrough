@@ -90,7 +90,7 @@ import {
 } from "./inspectorView.ts";
 import { retimeOps } from "../retime.ts";
 import type { EditOp, JsonValue } from "../filmEdit-types.ts";
-import { filmChangeFor, fxIndexOfSegment, hasFilmKeys } from "./liveValues.ts";
+import { filmChangeFor, fxIndexOfSegment, hasFilmKeys, isLiveValue } from "./liveValues.ts";
 import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
@@ -2109,28 +2109,30 @@ const writeFilm = async (seg: Segment, ops: EditOp[], words: string, chainable =
   return false;
 };
 
-const changeField = async (seg: Segment, field: Field, value: JsonValue): Promise<void> => {
+const changeField = async (seg: Segment, field: Field, value: JsonValue): Promise<boolean> => {
   const words = describeChange(seg, { field, value });
   if (seg.draftId !== undefined) {
     const req = draftRequestFor(seg);
     if (!req || req.stage !== "draft") {
       inspector.setStatus("This draft has gone to the agent; withdraw it to change it.", "note");
-      return;
+      return false;
     }
     try {
       await patchDraft(req.id, { cue: cueWith((req.cue ?? {}) as Record<string, JsonValue>, field, value) });
       await refreshRequestsFromServer();
       inspector.setStatus("Draft updated.", "ok");
+      return true;
     } catch (err) {
       inspector.setStatus(oneLineError(err), "error");
+      return false;
     }
-    return;
   }
-  if (!film) return;
+  if (!film) return false;
   // a plain setting chains on the page's own versions; a field that retimes (a start or end) is a drag in effect
   const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words, !field.retime);
   // A refused edit leaves the file as it was: put the dragged value back.
   if (!ok && film && view) view.applyValues((switches?.film ?? film).track.fx?.items ?? []);
+  return ok;
 };
 
 const retimeBlock = async (seg: Segment, edge: "move" | "start" | "end", t: number): Promise<void> => {
@@ -2183,10 +2185,10 @@ const deleteBlock = async (seg: Segment): Promise<void> => {
   }
 };
 
-/** While a Morph Lab slider is dragged: move the effect now. The release writes the value (one edit). */
+/** While a live effect field is dragged: move the effect now. The release writes the value (one edit). */
 const liveField = (seg: Segment, field: Field, value: JsonValue): void => {
   const index = fxIndexOfSegment(seg);
-  if (!view || index === undefined || typeof value !== "number") return;
+  if (!view || index === undefined || !isLiveValue(value)) return;
   const shown = film ? shownIndex(film, switches?.look ?? null, index) : index;
   if (shown === undefined) return;
   view.setLiveValue(shown, String(field.path[field.path.length - 1]), value);
@@ -2798,6 +2800,8 @@ const connectEvents = (): void => {
       } else {
         showError(parsed.message);
       }
+    } else if (parsed.type === "air") {
+      void scanQueue.run(async () => { await view?.refreshAir?.(); }).catch(err => showWatchError(oneLineError(err)));
     } else if (parsed.type === "notes") {
       refreshNotesFromServer();
       void refreshRequestsFromServer();
@@ -2848,7 +2852,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   const baseFirst = Boolean(project && scanCache && wantsBaseFirst(search, project));
   try {
     view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
-      { ...options, scanWorkers, scanCache, ...(baseFirst && { baseFirst }),
+      { ...options, scanWorkers, scanCache, onNotices: renderEngineNotices, ...(baseFirst && { baseFirst }),
         ...(measuring && { measure: measuring.backend ? { backend: measuring.backend } : {} }) });
   } catch (error) {
     scanCache?.dispose();
