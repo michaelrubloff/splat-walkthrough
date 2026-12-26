@@ -65,8 +65,10 @@ function mount(e: Engine, def: VersionDef): Version {
       const [r, g, b] = bg.color.map(c => Math.min(255, Math.max(0, Math.round(c * 255))));
       state.clear = (r << 16) | (g << 8) | b;
     }
-    if (def.fx?.items.length) {
-      const fx = structuredClone(def.fx);
+    // Graphics are hidden in a comparison, and a figure made of the scan's splats (kind formation) is one.
+    const items = def.fx?.items.filter(it => it.kind !== "formation");
+    if (def.fx && items?.length) {
+      const fx = structuredClone({ ...def.fx, items });
       state.effects = createFx(fx, fx.glowKey, e.fxModes);
       state.effects.install(layers);
       if (state.effects.weather) state.weatherProblem = weatherIssue(e, fx);

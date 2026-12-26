@@ -600,7 +600,8 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
         })
       : [];
 
-  // FX_WINDOWS lists EFFECTS first, then the graphics' companion cues in graphic order (core/src/fxState.ts).
+  // FX_WINDOWS lists EFFECTS first, then the graphics' companion cues in graphic order, then the graphics that are
+  // themselves made of splats (kind "formation", which names its graphic) (core/src/fxState.ts).
   const blockEffects = blocking.EFFECTS ?? [];
   // a stored end (`back`): its tie (null = a clock time) and the time it resolves to
   const endOf = (x: unknown): { endAnchor?: StopTie | null; endAt?: number } => {
@@ -617,6 +618,12 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     const base = { kind: w.kind, place: w.place, from: w.from, to: w.to };
     if (i < blockEffects.length) {
       return { ...base, ref: { list: "EFFECTS" as const, index: i }, anchor: tieOf(blockEffects[i].at), ...endOf(blockEffects[i].back) };
+    }
+    const formed = fxState.FX?.items[i];
+    if (formed?.kind === "formation") {
+      const index = (gfxItems.GFX?.items ?? []).findIndex((it) => it.name === formed.name);
+      const it = gfxItems.GFX?.items?.[index];
+      return { ...base, detail: formed.name, ...(it && { ref: { list: "GFX" as const, index, name: it.name }, anchor: null, ...endOf(it.until), ...(it.wake ? { wake: true } : {}) }) };
     }
     const c = companions[i - blockEffects.length];
     const owner = c ? gfxItems.GFX?.items?.[c.gfx] : undefined;

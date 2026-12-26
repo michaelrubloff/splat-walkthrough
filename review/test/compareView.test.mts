@@ -313,6 +313,14 @@ test("fog that this browser cannot draw is named, only while a foggy version sho
   assert.doesNotMatch(element("message").textContent!, /Fog/);
 });
 
+test("comparison hides a gathered word and keeps fog available", pageOptions, async t => {
+  const fx = { items: [...foggy.items, { kind: "formation" }] };
+  const { element, api } = await comparePage(t, undefined, { fx, engine: { backend: "webgpu", hasGraphics: true, hasNonSplatGraphics: false } });
+  assert.equal(api.state().a, "film");
+  assert.match(element("message").textContent!, /Graphics are hidden/);
+  assert.doesNotMatch(element("message").textContent!, /cannot be rendered/);
+});
+
 test("fog in a film with graphics says that the film cannot be rendered", pageOptions, async t => {
   const { element, api } = await comparePage(t, undefined, { fx: foggy, engine: { backend: "webgpu", hasGraphics: true } });
   const text = element("message").textContent!;

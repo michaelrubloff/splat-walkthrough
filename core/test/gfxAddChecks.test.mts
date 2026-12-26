@@ -2,7 +2,8 @@
 // kind does not take, the report's lists and its order, the light check's frame and the hung board's one measurement.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,6 +11,7 @@ import {
   chooseDesign, flagRefusal, groundDisagreement, groundStop, paintGroundWarning, paintLane, parseArgs, readNotes, readWallFit,
   setValueProblem, wallPoint, wallWarnings,
 } from "../src/gfxAdd.ts";
+import { copyLogo } from "../src/gfxAddLogo.ts";
 import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
 
@@ -104,6 +106,47 @@ test("a flag the kind does not take is refused, as --post and --src always were"
     assert.equal(refusal(fine), undefined, fine);
   }
   assert.equal(refusal("--note 1 --kind gizmo --mount wall"), undefined, "an unknown kind is the engine check's to refuse");
+  // the showpieces' flags: no kind the helper adds takes them yet, and it says so rather than naming one it would refuse
+  assert.equal(refusal("--note 1 --kind neon --text Open --logo a.png"),
+    "--logo is for a gather, a projection or a swarm, which this helper does not add yet");
+  assert.equal(refusal("--note 1 --kind sign --text Open --source-note 2"), "--source-note is for a gather, which this helper does not add yet");
+});
+
+test("--source-note and --logo are read for the piece they follow, and a bad note number is refused", timeout, () => {
+  const [a, b] = parseArgs("--note 1 --kind gather --text Up --source-note 4 --note 2 --kind swarm --logo mark.svg --glyph star".split(" ")).pieces;
+  assert.deepEqual(a, { note: 1, kind: "gather", text: ["Up"], sourceNote: 4 });
+  assert.deepEqual(b, { note: 2, kind: "swarm", logo: "mark.svg", glyphs: ["star"] });
+  assert.throws(() => parseArgs(["--note", "1", "--source-note", "0"]), /--source-note needs a positive note ID/);
+  assert.throws(() => parseArgs(["--source-note", "2"]), /Start a piece with --note or --at before --source-note/);
+  assert.throws(() => parseArgs(["--note", "1", "--logo"]), /--logo needs a value/);
+});
+
+test("a logo is copied into public/logos under its piece's name, after the folder is git-ignored, and nowhere else", timeout, t => {
+  const root = mkdtempSync(join(tmpdir(), "gfx-logo-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const at = (...p: string[]) => join(root, ...p);
+  writeFileSync(at("Mark One.PNG"), "picture bytes");
+  writeFileSync(at(".gitignore"), "node_modules\r\nout");
+  assert.equal(copyLogo(at("Mark One.PNG"), "note3-gather", root), "note3-gather.png");
+  assert.equal(readFileSync(at("public/logos/note3-gather.png"), "utf8"), "picture bytes");
+  assert.equal(readFileSync(at(".gitignore"), "utf8"), "node_modules\r\nout\r\n/public/logos/\r\n", "its own line ends");
+  assert.equal(statSync(at("public/logos/note3-gather.png")).nlink, 1, "a copy, not a link to the user's file");
+  copyLogo(at("Mark One.PNG"), "note3-gather", root); // a rerun replaces it and adds no second line
+  assert.equal(readFileSync(at(".gitignore"), "utf8").match(/logos/g)!.length, 1);
+  assert.equal(copyLogo(at("public/logos/note3-gather.png"), "note3-gather", root), "note3-gather.png", "the copy itself, given again");
+  assert.equal(readFileSync(at("public/logos/note3-gather.png"), "utf8"), "picture bytes");
+  rmSync(at(".gitignore"));
+  writeFileSync(at("logo.svg"), "<svg/>");
+  assert.equal(copyLogo(at("logo.svg"), "at1-swarm", root), "at1-swarm.svg");
+  assert.equal(readFileSync(at(".gitignore"), "utf8"), "/public/logos/\n");
+  // refused before anything is written
+  const before = readdirSync(at("public/logos"));
+  writeFileSync(at("photo.jpg"), "x");
+  assert.throws(() => copyLogo(at("photo.jpg"), "note3-gather", root), /--logo needs a \.png, \.webp or \.svg/);
+  assert.throws(() => copyLogo(at("gone.png"), "note3-gather", root), /no such file/);
+  assert.throws(() => copyLogo(at("public"), "note3-gather", root), /--logo/);
+  assert.throws(() => copyLogo(at("logo.svg"), "../out", root), /piece/);
+  assert.deepEqual(readdirSync(at("public/logos")), before);
 });
 
 test("a board or a screen whose note has no point is refused, naming the kind and what to pass", timeout, () => {
@@ -344,6 +387,7 @@ test("CLI refuses a flag the kind does not take before measuring or writing anyt
     [["--note", "1", "--kind", "arrow", "--to-note", "4"], /--to-note only applies to a route, a paint strip or a ticker\. Use --target/],
     [["--note", "1", "--kind", "route", "--along-walk", "6", "--target", "1,1"], /--target only applies to an arrow/],
     [["--note", "1", "--kind", "arrow", "--text", "Hi"], /an arrow takes no --text/],
+    [["--note", "1", "--kind", "title", "--text", "Hall", "--logo", "mark.png"], /--logo is for a gather/],
   ] as [string[], RegExp][]) {
     const refused = p.run(...args, "--no-stills");
     assert.equal(refused.status, 1, args.join(" "));

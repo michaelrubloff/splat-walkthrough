@@ -168,6 +168,40 @@ class PreflightEngineTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn(refusal, res.stdout)
 
+    def test_logos_must_be_git_ignored(self) -> None:
+        refusal = "public/logos/ must be git-ignored: the user's logo never goes in the repository"
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "remotion.config.ts",
+              'Config.setColorSpace("bt709");\nConfig.setChromiumOpenGlRenderer("angle");\nConfig.setConcurrency(1);\n')
+        write(project / "src/Walkthrough.tsx",
+              "export const engineFor = (allowSoftwareGpu?: boolean) => getEngine({ onGpu: ({ software }) => "
+              "{ if (software && !allowSoftwareGpu) throw new Error(); } });\n")
+        # a film with no logo hears nothing about them
+        res = run_preflight(project)
+        self.assertEqual((res.returncode, status_lines(res.stdout, "[logos]")), (0, []), res.stdout)
+        # a folder of that name in a film that forms no logo, as an older film may have: a warning, never a stop
+        write(project / "public/logos/brand.svg", "<svg/>")
+        for source in (None, "// a figure can be { logo: \"mark.svg\" }\nexport const GFX = { items: [] };\n"):
+            if source:
+                write(project / "src/gfxItems.ts", source)
+            res = run_preflight(project)
+            self.assertEqual(res.returncode, 0, res.stdout)
+            line, = status_lines(res.stdout, "[logos]")
+            self.assertTrue(line.startswith("WARN") and "public/logos/ is not git-ignored" in line, line)
+        shutil.rmtree(project / "public/logos")
+        # a logo the film forms, and no ignore: it stops
+        write(project / "src/gfxItems.ts",
+              'export const GFX = { items: [{ kind: "gather", name: "mark", figure: { logo: "mark.svg" } }] };\n')
+        self.assertIn(refusal, run_preflight(project).stdout)
+        # the line every project gets passes; one for the screens' footage alone does not
+        write(project / ".gitignore", "/public/screens/\n")
+        self.assertIn(refusal, run_preflight(project).stdout)
+        write(project / ".gitignore", (ROOT / "core/.gitignore").read_text(encoding="utf-8"))
+        self.assertTrue(status_lines(run_preflight(project).stdout, "[logos]")[0].startswith("PASS"))
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True, timeout=30)
+        self.assertTrue(status_lines(run_preflight(project).stdout, "[logos]")[0].startswith("PASS"))
+
     def test_radix_remotion_passes_engine_checks(self) -> None:
         project = self.make_dir()
         make_base_project(project, radix=True)

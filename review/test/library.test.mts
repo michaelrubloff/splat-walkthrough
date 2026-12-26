@@ -23,10 +23,19 @@ test("every Graphics catalog entry has a recipe or a not-from-note line, and no 
   assert.deepEqual([...Object.keys(RECIPES), ...Object.keys(NOT_FROM_NOTE)].sort(), graphics.map(entry => entry.id).sort());
 });
 
-test("guide-graphics.md stays under 7,500 characters and has a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
-  const guide = readFileSync(resolve(review, "../guide-graphics.md"), "utf8").replace(/\r\n/g, "\n"); // a Windows checkout has CRLF; count the text as committed
-  assert.ok(guide.length < 7500, `guide-graphics.md is ${guide.length} characters`);
-  const rows = new Set([...guide.matchAll(/^\| `([a-z]+)` \|/gm)].map(match => match[1]));
+test("the graphics guide and its showpieces page keep to their lengths and have a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
+  const page = (name: string, limit: number) => {
+    const text = readFileSync(resolve(review, "..", name), "utf8").replace(/\r\n/g, "\n"); // a Windows checkout has CRLF; count the text as committed
+    assert.ok(text.length < limit, `${name} is ${text.length} characters`);
+    return text;
+  };
+  const guide = page("guide-graphics.md", 7500), showpieces = page("guide-graphics-showpieces.md", 4000);
+  assert.ok(guide.includes("(guide-graphics-showpieces.md)"), "the guide points to the page");
+  const kindsIn = (text: string) => [...text.matchAll(/^\| `([a-z]+)` \|/gm)].map(match => match[1]);
+  // the page says which showpieces the helper adds: exactly those with a recipe
+  for (const [, kind, status] of showpieces.matchAll(/^\| `([a-z]+)` \|.*\| (yes|not yet) \|$/gm)) assert.equal(status === "yes", Object.hasOwn(RECIPES, kind), kind);
+  assert.deepEqual(kindsIn(showpieces), ["gather", "projection", "flock", "swarm"]);
+  const rows = new Set([...kindsIn(guide), ...kindsIn(showpieces)]);
   const missing = readCatalogCopy().entries.filter(entry => entry.group === "Graphics" && !rows.has(entry.id)).map(entry => entry.id);
   assert.deepEqual(missing, [], `kinds table lacks rows for: ${missing.join(", ")}`);
 });
@@ -124,7 +133,8 @@ test("catalog IDs match the core kind declarations in both directions", () => {
     assert.ok(ts.isStringLiteral(kind.type.literal));
     return kind.type.literal.text;
   });
-  assert.deepEqual(entries.filter(e => e.group === "Effects").map(e => e.id).sort(), kinds.sort());
+  // a formation is a graphic's own effect (GatherItem), never written in EFFECTS
+  assert.deepEqual(entries.filter(e => e.group === "Effects").map(e => e.id).sort(), kinds.filter(kind => kind !== "formation").sort());
 });
 
 test("missing catalog copy leaves the kind and its settings available", () => {

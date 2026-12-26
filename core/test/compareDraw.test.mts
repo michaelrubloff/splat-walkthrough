@@ -4,12 +4,12 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { Engine } from "../src/phone.ts";
 import type { VersionDef } from "../src/compare.ts";
-import type { FrameInputs } from "../src/track.ts";
+import type { FrameInputs, FxDef } from "../src/track.ts";
 
 const a: VersionDef = { id: "film", label: "Film", background: { color: [1, 0.5, 0] } };
 const b: VersionDef = { id: "night", label: "Night", background: { sky: { top: [1, 1, 1], low: [0, 0, 0] } },
   fx: { glowKey: 2, glow: 0.5, items: [
-    { kind: "night", place: 0, t0: 3, fall: 1, tDawn: 8, rise: 1, pick: null, stars: { count: 5, radius: 20 } },
+    { kind: "night", place: 0, t0: 3, fall: 1, tDawn: 8, rise: 1, pick: null, sky: null, stars: { count: 5, radius: 20 } },
   ] } };
 const input = { frame: 0, t: 5, focus: 1, pos: [0, 0, 0], quat: [0, 0, 0, 1], pupilMm: 2, wb: [1, 1, 1] } as FrameInputs;
 const cut = (at: number) => ({ kind: "swipe" as const, at });
@@ -111,6 +111,15 @@ test("queued recuts draw only missing or stale sides, with one wait per picture"
   assert.deepEqual(calls, ["compare-night", "cut", "finish", "compare-film", "cut", "finish"]);
 });
 
+test("a film with a figure made of splats is compared without it, as without its other graphics", { timeout: 30000 }, async t => {
+  const { make, draws } = await setup(t);
+  const word = { kind: "formation", name: "Uptown word", place: 1, t0: 3, until: 9 } as unknown as FxDef["items"][number];
+  const c = make([{ ...a, fx: { ...b.fx!, items: [word] } }, { ...b, fx: { ...b.fx!, items: [word, ...b.fx!.items] } }]);
+  await c.draw(input, "final", cut(0.5));
+  assert.equal(draws[0].effects, undefined);
+  assert.equal(draws[1].effects!.extras.length, 1, "the night and its stars stay");
+});
+
 test("replace drops orders before private effects and keeps the other side", { timeout: 30000 }, async t => {
   const { make, calls, draws, views, restored } = await setup(t);
   const c = make([{ ...b, id: "a" }, b]);
@@ -159,6 +168,22 @@ test("a failed version leaves absent fields absent and can be replaced while pau
   await c.replace(1, { ...a, id: b.id });
   await c.recut(cut(0.5));
   assert.deepEqual(calls, ["compare-night", "cut", "finish"]);
+});
+
+test("comparison draws the fog over the whole scan without the word", { timeout: 30000 }, async t => {
+  const { e, make, draws, entry } = await setup(t);
+  e.layers = [[{ ...e.layers[1][0], place: 0 }]];
+  Object.assign(e.renderer, { getMRT() {}, setMRT() {} });
+  const word = { kind: "formation", name: "Uptown", place: 0 } as FxDef["items"][number];
+  const c = make([{ ...a, fx: { glow: 0, glowKey: 2, items: [
+    { kind: "fog", place: 0, t0: 0, grow: 1, tClear: 9, clearS: 1, amount: 1, reach: 60, low: 0.5, top: 1.8,
+      drift: 0, halo: 0.3, ground: 0, u: [1, 0] }, word,
+  ] } }]);
+  await c.draw(input, "final", cut(1));
+  assert.ok(draws[0].weather);
+  assert.equal(draws[0].layers![0][0].object, entry.captured);
+  assert.equal(draws[0].effects!.extras.length, 0);
+  assert.equal(draws[0].weatherProblem, undefined);
 });
 
 test("a version with fog carries its own problem, and the shared fog targets go with the last foggy version", { timeout: 30000 }, async t => {

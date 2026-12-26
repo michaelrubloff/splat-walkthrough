@@ -16,6 +16,7 @@ export const FX_HOLD = {
   unroll: { type: "passes", sentence: "The unroll passes once." },
   ripple: { type: "passes", sentence: "The ripple passes once." },
   morph: { type: "passes", sentence: "A morph changes places and cannot be held." },
+  formation: { type: "passes", sentence: "It belongs to a graphic and keeps that graphic's times." },
 } as const satisfies Record<FxItem["kind"], HoldRule>;
 
 export const heldStart = (rise: number) => -2 * rise;
