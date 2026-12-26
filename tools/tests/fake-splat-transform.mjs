@@ -11,8 +11,22 @@ console.error("fake converter diagnostic");
 if (args.includes("--info=json")) {
   assert.deepEqual(args.slice(1), ["--info=json", "null"]);
   readFileSync(args[0]);
-  const lodCounts = /\.lcc2?$/i.test(args[0]) ? JSON.parse(process.env.FAKE_COUNTS || "[2,1]") : [2];
+  const lodCounts = mode === "wrong-count" ? [1] : /\.lcc2?$/i.test(args[0]) ? JSON.parse(process.env.FAKE_COUNTS || "[2,1]") : [2];
   console.log(JSON.stringify({ numGaussians: lodCounts[0], lodCounts, shBands: 3 }));
+} else if (args.at(-1).endsWith(".spz")) {
+  const [src, out] = args;
+  assert.equal(args.length, 2);
+  assert.match(src, /\.ply$/);
+  assert.match(out, /\.scan\.part-[0-9a-f]{32}\.spz$/);
+  readFileSync(src);
+  // The start of an SPZ v4: magic, version, count, degree, fractional bits.
+  const header = Buffer.alloc(16);
+  header.write("NGSP");
+  header.writeUInt32LE(4, 4);
+  header.writeUInt32LE(2, 8);
+  header[13] = 12;
+  writeFileSync(out, header);
+  if (mode === "fail" || (mode === "fail-sky-spz" && src.endsWith("_sky.ply"))) process.exitCode = 7;
 } else if (args[0] === "-g") {
   const [device, cpu, level, src, out] = args;
   assert.equal(args.length, 5);
