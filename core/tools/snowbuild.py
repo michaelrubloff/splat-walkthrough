@@ -7,13 +7,15 @@
 Writes snow.ply (in the capture's own coordinates, so scene.json places it like the scan), report.json and map.png.
 The ground starts under the walk and spreads to its neighbors: snow lies only where ground was found, or on small gaps
 in it. Shelter, shade and standing things come from the scan. Prints run beside the walk, because the walker's own fall
-behind the lens. Open streets get full depth even below a deck. Where the walk looks enclosed, only clear
-openings get snow. Override with --under 1 for full cover or --under 0 to keep roofs dry. Only --install
-links public/snow.ply and lists it in src/scene.json. --tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
+behind the lens. Open streets get full depth even below a deck. Enclosed ground stays dry.
+Use --full or --dry with opposite corners U0,V0:U1,V1 to correct a rectangle. Override with --under 1 for full
+cover or --under 0 to keep roofs dry. Only --install links public/snow.ply and lists it in src/scene.json.
+--tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
 """
 import argparse
 from collections import deque
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -232,7 +234,10 @@ def ground(s, route, reach):
     g.search = ~np.isnan(found) & ~mound
     rough = _nearest(found, g.search)
     low, high = ndimage.minimum_filter(rough, 3), ndimage.maximum_filter(rough, 3)
-    near = ndimage.binary_dilation(g.search, disc(2)) & ~mound
+    # The coarse search can climb onto an object and reject the whole cell, including real
+    # ground visible at its foot. Let thin splats near the surrounding floor vote there too.
+    enclosed = ndimage.binary_fill_holes(g.search) & (ndimage.distance_transform_edt(~g.search) <= 3)
+    near = (ndimage.binary_dilation(g.search, disc(2)) & ~mound) | enclosed
     jz, jx, h = iz // WIDE, ix // WIDE, s["h"][k]
     use = near[jz, jx] & (h > low[jz, jx] - OFF) & (h < high[jz, jx] + OFF) & (s["vert"][k] < NEEDLE)
     iz, ix, k, h = iz[use], ix[use], k[use], h[use].astype(float)
@@ -275,12 +280,9 @@ def cover(s, g):
     raw = np.bincount(at, s["op"][k][k_high], wide[0] * wide[1]).reshape(wide) > 3
     closed = close(raw, round(RIB / COARSE))
     repeat = lambda a: a.repeat(WIDE, 0).repeat(WIDE, 1)
-    # A roof hit alone cannot tell a deck from a room. Require substantial open ground both on
-    # the route and around it. Sparse, ambiguous walks get no accumulation under cover.
-    roof = repeat(closed)
-    walk, nearby = g.dist < RES / 2, g.known & (g.dist < 10)
-    street = bool(walk.any() and nearby.any() and roof[walk].mean() < .8 and roof[nearby].mean() < .75)
-    return SimpleNamespace(raw=repeat(raw), closed=roof, street=street,
+    blocked = standing(s, g)
+    outside = outdoors(g, closed, blocked)
+    return SimpleNamespace(raw=repeat(raw), closed=repeat(closed), blocked=blocked, outside=outside, override=None,
                            soft=upsample(blur(closed.astype(float), .8, COARSE), WIDE))
 
 
@@ -298,6 +300,63 @@ def standing(s, g):
         first[dense & (first == 99)] = b
         last[dense] = b
     return close(last - first >= 2, 3)
+
+
+def halls(wall):
+    """Find long facing walls, including those on either side of a wide entrance."""
+    result = np.zeros_like(wall)
+    for dz, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        step = np.hypot(dz, dx) * COARSE
+        limit = int(12 / step)
+
+        padded = np.pad(wall, limit)
+
+        def distance(sign):
+            # Distance to the first wall in one direction. Pad so the scan cannot wrap around.
+            out = np.full(wall.shape, limit + 1)
+            for d in range(limit, 0, -1):
+                z, x = limit + sign * dz * d, limit + sign * dx * d
+                out[padded[z:z + wall.shape[0], x:x + wall.shape[1]]] = d
+            return out
+
+        # Require a 3 m run along the passage so a pair of posts does not count.
+        r = round(1.5 / step)
+        line = np.zeros((2 * r + 1, 2 * r + 1), bool)
+        offsets = np.arange(-r, r + 1)
+        line[r + dx * offsets, r - dz * offsets] = True
+        result |= ndimage.binary_opening(distance(1) + distance(-1) <= limit, line)
+    return result
+
+
+def outdoors(g, roof, blocked):
+    """Follow broad paths from substantial open ground, stopping at walls and narrow entrances."""
+    def coarse(mask):
+        return mask.reshape(roof.shape[0], WIDE, roof.shape[1], WIDE).any((1, 3))
+
+    wall = coarse(blocked)
+    ground = coarse(g.known)
+    if not roof.any():
+        return np.ones(g.shape, bool)
+    # A passage can have a wide mouth. Keep it out of both the seeds and their paths.
+    free = close(ground, round(GAP / COARSE)) & ~wall & ~halls(wall)
+    radius = round(2 / COARSE)
+    clearance = ndimage.distance_transform_edt(free)
+    broad = clearance > radius
+    # A single open patch must supply 25 m2. Scattered missing roof samples do not add up.
+    label, _ = ndimage.label((clearance > radius / 2) & ground & ~roof)
+    large = np.bincount(label.ravel()) * COARSE ** 2 >= 25
+    large[0] = False
+    street = ndimage.binary_propagation(large[label] & broad, mask=broad)
+    # Restore the shoulders up to the walls, without jumping across one.
+    street = ndimage.binary_dilation(street, np.ones((3, 3)), iterations=radius + 1, mask=free)
+    outside = street.repeat(WIDE, 0).repeat(WIDE, 1)
+    # A partly occupied square can still have ground right up to a post.
+    outside = ndimage.binary_dilation(outside, iterations=WIDE, mask=~blocked & wall.repeat(WIDE, 0).repeat(WIDE, 1))
+    # The floor mask excludes standing objects. Let their low tops inherit the nearest side
+    # without using them as a path to ground on the other side.
+    if blocked.any() and outside.any():
+        outside |= blocked & _nearest(outside, ~blocked)
+    return outside
 
 
 # ---- the snow surface ----
@@ -342,19 +401,38 @@ def _stamp(x, z, prints, tires):
         dx, dz = (bx - ax) / length, (bz - az) / length
         along, across = (X - ax) * dx + (Z - az) * dz, (Z - az) * dx - (X - ax) * dz
         off = np.abs(np.abs(across) - GAUGE / 2)
-        p = smooth((TIRE + .01 - off) / .03) * smooth(along / .3) * smooth((length - along) / .3)
+        # A rounded rut and a small lip of displaced snow. Break up the edges along each
+        # wheel without random changes between builds or when a segment is extended.
+        edge = .013 * np.sin(19 * along + 7 * across) + .008 * np.sin(43 * along - 13 * across)
+        end = smooth(along / .3) * smooth((length - along) / .3)
+        p = smooth((TIRE + .04 + edge - off) / .12) * end
+        rim = np.maximum(rim, .65 * np.exp(-((off - edge - TIRE - .045) / .035) ** 2) * end)
         tread = np.where(p > tire, smooth(np.sin((along + off) * 2 * np.pi / .16) * 1.5), tread)
         tire = np.maximum(tire, p)
     return foot, rim * (1 - foot), tire, tread
 
 
+def areas(g, scene, full, dry):
+    """Apply room rectangles last. Dry wins in overlaps."""
+    if not (full or dry):
+        return None
+    z, x = np.ogrid[:g.shape[0], :g.shape[1]]
+    u, v = scene.to_uv(g.x0 + (x + .5) * RES, g.z0 + (z + .5) * RES)
+    mask = np.full(g.shape, -1, dtype=np.int8)
+    for value, boxes in ((1, full), (0, dry)):
+        for (u0, v0), (u1, v1) in boxes:
+            mask[(u >= u0) & (u < u1) & (v >= v0) & (v < v1)] = value
+    return mask
+
+
 def exposure(c, under):
     if under is None:
-        # Keep small gaps in the ceiling and the inside lip of doorways dry.
-        return 1. if c.street else (~c.closed) * smooth((.25 - c.soft) / .2)
-    if under == 0:
-        return (~c.closed) * smooth(1 - 2 * c.soft)
-    return 1 - (1 - under) * c.soft
+        share = c.outside
+    elif under == 0:
+        share = (~c.closed) * smooth(1 - 2 * c.soft)
+    else:
+        share = 1 - (1 - under) * c.soft
+    return share if c.override is None else np.where(c.override < 0, share, c.override)
 
 
 def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=.12, seed=1):
@@ -368,9 +446,9 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     # Snow with bare ground beside it runs out over 15 cm. Against a standing thing it stays deep.
     margin = ndimage.distance_transform_edt(g.known | blocked) * RES
     edge = smooth(margin / .15)
-    # A few far splats can leave narrow fingers of ground. Feather their opacity over a wider
-    # margin with distance. Never bridge the missing samples or thin a bank against a post.
-    feather = smooth(margin / (.15 + .65 * smooth((g.dist - 2) / 6)))
+    # Feather only the outside edge. Do not widen enclosed gaps into patches of thin snow.
+    outer = ndimage.distance_transform_edt(ndimage.binary_fill_holes(g.known | blocked)) * RES
+    feather = smooth(outer / (.15 + .65 * smooth((g.dist - 2) / 6)))
     d = np.clip(d * (1 + .25 * bank) * fade * edge, 0, 1.5 * depth)
     keep = g.known & ~blocked & (d > .004)  # Thinner than this is white paint. With --under 0 a roof keeps snow out.
     prints = print_line(steps) if steps is not None else np.zeros((0, 4))
@@ -421,21 +499,35 @@ def daylight(g):
     iz, ix = np.nonzero(g.have)
     level = np.clip((g.lum[g.have] * bins).astype(int), 0, bins - 1)
     votes = np.bincount((iz // k * shape[1] + ix // k) * bins + level, minlength=shape[0] * shape[1] * bins)
-    votes = ndimage.gaussian_filter(votes.reshape(*shape, bins).astype(float), (.55 / RES / k, .55 / RES / k, 0),
-                                    mode="nearest")
-    want = .4 * votes.sum(2, keepdims=True)
-    used = np.diff(np.minimum(np.cumsum(votes, 2), want), axis=2, prepend=0)
-    mean = (used * ((np.arange(bins) + .5) / bins)).sum(2) / np.maximum(want[..., 0], 1e-9)
-    ok = want[..., 0] > 1e-3
-    mean = upsample(_nearest(mean, ok), k)
-    relative = mean / np.percentile(mean[g.have], 70)
-    # A hard minimum made different shadows identical. Let nearby open snow bounce some light
-    # into shade, and keep the local contrast of the darker ground, even under a long deck.
+    votes = votes.reshape(*shape, bins).astype(float)
+    centers = (np.arange(bins) + .5) / bins
+
+    def darker(histogram, radius):
+        sigma = radius / (RES * k)
+        local = ndimage.gaussian_filter(histogram, (sigma, sigma, 0), mode="nearest")
+        want = .4 * local.sum(2, keepdims=True)
+        used = np.diff(np.minimum(np.cumsum(local, 2), want), axis=2, prepend=0)
+        mean = (used * centers).sum(2) / np.maximum(want[..., 0], 1e-9)
+        return mean, want[..., 0]
+
+    mean, mass = darker(votes, .55)
+    mean = _nearest(mean, mass > 1e-3)
+    # A half-meter blur averages away narrow shadows. At a shorter scale a stripe can fill the
+    # whole window, so discard bright votes against the wider estimate before taking detail.
+    clean = votes * (centers < 1.55 * mean[..., None])
+    fine, support = darker(clean, .24)
+    confidence = smooth(support / 4)
+    base = blur(fine * confidence, .65, RES * k) / np.maximum(blur(confidence, .65, RES * k), 1e-9)
+    wide = upsample(mean, k)
+    white = np.percentile(wide[g.have], 70)
+    relative = wide / white
+    local = np.clip((fine - base) / white, -.10, .10) * confidence
+    # Add a little reflected light in shade and preserve broader contrast across the deck.
     nearby = blur(relative[::k, ::k], 2., RES * k)
     bounce = upsample(nearby, k)
     detail = np.clip(relative - bounce, -.12, .12)
     shade = .16 + .84 * relative + .08 * np.clip(bounce - relative, 0, .6)
-    return np.clip(shade + .55 * detail, .16, 1.08)
+    return np.clip(shade + .55 * detail + 1.35 * upsample(local, k) * smooth((1 - relative) / .35), .16, 1.08)
 
 
 def _normals(top, res, soften):
@@ -490,10 +582,11 @@ def floor_splats(g, sf, light, seed=2):
     before = f.ground + f.flat
     change = (_slope(normal) * _hollow(f.top, FINE, 9, .5)
               / (_slope(_normals(before, FINE, .8)) * _hollow(before, FINE, 9, .5)))
-    # Compaction shades the sloping shoulders too. At a low viewing angle they hide the tread.
-    shoulder = blur(f.tire, .055, FINE)
-    packed = .26 * f.tire + .24 * shoulder
-    tone = sample(g, shade, X, Z) * change * (1 - packed)
+    # The rut already shades itself. Soften that shadow with reflected light from its sides,
+    # keeping a little extra darkening where the tire has pressed the snow most.
+    rut = blur(f.tire, .035, FINE)
+    change += (1 - change) * .38 * smooth(rut * 3)
+    tone = sample(g, shade, X, Z) * change * (1 - .24 * f.tire)
     op = sample(g, op, X, Z)
     return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, f.ground, normal, tone, op, .013, .004))
 
@@ -618,7 +711,8 @@ def installation(folder, original):
     links = 2 + (asset.is_file() and not asset.is_symlink() and target.is_file() and asset.samefile(target))
     if os.path.lexists(target) and (target.is_symlink() or not target.is_file() or name not in added or
                                    not source.is_file() or not target.samefile(source) or target.stat().st_nlink != links):
-        raise ValueError("public/snow.ply already exists. Only this output folder's installed link can be refreshed.")
+        raise ValueError("public/snow.ply already exists. If it is your previous build, move it aside or "
+                         "delete public/snow.ply, then rerun --install with a fresh --out folder.")
     if name not in added:
         cfg["added"] = [*added, name]
         return (json.dumps(cfg, indent=2, ensure_ascii=False) + "\n").encode()
@@ -744,6 +838,16 @@ def track(text):
     raise argparse.ArgumentTypeError("expected U0,V0:U1,V1 in room meters, at least 0.5 m long")
 
 
+def rectangle(text):
+    try:
+        (a, b), (c, d) = ([float(v) for v in end.split(",")] for end in text.split(":"))
+        if a != c and b != d and np.isfinite([a, b, c, d]).all():
+            return (min(a, c), min(b, d)), (max(a, c), max(b, d))
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected opposite corners U0,V0:U1,V1 in room meters")
+
+
 def number(lo, hi, kind=float):
     def read(text):
         value = kind(text)
@@ -779,6 +883,13 @@ def read_walk(path):
     return route, steps
 
 
+def walk_key(route, steps):
+    """Lens and step positions in millimeters. Match scripts/fxcheck.mts across JSON round trips."""
+    positions = np.concatenate([route.ravel(), steps.ravel()])
+    mm = np.floor(positions * 1000 + .5).astype("<i4")
+    return hashlib.sha256(f"{len(route)},{len(steps)}:".encode() + mm.tobytes()).hexdigest()
+
+
 def build(args):
     began = time.monotonic()
     sys.path.insert(0, str(ROOT / "tools"))
@@ -800,11 +911,27 @@ def build(args):
     key = scene.capture_key(scan)
     s = near_walk(scene, scanin, route, args.range)
     g = ground(s, route, args.range)
-    c, blocked = cover(s, g), standing(s, g)
+    c = cover(s, g)
+    blocked = c.blocked
+    c.override = areas(g, scene, args.full, args.dry)
     tires = [tuple(scene.uv_to_xz(*end) for end in line) for line in args.tires]
     sf = surface(g, c, blocked, depth=args.depth, under=args.under,
                  steps=steps if args.prints == "side" else None, tires=tires)
-    under = float(c.street) if args.under is None else args.under
+    area = lambda mask: round(float(mask.sum()) * RES * RES, 2)
+    ground_free = g.known & ~blocked
+    indoor = ground_free & ~c.outside
+    bare = ground_free & ~sf.keep
+    decision = dict(indoorsM2=area(indoor & (exposure(c, args.under) == 0)), bareM2=area(bare),
+                    coveredSnowM2=area(c.closed & sf.keep), coveredBareM2=area(c.closed & bare))
+    print(f"Snow on {area(sf.keep)} m2 of ground. Left bare: {area(bare)} m2, "
+          f"including {decision['indoorsM2']} m2 judged indoors.\n"
+          f"Under cover: snow on {decision['coveredSnowM2']} m2, bare on {decision['coveredBareM2']} m2.")
+    along = c.closed[g.dist < RES / 2]
+    if along.any() and not along.all():
+        print("The walk passes through open and covered ground. Check the map at entrances.")
+    print("Correct a rectangle with --dry=U0,V0:U1,V1 or --full=U0,V0:U1,V1 in room meters. "
+          "Use --under 0 for dry shelter or --under 1 for full depth everywhere.")
+    under = 1. if args.under is None else args.under
     if 0 < under and args.depth * under < HIDES and (c.closed & sf.keep).any():
         print(f"warning: snow under cover is only {args.depth * under * 100:.0f} cm deep. The scan shows through snow "
               f"thinner than {HIDES * 100:.0f} cm.", file=sys.stderr)
@@ -821,15 +948,14 @@ def build(args):
     mm = np.rint(snow.rise * 1000).astype(int)
     counts = " ".join(map(str, np.bincount(mm, minlength=1)))
     if not len(mm) and args.install:
-        raise ValueError("No snow to install. The walk may be indoors. Use --under 1 only for an open street.")
+        raise ValueError("No snow to install. Check the areas above. Remove any previous snow.ply from added and its cue.")
     rows = rows_of(snow, scene)[np.argsort(mm, kind="stable")]
-    head = "ply\nformat binary_little_endian 1.0\ncomment snow_mm %s\nelement vertex %d\n%send_header\n" % (
-        counts, len(rows), "".join(f"property float {f}\n" for f in FIELDS))
+    head = "ply\nformat binary_little_endian 1.0\ncomment snow_walk %s\ncomment snow_mm %s\nelement vertex %d\n%send_header\n" % (
+        walk_key(route, steps), counts, len(rows), "".join(f"property float {f}\n" for f in FIELDS))
     data = head.encode() + rows.tobytes()
     if scene.capture_key(scan) != key:
         raise ValueError("The scan changed while it was read. Run again.")
 
-    area = lambda mask: round(float(mask.sum()) * RES * RES, 2)
     share = lambda mask, of: round(float(mask[of].mean()), 4) if of.any() else None
     free = ~blocked
     rings = []
@@ -840,12 +966,13 @@ def build(args):
     walk = g.dist < RES / 2
     report = dict(
         splats=len(rows), floorSplats=len(floor.pos), capSplats=len(top.pos), bytes=len(data),
-        floorM2=area(sf.keep), rings=rings,
+        floorM2=area(sf.keep), rings=rings, decision=decision,
         cover=dict(walkRaw=share(c.raw, walk), walkClosed=share(c.closed, walk),
                    floorRaw=share(c.raw, sf.keep), floorClosed=share(c.closed, sf.keep)),
         blockedM2=area(blocked & (g.dist < args.range)), filledM2=area(g.filled), prints=sf.pressed,
         scan=dict(size=key["size"], digest=key["digest"]),
-        options=dict(depth=args.depth, under=under, automatic=args.under is None, range=args.range, prints=args.prints, tires=args.tires),
+        options=dict(depth=args.depth, under=args.under, automatic=args.under is None, range=args.range,
+                     prints=args.prints, tires=args.tires, full=args.full, dry=args.dry),
         seconds=round(time.monotonic() - began, 1), peakBytes=peak_memory())
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as f:
@@ -862,6 +989,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--depth", type=number(.02, .4), default=.10, help="snow depth in the open, in meters")
     parser.add_argument("--under", type=number(0, 1), help="share of the depth under cover (default automatic)")
+    for option, action in (("--full", "full depth"), ("--dry", "no snow")):
+        parser.add_argument(option, type=rectangle, action="append", default=[], metavar="U0,V0:U1,V1",
+                            help=f"{action} in this room rectangle (repeatable, --dry wins)")
     parser.add_argument("--range", type=number(3, 60), default=25., help="meters to each side of the walk")
     parser.add_argument("--install", action="store_true", help="link public/snow.ply and add it to src/scene.json")
     parser.add_argument("--prints", choices=("side", "none"), default="side")

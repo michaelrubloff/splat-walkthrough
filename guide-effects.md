@@ -59,9 +59,10 @@ none of this and renders exactly as it always did.
 ## Built snow
 
 For a one-place Radix walk, run `node scripts/export-timeline.mts` then `python -I tools/snowbuild.py --install`.
-This adds 10 cm of snow and a line of prints. Check `tools/out/snow/map.png`. The builder uses overhead cover
-to spot open streets, including under decks. Override with `--under 0` for dry shelter or `--under 1` for full depth.
-See `TOOLS.md` for tracks.
+This adds 10 cm of snow and a line of prints. Check `tools/out/snow/map.png`. Each square needs a wide path to open ground.
+Check doors and missing walls. Use `--under 0` for dry shelter or `--under 1` for full depth. Override either
+in a rectangle with `--dry=-5,0:2,6` or `--full=2,0:7,6` (opposite U,V corners in room meters, dry wins).
+See `TOOLS.md` for tracks. Rebuild after changing the route. Metering assumes settled snow.
 
 With no cue the snow stays up. In `EFFECTS`, `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }` raises it over three
 seconds and melts it from second eight. Add `snow` for flakes and haze. PlayCanvas cannot draw added files.

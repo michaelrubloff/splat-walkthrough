@@ -12,7 +12,7 @@ into the core and proved through the phone camera. 2026-11-18.
     underneath still needs full depth. At 5 cm the stripes showed through. At 10 cm they disappeared.
     Removing the buried splats scarcely changed the image and left the broken far edge.
   - At Chambers Street the whole walk was covered. Inspect the stair and mezzanine for stray snow.
-    Use `--under 0` when an enclosed floor gets mistaken for a street.
+    Use `--dry=U0,V0:U1,V1` to exclude a mistaken patch. Use `--full` with the same corners to restore a patch.
 
 - **[fx-idle] An effect that is not at work changes nothing, exactly.**
   - A film with effects must be the plain film until the first one starts and after the last one ends, or every

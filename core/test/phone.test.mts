@@ -213,7 +213,7 @@ async function stagedRig(t: TestContext) {
         export const createRenderer = ({ canvas }) => canvas ?? document.createElement();
         export const GpuArrays = { fromData: (r, data) => { r.whole(data); return { ...data, dispose() {} }; } };
         export class SplatRenderer extends Object3D {
-          constructor({ objectParams }) { super(); this.objectParams = { maxShDegree: 4, ...objectParams }; }
+          constructor({ objectParams, collection }) { super(); this.collection = collection; this.objectParams = { maxShDegree: 4, ...objectParams }; }
           viewFor() { return {}; } dispose() {}
         }
       `;
@@ -328,7 +328,11 @@ test("an added file follows the sky, shares the matrix and makes exactly one mor
     assert.equal(e.layers[0].at(-1)!.visible, true);
     const off = await rig.open({ film: e.film, debug: { noFx: true }, fx: { glow: 0, glowKey: 0,
       items: [{ kind: "builtSnow", place: 0, t0: 0, grow: 3, tMelt: 9, melt: 1 }] } });
-    assert.equal(off.layers[0].at(-1)!.visible, false);
+    // Meter mode opens with noFx. It must sort the same settled snow even before the cue.
+    assert.equal(off.effects, undefined);
+    assert.equal(off.layers[0].at(-1)!.visible, true);
+    assert.deepEqual(off.splats.collection.objects.map(o => o.count), e.splats.collection.objects.map(o => o.count));
+    assert.equal(off.splats.collection.objects.length, files.length);
   }
 });
 
@@ -491,7 +495,7 @@ for (const [width, height] of [[1920, 1080], [1080, 1920], [3840, 2160]]) {
 }
 
 for (const kind of ["plain", "effects", "portal", "fit"]) {
-  test(`renderFrame keeps the ${kind} pass order and renderFrameTo stops at its target`, { timeout: 30_000 }, async () => {
+  test(`renderFrame keeps the ${kind} pass order and renderFrameTo stops at its target`, { timeout: 30_000 }, async t => {
     const { phone, THREE } = await phoneModules();
     const calls: string[] = [];
     const mark = (name: string) => () => { calls.push(name); };
@@ -536,6 +540,16 @@ for (const kind of ["plain", "effects", "portal", "fit"]) {
     assert.deepEqual(calls, [...start, "picture", "B"]);
     assert.equal(e.dof.apertureTan.value, 0);
     assert.equal(e.pending, undefined);
+    if (kind === "fit") {
+      const capture = { count: 1, generator: {} }, snow = { count: 2, generator: {} };
+      const seat = t.mock.fn((_place, source) => source);
+      Object.assign(e, {
+        layers: [[{ kind: "capture", visible: true, object: capture }, { kind: "added", visible: true, object: snow }]],
+        paintSeat: { enabled: true, objectFor: seat },
+      });
+      await phone.renderFrameTo(e, input, "final", null);
+      assert.deepEqual(seat.mock.calls.map(call => call.arguments[1]), [capture]);
+    }
     await phone.finishFrame(e);
     assert.equal(calls.at(-1), "finish");
   });
@@ -554,7 +568,8 @@ test("a WebGL2 view without a collection keeps the shared collection and waits f
     setRenderTarget() {}, setClearColor() {}, clear() {}, render() { log.push("render"); },
     getContext: () => ({ finish() { log.push("finish"); } }),
   };
-  const e = { renderer, clear: 0, dof: { apertureTan: { value: 1 } }, layers: [[]],
+  const added = { kind: "added", visible: true, object: { count: 2, generator: {} } };
+  const e = { renderer, clear: 0, dof: { apertureTan: { value: 1 } }, layers: [[added]],
     gpu: { backend: "webgl2" }, splats } as unknown as Engine;
   const camera = new THREE.PerspectiveCamera();
   await phone.drawPlace(e, camera);

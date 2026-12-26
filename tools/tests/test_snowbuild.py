@@ -77,8 +77,7 @@ def built(s, route=None, reach=6.0, steps=None, **options):
     route = walk() if route is None else route
     g = snow.ground(s, route, reach)
     c = snow.cover(s, g)
-    blocked = snow.standing(s, g)
-    return g, c, blocked, snow.surface(g, c, blocked, steps=steps, **options)
+    return g, c, c.blocked, snow.surface(g, c, c.blocked, steps=steps, **options)
 
 
 class Timed(unittest.TestCase):
@@ -186,6 +185,61 @@ class Cover(Timed):
         self.assertFalse(at(g, blocked, np.linspace(2.1, 2.9, 30), np.zeros(30)).any())
 
 
+    def test_a_street_into_a_hall_with_a_door_or_a_wide_mouth(self):
+        def wall(z):
+            side = patch(0, 17, 0, 4, vert=.04, up=0)
+            side["h"], side["z"] = side["z"], np.full_like(side["z"], z)
+            return side
+
+        street = join(patch(-15, 0, -10, 10), patch(0, 17, -5, 5), patch(0, 17, -5, 5, 4),
+                      wall(-5), wall(5))
+        door = wall(0)
+        door["x"], door["z"] = door["z"], door["x"] - 8
+        door = {k: v[(abs(door["z"]) > 1.2) & (abs(door["z"]) < 5)] for k, v in door.items()}
+        for scan in (street, join(street, door)):
+            g, c, _, sf = built(scan, walk(-12, 12), reach=10, vary=0)
+            self.assertAlmostEqual(at(g, sf.depth, -6, 0), .1)
+            self.assertFalse(at(g, sf.keep, np.arange(.5, 16, .1), 0).any())
+            self.assertLess((sf.keep & c.closed).sum() * g.res ** 2, 2)
+
+    def test_missing_patches_of_ceiling_do_not_make_a_room_outdoors(self):
+        ceiling = patch(-8, 8, -5, 5, 3)
+        keep = (np.floor(ceiling["x"] / 4) * 7 + np.floor(ceiling["z"] / 2.5) * 3) % 10 < 6
+        s = join(patch(-8, 8, -5, 5), {k: v[keep] for k, v in ceiling.items()})
+        g, c, _, sf = built(s, walk(-6, 6), reach=8)
+        self.assertGreater((~c.closed & g.known).sum() * g.res ** 2, 25)
+        self.assertFalse(sf.keep.any())
+
+    def test_a_closed_room_with_half_its_ceiling_missing_in_one_piece(self):
+        def wall(side, length, swap=False):
+            face = patch(-length, length, 0, 3, vert=.04, up=0)
+            face["h"], face["z"] = face["z"], np.full_like(face["z"], side)
+            if swap:
+                face["x"], face["z"] = face["z"], face["x"]
+            return face
+
+        room = join(patch(-8, 8, -5, 5), patch(-8, 0, -5, 5, 3),
+                    wall(-5, 8), wall(5, 8), wall(-8, 5, True), wall(8, 5, True))
+        g, c, _, sf = built(room, walk(-6, 6), reach=8)
+        self.assertGreater((~c.closed & g.known).sum() * g.res ** 2, 70)
+        self.assertFalse(sf.keep.any())
+
+    def test_room_rectangles_override_shelter_and_dry_wins_for_floor_and_caps(self):
+        s = join(patch(-9, 9, -7, 7), patch(-9, 9, -7, 7, 4),
+                 patch(-4, 4, 1, 2, .8, step=.03))
+        g, c, blocked, _ = built(s)
+        class Room:
+            def to_uv(x, z):
+                return z + 2, -x
+        c.override = snow.areas(g, Room, [snow.rectangle("5,3:1,-3")], [snow.rectangle("1,0:5,2")])
+        for under in (None, 0, 1):
+            sf = snow.surface(g, c, blocked, under=under, vary=0)
+            np.testing.assert_allclose(at(g, sf.depth, [-1, 1, 4], 0), [0, .1, .1 if under else 0])
+            top = snow.caps(s, g, c, np.ones(g.shape), under=under).pos
+            self.assertTrue((top[:, 0] > 0).any())
+            self.assertFalse(((top[:, 0] > -2) & (top[:, 0] < 0)).any())
+
+
 class Surface(Timed):
     def test_prints_are_pressed_and_the_depth_stays_within_bounds(self):
         g, c, blocked, sf = built(patch(-8, 8, -7, 7), steps=feet())
@@ -287,7 +341,8 @@ class Surface(Timed):
             self.assertLess(heel, 0.92 * beside)
         for x in np.arange(-2, 2.1, 0.5):
             for z in (2.25, 3.75):
-                self.assertLess(self.tone(out, x, z, 0.08), 0.6 * self.tone(out, x, 3.0, 0.08))
+                ratio = self.tone(out, x, z, 0.08) / self.tone(out, x, 3.0, 0.08)
+                self.assertTrue(.50 < ratio < .85, ratio)
 
     def test_prints_run_beside_the_walk_and_point_along_it(self):
         s = patch(-8, 8, -7, 7)
@@ -408,11 +463,34 @@ class Surface(Timed):
         out = snow.floor_splats(g, sf, np.ones(g.shape))
         x, _, z = out.pos.T
         # Average each 2 cm strip once, so extra splats on steep banks cannot bias the result.
-        def band(mid):
-            return np.mean([out.rgb[(abs(x) < 2) & (abs(z - mid - off) < 0.01)].mean()
-                            for off in np.arange(-0.16, 0.17, 0.02)])
+        def strip(z0):
+            return out.rgb[(abs(x) < 2) & (abs(z - z0) < .01)].mean()
         for center in (1.25, 2.75):
-            self.assertGreater(1 - band(center) / band(center + 0.4), 0.36)
+            beside = strip(center + .4)
+            deficit = 1 - np.mean([strip(center + d) for d in np.arange(-.08, .09, .02)]) / beside
+            self.assertTrue(.20 < deficit < .4, deficit)
+            for side in (-1, 1):
+                self.assertLess(strip(center), strip(center + side * .08) - .05)
+                self.assertLess(strip(center + side * .08), strip(center + side * .16) - .05)
+            f = sf.fine
+            row = f.tire[int((center + .1 - f.z0) / snow.FINE)]
+            self.assertGreater(row[row > 0].std(), .06)
+        self.assertGreater(out.rgb[(abs(x) < 2) & (abs(z - 2) < .05)].mean(), 1.4 * strip(1.25))
+
+    def test_a_short_shadow_survives_in_the_middle_of_shade(self):
+        s = patch(-8, 8, -7, 7, rgb=.50)
+        s["rgb"][s["x"] < 0] = .28
+        s["rgb"][abs(s["x"] + 3) < .22] = .21
+        g = snow.ground(s, walk(), 6)
+        light = snow.daylight(g)
+        self.assertGreater(at(g, light, -4, 0) - at(g, light, -3, 0), .14)
+
+    def test_a_gap_inside_the_road_does_not_make_a_wide_halo(self):
+        s = patch(-12, 12, -12, 12)
+        hole = np.hypot(s["x"], s["z"] - 7) < .55
+        g, _, _, sf = built({k: v[~hole] for k, v in s.items()}, reach=11)
+        self.assertFalse(at(g, g.known, 0, 7))
+        self.assertEqual(at(g, sf.feather, .65, 7), 1)
 
     def test_paint_does_not_brighten_the_snow_and_shade_dims_it(self):
         s = patch(-8, 8, -7, 7)
@@ -424,6 +502,56 @@ class Surface(Timed):
         striped["rgb"][(striped["x"] > 0) & (np.floor(striped["x"] / 0.4) % 2 == 0)] = 0.98
         g2 = snow.ground(striped, walk(), 6)
         self.assertLess(at(g2, snow.daylight(g2), [3.0], [0.0])[0], 1.1 * at(g, plain, [3.0], [0.0])[0])
+
+
+@unittest.skipUnless(os.environ.get("SNOW_SCAN_DATA"), "set SNOW_SCAN_DATA to the two near_walk archives")
+class RealWalks(Timed):
+    # Keep captures out of the repo. Each npz contains **near_walk(..., 25), route and steps from read_walk.
+    limit = 600
+
+    def scan(self, name):
+        with np.load(Path(os.environ["SNOW_SCAN_DATA"]) / name) as archive:
+            s = dict(archive)
+        route, steps = s.pop("route"), s.pop("steps")
+        return s, route, steps
+
+    def test_chambers_street(self):
+        s, route, steps = self.scan("c.npz")
+        self.assertEqual(len(route), 926)
+        g, c, _, sf = built(s, route, 25, steps)
+        self.assertFalse(sf.keep.any())
+        self.assertFalse(len(snow.caps(s, g, c, np.ones(g.shape)).pos))
+
+    def test_queensboro_plaza(self):
+        s, route, steps = self.scan("q.npz")
+        self.assertEqual(len(route), 779)
+        center, along, across = np.array([9.4, 1.33]), np.array([.7034, -.7108]), np.array([.7108, .7034])
+        tires = [(center - 14 * along + 5 * across, center + 10 * along + 5 * across)]
+        for start in (0, 250, 300, 350, 450):
+            with self.subTest(start=start):
+                g, c, _, sf = built(s, route[start:], 25, steps if not start else None, tires=[] if start else tires)
+                covered = c.closed & g.known
+                self.assertGreater((sf.keep & covered).sum() / covered.sum(), .92)
+                self.assertTrue(sf.keep[g.dist < .025].all())
+                if start:
+                    continue
+                z, x = np.ogrid[:g.shape[0], :g.shape[1]]
+                x, z = g.x0 + (x + .5) * g.res - center[0], g.z0 + (z + .5) * g.res - center[1]
+                u, v = (x * axis[0] + z * axis[1] for axis in (along, across))
+                light = snow.daylight(g)
+                mid = (abs(u + 3) < 2) & (abs(v - 5) < 2) & sf.keep
+                self.assertGreater(light[mid].std(), .06)
+                self.assertLess(abs(light[mid & (g.lum > .6)].mean() - light[mid & (g.lum <= .6)].mean()), .05)
+                curb = (abs(u) < 10) & (abs(v + 7) < 3)
+                self.assertLess((curb & (~sf.keep | (sf.feather < .53))).sum() * g.res ** 2, 2)
+                out = snow.floor_splats(g, sf, light)
+                p = out.pos[:, [0, 2]] - center
+                inside = (p @ along > -6) & (p @ along < 3)
+                offset, tone = p[inside] @ across - 5, out.rgb[inside].mean(1)
+                def band(d):
+                    return np.mean([tone[abs(offset - side * (.75 + d + a)) < .01].mean()
+                                    for side in (-1, 1) for a in np.arange(-.08, .09, .02)])
+                self.assertTrue(.15 < 1 - band(0) / band(.45) < .35)
 
 
 class Tool(Timed):
@@ -519,6 +647,16 @@ class Tool(Timed):
         self.assertGreater(report["rings"][0]["known"], 0.95)
         self.assertIn("digest", report["scan"])
 
+    def test_the_output_explains_a_mixed_walk_and_its_overrides(self):
+        root = self.project(roof=True)
+        done = self.run_tool(root, "--dry=-4,-3:0,3", "--full=-2,-1:2,1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for words in ("Snow on", "judged indoors", "Under cover", "open and covered", "--full", "--dry", "--under"):
+            self.assertIn(words, done.stdout)
+        report = json.loads((root / "tools/out/snow/report.json").read_bytes())
+        self.assertGreater(report["decision"]["coveredBareM2"], 20)
+        self.assertGreater(report["decision"]["coveredSnowM2"], 5)
+
     def test_install_links_and_refreshes_only_its_own_snow(self):
         root = self.project(dict(added=["extra.ply"], sky="sky.ply"))
         scene, public = root / "src/scene.json", root / "public"
@@ -531,6 +669,8 @@ class Tool(Timed):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertTrue(target.samefile(root / "tools/out/snow/snow.ply"))
             self.assertEqual(json.loads(scene.read_bytes()), dict(original, added=["extra.ply", "snow.ply"]))
+            key = snow.walk_key(*snow.read_walk(root / "tools/out/timeline.json"))
+            self.assertIn(f"comment snow_walk {key}".encode(), target.read_bytes()[:256])
             bins = target.read_bytes().split(b"comment snow_mm ")[1].splitlines()[0]
             counts = np.fromstring(bins, dtype=int, sep=" ")
             rises = np.repeat(np.arange(len(counts)), counts) / 1000
@@ -550,6 +690,21 @@ class Tool(Timed):
         target.write_bytes(b"mine")
         self.assertNotEqual(self.run_tool(root, "--install").returncode, 0)
         self.assertEqual(target.read_bytes(), b"mine")
+
+    def test_after_cleanup_install_explains_how_to_replace_the_public_link(self):
+        root = self.project()
+        self.assertEqual(self.run_tool(root, "--install").returncode, 0)
+        folder = root / "tools/out/snow"
+        link = root / "public/snow.ply"
+        (root / "kit.ply").hardlink_to(link)
+        for cleaned in (False, True):
+            if cleaned:
+                folder.rename(root / "old")
+            done = self.run_tool(root, "--install")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("delete public/snow.ply", done.stderr)
+            self.assertIn("rerun --install", done.stderr)
+            self.assertTrue(link.samefile(root / "kit.ply"))
 
     def test_it_refuses_unsafe_places_and_a_film_of_several(self):
         root = self.project()
@@ -695,7 +850,8 @@ tool.main()
         report = lambda: json.loads((root / "tools/out/snow/report.json").read_text(encoding="utf-8"))
         done = self.run_tool(root)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(report()["options"]["under"], 1)
+        self.assertIsNone(report()["options"]["under"])
+        self.assertGreater(report()["decision"]["coveredSnowM2"], 40)
         self.assertNotIn("shows through", done.stderr)
         done = self.run_tool(root, "--under", "0.33")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

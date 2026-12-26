@@ -278,8 +278,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
           object = SplatCollection.arrays(arrays, { matrixWorld: matrix });
         }
         const kind = fileKind(def, file);
-        const visible = !(kind === "added" && def.files[file] === "snow.ply" && debug?.noFx &&
-          o.fx?.items.some(it => it.kind === "builtSnow" && it.place === place));
+        // The noFx meter sees the settled surface with or without an arrival cue.
+        const visible = true;
         layer.push({ place, file, kind, source: { name }, visible, data, arrays, matrix, object, leaves, captured: object });
       }
       layers.push(layer);
@@ -389,7 +389,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
   const previousMrt = fit ? renderer.getMRT() : null;
   const seat = fit && e.paintSeat;
   const seated = (entry: PlaceObject, selected: AnySplatObject) =>
-    seat?.enabled && (entry.kind === "capture" || entry.kind === "added") ? seat.objectFor(entry.place, selected) : selected;
+    seat?.enabled && entry.kind === "capture" ? seat.objectFor(entry.place, selected) : selected;
   try {
     renderer.autoClear = false;
     if (fit) fit.prepare(e);
@@ -404,7 +404,8 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       let objects: AnySplatObject[];
       const effect = fs?.morph, fx = e.effects;
       if (rawCapture) {
-        objects = layer.flatMap(entry => entry.kind === "effect" ? [] : [entry.captured ?? entry.object]);
+        // Surveys and fixed lighting probes use the original capture and its sky.
+        objects = layer.flatMap(entry => entry.kind === "capture" || entry.kind === "sky" ? [entry.captured ?? entry.object] : []);
       } else if (pass.blendPlace !== undefined && effect !== undefined && fx) {
         const target = e.layers[pass.blendPlace];
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
@@ -478,7 +479,7 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0, probe?: { 
       e.dof.apertureTan.value = 0;
       // The survey draws straight to the caller's target with the original raw-color projection.
       if (e.fit) e.splats.method = phoneProjection.name;
-      await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe);
+      await drawSplats(e, camera, place, undefined, undefined, undefined, true);
       await finish(e);
     } finally {
       if (e.fit) e.splats.method = fitName;

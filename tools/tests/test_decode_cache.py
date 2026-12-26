@@ -84,7 +84,8 @@ class CaptureCacheTests(unittest.TestCase):
         self.scene.DEFS[0]["added"] = ["snow.ply"]
         with contextlib.redirect_stderr(io.StringIO()) as messages:
             self.read(self.scene)
-        self.assertIn("leave out snow.ply", messages.getvalue())
+            self.read(self.scene)
+        self.assertEqual(messages.getvalue().count("leave out snow.ply"), 1)
 
     def test_equal_arrays_shared_across_projects_copies_and_places(self):
         copy = self.folder / "copy.ply"

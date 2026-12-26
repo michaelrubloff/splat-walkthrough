@@ -153,7 +153,10 @@ for (const language of ["WGSL", "GLSL"] as const) {
     const ring = portals.ring!;
     assert.equal(ring.count, 99);
     const modified = portals.objectFor(capture);
-    for (const obj of [ring, modified]) {
+    const added = { ...capture, kind: "added" as const, file: 1, object: { ...capture.object } };
+    const snow = portals.objectFor(added);
+    assert.notEqual(snow.generator, added.object.generator);
+    for (const obj of [ring, modified, snow]) {
       const shader = compile(Fn(() => {
         const s = obj.generator.generateSplat!(index);
         return vec4(s.get("center").add(s.get("scales")).add(s.get("rgb")), s.get("opacity"));

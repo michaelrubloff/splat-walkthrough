@@ -145,15 +145,19 @@ in meters. Under 10 cm the crosswalk can show through. Rebuild after changing th
 Without `--install`, inspect `snow.ply`, `map.png` and `report.json` in `tools/out/snow`. Installation
 links `public/snow.ply` and adds `"added": ["snow.ply"]` to `src/scene.json`. Use `--install` again
 to refresh the link. To remove the layer, remove its filename and `builtSnow` cue.
-The scan and sky stay untouched. Saving a scan and surveying objects leave out added files.
+The scan and sky stay untouched. Survey views, fixed lighting probes and scan exports omit added files.
+Installation changes the scene, so survey coverage needs checking again.
 
-The builder gives a street full depth under a deck when enough of the walk and nearby ground is open.
-Otherwise it keeps shelter dry. Check the map at doors. Use `--under 0` to exclude covered ground
-or `--under 1` for full depth everywhere. Intermediate values give a fraction of the depth.
+Each square needs a broad path to open ground. A street gets full depth under a deck. Facing walls can
+mark a hall even at a wide entrance. Check the totals and map for missed roofs and walls. Use `--under 0`
+for dry shelter or `--under 1` for full depth everywhere. Fractions thin the snow under cover.
+Correct rectangles with `--full=-5,0:2,6` or `--dry=2,0:7,6`. Give opposite U,V corners in room meters,
+as for tires. Repeat as needed. Rectangles override `--under` and dry wins overlaps. Snow can bury
+ground paint and fitted routes. Use a dry rectangle to keep them clear.
 
 The installed layer stays up unless `EFFECTS` includes `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }`.
 Times are seconds. Omit `melt` to keep the snow. `meltS` defaults to `grow`. Use one cue per place.
-Add `snow` for falling flakes, haze and other surfaces. Use Remotion or HyperFrames.
+The noFx meter sees settled snow even during growth. Add `snow` for flakes and haze. Use Remotion or HyperFrames.
 
 ## Check a look or export its track
 

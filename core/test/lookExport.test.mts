@@ -166,7 +166,9 @@ test("added is optional, follows the sky per place and is required for builtSnow
   assert.equal(withSnow.film.extSplats, false);
   assert.deepEqual(withSnow.film.places[0].files, ["scene.ply", "snow.ply"]);
   assert.deepEqual(withSnow.fx.items[0], { kind: "builtSnow", place: 0, t0: 1, grow: 2, tMelt: 4, melt: 2 });
-  pass("fxcheck");
+  assert.doesNotMatch(pass("fxcheck"), /different walk/);
+  write("public/snow.ply", `ply\nformat binary_little_endian 1.0\ncomment snow_walk ${"0".repeat(64)}\n`);
+  assert.match(pass("fxcheck"), /WARN.*different walk.*export-timeline.*snowbuild/);
   cue(.5);
   assert.match(run("fxcheck").stdout, /FAIL.*melts before/);
   write("src/scene.json", { ...single, added: ["../snow.ply"] });

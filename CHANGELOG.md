@@ -10,6 +10,9 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Built snow now checks shelter locally and reports bare ground. Use `--dry` or `--full` for individual rectangles. Rebuild after route changes. `fxcheck` warns about mismatches on new builds.
+- Metering includes settled snow with or without a cue. Snow keeps its depth over painted graphics. Survey views and fixed light probes omit added files.
+
 - Build snow with footprints and tire tracks on a one-place walk. After exporting the timeline, run `python -I tools/snowbuild.py --install`. Check the cover map and use `--under` to override the depth under shelter.
 - Remotion and HyperFrames draw a place's `added` splat files. The `builtSnow` cue raises and melts the installed layer. See `guide-effects.md`.
 

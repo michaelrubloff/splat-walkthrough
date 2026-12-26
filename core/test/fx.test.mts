@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
@@ -186,13 +187,33 @@ test("built snow seeks through growth and thaw on its added file alone", t => {
   assert.equal(snow.object, stored);
 });
 
-test("only a growing surface reads depth in WGSL and GLSL", t => {
+// Exact fragment text for the existing capture effect and for growth with haze on the added surface.
+// Check any compiler update against main before changing the capture hashes.
+const snowShaders = {
+  WGSL: { flakes: "78a1c0ffde4402b24a284b69c1fcc6810f2dec680a49742fb021aa1098374d4a",
+    capture: "09399dcdcedf5889ace83af968dbfbe75a6f238b073d4918c20878dc44a168a8",
+    built: "fad01086fbaa1f5d6ab74e4fd7542ef1485b744f5c658b61e25b21629960968c" },
+  GLSL: { flakes: "b50b606f62a3889b309e594ee283dd4924ddc8f5e5cca57029f9c26e61251868",
+    capture: "c097bf97b6a5a2c85a597f44eed28b0001f86a8ed3353fbdd479dce7791a1f5b",
+    built: "8b27c9efcddd3231abe91d478ed05a390399a099e91bc1ba7258857268d0ce84" },
+};
+
+test("snow still recolors the capture, while built snow rises and fades with haze alone", t => {
   assert.throws(() => snowDepths([], 1), /snowbuild/);
   assert.throws(() => snowDepths(["snow_mm 0 1"], 2), /snowbuild/);
   const depths = snowDepths(["snow_mm 0 2 1"], 3);
   t.after(() => depths.dispose());
   assert.deepEqual(Array.from(depths.image.data.slice(0, 3)), [.001, .001, .002].map(Math.fround));
   const { vec3, vec4, uint, float, Fn, uniform } = TSL;
+  const flakes = createFx({ ...def, items: [items[3]] }, def.glowKey);
+  t.after(() => flakes.dispose());
+  for (const language of ["WGSL", "GLSL"] as const) {
+    const shader = shaderBuilder(language)(Fn(() => {
+      const s = flakes.extras[0].object.generator.generateSplat!(uint(2));
+      return vec4(s.get("center").add(s.get("scales")).add(s.get("rgb")), s.get("opacity"));
+    })());
+    assert.equal(createHash("sha256").update(shader).digest("hex"), snowShaders[language].flakes, language + " flakes");
+  }
   for (const language of ["WGSL", "GLSL"] as const) for (const added of [true, false]) {
     const modify = createWorldModifier([items[3]], 2, uniform(2), uniform(new THREE.Vector3()), new THREE.Matrix4(),
       undefined, undefined, undefined, added ? { depths, weight: uniform(.5) } : undefined);
@@ -201,6 +222,13 @@ test("only a growing surface reads depth in WGSL and GLSL", t => {
       return vec4(s.get("center").add(s.get("rgb")), s.get("opacity"));
     })());
     assert.equal(/textureLoad|texelFetch/.test(shader), added);
+    if (added) {
+      assert.match(shader, /\.index % 2048u .*\.index \/ 2048u/);
+      assert.match(shader, /\.y = \( nodeVar\d+\.y - \( nodeVar\d+ \* \( 1\.0 - (?:object\.)?nodeUniform/);
+      assert.match(shader, /\.w = \( nodeVar\d+\.w \* (?:object\.)?nodeUniform/);
+    }
+    const layer = added ? "built" : "capture";
+    assert.equal(createHash("sha256").update(shader).digest("hex"), snowShaders[language][layer], language + " " + layer);
     assert.doesNotMatch(shader, /undefined|NaN/);
   }
 });
