@@ -81,6 +81,22 @@ test("a timer started before the clock is stopped can still be cleared, and both
   assert.deepEqual([globalThis.setTimeout, globalThis.clearTimeout], real);
 });
 
+test("a timer left over from an earlier stopped clock takes no timer of this one with it", { timeout: 10_000 }, async (t) => {
+  let left: NodeJS.Timeout | undefined;
+  await t.test("the earlier clock", (t) => {
+    stopTimeouts(t);
+    left = setTimeout(() => {}, 5);
+  });
+  await t.test("this clock", (t) => {
+    stopTimeouts(t);
+    const fired: string[] = [];
+    setTimeout(() => fired.push("kept"), 5);
+    clearTimeout(left);
+    t.mock.timers.tick(5);
+    assert.deepEqual(fired, ["kept"]);
+  });
+});
+
 test("the clock is not stopped for a test that is already over", { timeout: 10_000 }, (t) => {
   const real = [globalThis.setTimeout, globalThis.clearTimeout];
   const over = { signal: AbortSignal.abort(), mock: t.mock } as unknown as TestContext;

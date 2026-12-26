@@ -865,10 +865,14 @@ const silentWindow = async (t: TestContext): Promise<string> => {
   return dir;
 };
 
-/** Moves a stopped clock, then lets everything that was waiting for it run. */
-const tick = async (t: TestContext, ms: number): Promise<void> => {
+/**
+ * Moves a stopped clock, then lets the program run: for 50 turns of the event loop, or until `ok` holds, for at most
+ * 10 s of real time. So what follows a tick may take any number of turns, and "not yet" is not said too early.
+ */
+const tick = async (t: TestContext, ms: number, ok?: () => boolean): Promise<void> => {
   t.mock.timers.tick(ms);
-  await new Promise((r) => setImmediate(r));
+  const end = performance.now() + 10_000;
+  for (let turn = 0; ok ? !ok() && performance.now() < end : turn < 50; turn++) await new Promise((r) => setImmediate(r));
 };
 
 test("a window that does not answer holds a check-out up for its cap and no longer", T, async (t) => {
@@ -879,7 +883,7 @@ test("a window that does not answer holds a check-out up for its cap and no long
   void silent.checkout(300).then(() => { done = true; });
   await tick(t, 299);
   assert.equal(done, false, "it still waits for the check-in on its way");
-  await tick(t, 1);
+  await tick(t, 1, () => done);
   assert.equal(done, true, "it gave up at its cap");
 });
 
@@ -894,11 +898,11 @@ test("with a window that does not answer, the program closes after CHECKOUT_MS a
   leave(); // stdin's "end" and "close" both call it
   await tick(t, CHECKOUT_MS - 1);
   assert.equal(closed.callCount(), 0, "it still tries to check out");
-  await tick(t, 1);
+  await tick(t, 1, () => closed.callCount() > 0);
   assert.equal(closed.callCount(), 1, "the check-out gave up at its cap");
   await tick(t, EXIT_DELAY_MS - 1);
   assert.equal(exits, 0, "the last output has time to leave");
-  await tick(t, 1);
+  await tick(t, 1, () => exits > 0);
   assert.equal(exits, 1);
   await tick(t, 60_000);
   assert.deepEqual([closed.callCount(), exits], [1, 1]);
