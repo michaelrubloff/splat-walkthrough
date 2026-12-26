@@ -10,16 +10,16 @@ import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintGroundWarning, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, HANG_WITHIN, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
-  readWallFit, rebuildInput, wallArgs, wallInputs, wallPoint, wallWarnings,
-  type AddRequest, type Note, type PaintGrid, type Piece,
+  endOnWall, readSpan, readWallFit, rebuildInput, spanArgs, spanRefusal, wallArgs, wallInputs, wallPoint, wallWarnings,
+  SPAN_HELD, type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { copyLogo } from "../src/gfxAddLogo.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
 import { designOf, withoutFormations } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CheckLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
-import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
+import type { FestoonItem, GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
+import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type SpanFit, type UV } from "../src/kinds/recipes.ts";
 import type { Measurement } from "../src/gfxAddPlacement.ts";
-import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
 
@@ -44,9 +44,9 @@ function recipeFor(kind: string): Recipe {
   if (refusal) throw new Error(refusal);
   return RECIPES[kind as keyof typeof RECIPES];
 }
-// A board or a screen is on a wall or hung: it needs a note on the wall only when it goes there (inputFor decides when
+// A board, a screen or a lantern is on a wall or hung: it needs a note on the wall only when it goes there (inputFor decides when
 // `--mount` is not given).
-const mounted = (kind: string) => kind === "board" || kind === "screen";
+const mounted = (kind: string) => kind === "board" || kind === "screen" || kind === "lantern";
 const onWall = (piece: Piece) => recipeFor(piece.kind).measures.includes("wall") && (!mounted(piece.kind) || piece.mount === "wall");
 
 function checkEngine(engine: string, kind: string, design: string | undefined, fit: boolean) {
@@ -599,6 +599,26 @@ function endWalls(at: P3, end: P3, toward: UV, said: Set<string>): Pick<RecipeIn
   return { wall, endWall };
 }
 
+/**
+ * What a string of lights meets between its ends (tools/spanclear.py). The ground decides its sag, and the sag what it
+ * meets, so it is measured again where the first sag was not the one it keeps. An end that holds on nothing stops it.
+ */
+async function measureString(input: RecipeInput, ends: [string, string]): Promise<RecipeInput> {
+  const { FESTOON, festoonDesign, festoonDrop } = await import("../src/kinds/festoonPlan.ts");
+  const recipe = recipeFor("festoon"), itemOf = (from: RecipeInput) => recipe.build(from).item as FestoonItem;
+  let item = itemOf(input), sag = item.sag!, span: SpanFit | undefined;
+  for (let round = 0; round < 2; round++) {
+    const design = festoonDesign(item);
+    span = readSpan(pythonTool("spanclear", spanArgs(item.from, item.to, sag, festoonDrop(design) - FESTOON[design].radius)));
+    const refusal = spanRefusal(span, ends);
+    if (refusal) throw new Error(refusal);
+    item = itemOf({ ...input, span });
+    if (Math.abs(item.sag! - sag) < 0.005) break;
+    sag = item.sag!;
+  }
+  return { ...input, span };
+}
+
 /** The underside overhead at the middle of a band, searched from its height up; undefined (said) where nothing is found within reach. */
 function midspanUnderside(name: string, a: P3, b: P3, say: Say): number | undefined {
   const y = (a.y + b.y) / 2;
@@ -633,7 +653,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const wallSaid = new Set<string>();
   const wallat = (args: string[]) => pythonTool("wallat", args, wallSaid);
   const sayWallat = () => { for (const line of wallSaid) say(`${name}  ${line}`, true); };
-  // A board or a screen goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an
+  // A board, a screen or a lantern goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an
   // underside within 6 m above the ground at the click, or a click overhead). --mount decides either way (ruling R15).
   let mount: "wall" | "hang" | undefined;
   let fitted: ReturnType<typeof wallInputs> | undefined;
@@ -663,6 +683,18 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   }
   // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
   const { at, wall } = fitted ?? wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, wallat);
+  if (piece.kind === "festoon") {
+    const end = endPoint(piece, placement);
+    if (!at) throw new Error(piece.note === undefined ? "festoon runs between two notes: start it with --note N, not --at" : `note ${piece.note} has no point on the scan: pin it on the structure the string is fixed to`);
+    // a plate where the end is on a wall the cable leaves squarely enough, with the pin on the wall's visible front
+    const onto = (pin: P3, other: P3) => {
+      try { return endOnWall(pin, other, readWallFit(pythonTool("wallat", wallArgs(pin, other)))); } catch { return undefined; }
+    };
+    const plates = [onto(at, end), onto(end, at)];
+    const input: RecipeInput = { name, design, anchor, at: plates[0]?.at ?? at, end: plates[1]?.at ?? end, t0, ground: 0,
+      walls: [plates[0]?.normal ?? null, plates[1]?.normal ?? null] };
+    return { input, surface: undefined };
+  }
   if (recipe.usesEnd) {
     const end = endPoint(piece, placement);
     const ends = at && recipe.measures.includes("ends") ? endWalls(at, end, faceToward, wallSaid) : {};
@@ -908,6 +940,13 @@ async function run(request: AddRequest) {
     const retimed = existing ? { ...existing, ...times } as GfxItem : undefined;
     const advice = saved[input.name]?.focusTiming;
     const appliedFocusTiming = !!(retimed && advice && times.t0 === advice.t0 && times.until === advice.until && !("wake" in times));
+    if (kind === "festoon" && !retimed) {
+      const piece = request.pieces.find(p => p.note !== undefined && pieceName(p.note, p.kind, 0) === input.name);
+      input = await measureString(input, piece ? [`note ${piece.note}`, `note ${piece.toNote}`] : ["its first end", "its second end"]);
+      const { held, floor, samples, unmeasured } = input.span!;
+      reportFor(input.name, headings)(`${input.name}  ends hold on ${held[0]} and ${held[1]} (${SPAN_HELD} is the least); `
+        + (floor === null ? "ground not captured under it." : `highest ground ${floor.toFixed(3)} m (${samples - unmeasured} of ${samples} samples).`));
+    }
     const measured = recipe.reads && (retimed || input.viewer) ? await withReading(recipe, input, retimed) : input;
     if (!retimed) input = measured;
     const built = recipe.build(input);
@@ -1082,11 +1121,11 @@ try {
 --post             stand a label on a post (a placard always does)
 --text <words>     add a line of text (repeatable)
 --glyph <name>     add a paint glyph, a neon shape, or a pylon line's arrow: left, right, up or none (repeatable)
---mount <wall|hang> put a board or a screen on the wall or hang it (by default: the wall when the note is on one, else hung from what is overhead within 6 m)
+--mount <wall|hang> put a board, screen or lantern on the wall or hang it (by default: the wall when the note is on one, else hung from what is overhead within 6 m)
 --src <clip or image> a screen's footage: extracted at the film's frame rate into public/screens/<piece>/ (never committed)
 --along-walk <m>   follow the walk for this distance
 --to <u,v>         end a route or paint strip at room coordinates
---to-note <N>      end a route, a paint strip or a ticker at a pinned note
+--to-note <N>      end a route, paint strip, ticker or festoon at a pinned note
 --target <u,v>     aim an arrow at room coordinates
 --target-note <N>  aim an arrow at a pinned note
 --t0 <s>           set the start time in seconds

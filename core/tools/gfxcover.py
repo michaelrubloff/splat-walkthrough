@@ -9,7 +9,7 @@ covered while it is meant to be read is one, and so is an item that is never cle
 test: look at stills at the moments it names.
 Routes and paint lie on the ground. Sight lines graze the ground and cannot distinguish it from an obstruction.
 Check their coverage in stills. A ticker is tested at the same nine points of its
-whole band, in view or not, so its figures are rougher still.
+whole band, in view or not, so its figures are rougher still. For a string follow the sagging cable.
 usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0] [--json <path>] [--projection <path>]"""
 import json, os, sys
 import numpy as np
@@ -63,6 +63,8 @@ def covered(cam, pt):
 
 step = max(1, int(round(fps / 4)))
 def face_points(face):
+    if 'coveragePoints' in face:
+        return np.array(face['coveragePoints'])
     c = [np.array(p) for p in face['corners']]
     return c + [np.array(face['center']), (c[0] + c[1]) / 2, (c[2] + c[3]) / 2, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
 
@@ -113,9 +115,12 @@ for it in P['items']:
         print('  never finished and in frame (see scripts/export-gfx.mts)')
         continue
     clear = [t for t, s in rows if s == 0]
+    advice = '   <-- never clear: move it or the walk'
+    if it['kind'] in ('festoon', 'lantern'):
+        advice = '   <-- always hidden' if all(s == 1 for _, s in rows) else '   <-- partly covered: check the stills'
     some = [(t, s) for t, s in rows if s > 0]
     print(f'  finished and in frame at {len(rows)} sampled moments; nothing in front at {len(clear)} of them'
-          + (f' (first {clear[0]:.2f} s, last {clear[-1]:.2f} s)' if clear else '   <-- never clear: move it or the walk'))
+          + (f' (first {clear[0]:.2f} s, last {clear[-1]:.2f} s)' if clear else advice))
     if some:
         worst = max(some, key=lambda x: x[1])
         print(f'  something in the scan is in front from {some[0][0]:.2f} to {some[-1][0]:.2f} s; at most '

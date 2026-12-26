@@ -2,10 +2,10 @@
 
 A graphic stands inside the capture: real things pass in front of it; the phone's lens, exposure and motion blur
 treat it like the scan. Add graphics only after the walk is approved (Stage 2). Library pieces are only for a film of
-one capture (the helper refuses a film of several places). This page is the whole path for a Library piece;
-[showpieces](guide-graphics-showpieces.md) (a word of scan splats, projected light, birds) have their own, and
-[the reference](guide-graphics-reference.md) covers new designs and fitting. PlayCanvas draws only the original six
-designs; the rest, and fitting, need Radix on WebGPU (Remotion or HyperFrames).
+one capture (the helper refuses multiple places). See [showpieces](guide-graphics-showpieces.md) for splat words,
+projected light and birds, [set dressing](guide-graphics-dressing.md) for string lights and lanterns, and
+[the reference](guide-graphics-reference.md) for new designs and fitting. PlayCanvas draws only the original six
+designs. The rest and fitting need Radix on WebGPU (Remotion or HyperFrames).
 
 ## Kinds
 
@@ -26,7 +26,7 @@ designs; the rest, and fitting, need Radix on WebGPU (Remotion or HyperFrames).
 | `screen` | the user's clip or picture on a screen (`ledWall`, `bezel`, `crtStack`); it lights the scan | which clip or picture (never committed); mounted as a `board`; 1.6 m wide unless told | `--src <clip or image>`, `--mount wall\|hang`; `--set <piece>.loop=true` loops it |
 | `ticker` | scrolling LED band between two notes (`classic`, `fullColor`, `newsCrawl` with a label) | the message; pin one note at each end on the structure | `--to-note B`, `--text` (newsCrawl: line one is its label) |
 
-Pin a `neon`, `blade` or `marquee` note on the wall. `node scripts/gfx-add.mts --fields <kind>` prints a kind's fields.
+Pin `neon`, `blade` or `marquee` on a wall. `node scripts/gfx-add.mts --fields <kind>` lists fields and any defaults.
 
 ## Steps
 
@@ -72,8 +72,8 @@ Pin a `neon`, `blade` or `marquee` note on the wall. `node scripts/gfx-add.mts -
 ## No note, or a new design
 
 - **No note:** run `node scripts/gfx-add.mts --at <u,v> --t0 <s> --kind <kind> --dry-run` (with any piece flags). It prints
-  the entry and an estimate, writes nothing; give the user the estimate first.
-- **A new design** outside the Library is expensive (120k-590k tokens): estimate first,
+  the entry and estimate without writing. Give the user the estimate first.
+- **A new design** outside the Library (LED ticker, 120k-590k tokens) — estimate first,
   then use the reference.
 
 ## Rules for this path

@@ -109,6 +109,8 @@ tools/gfxstills.py --tiles-file <f> --out tools/out/gfx/sheet.jpg
                                       stills: outline, crop and side cut for each piece (gfx-add passes it).
 tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
 tools/wallat.py U,V,Y --toward U,V    the wall at a clicked point: which way it faces, how wide and how high it is flat
+tools/spanclear.py U,V,Y U,V,Y --sag <m>
+                                      whether a string of lights holds at both ends, what it meets and the ground under it
 tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
 tools/placesheet.py                   measure the palette and light in src/place.json before choosing a design
 tools/roadsurface.py U0,V0 U1,V1 --name <item>   measure ground height, light and holes for paint or a fitted route

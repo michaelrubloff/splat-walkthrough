@@ -1,7 +1,8 @@
 import {
-  boardFrame, faceOf, neonFrame, paintGridSampler, paintLayout, pylonFrame, readableFacing, roomHand, routeDefaults, routeGround,
+  boardFrame, faceOf, festoonFrame, lanternFrame, neonFrame, paintGridSampler, paintLayout, pylonFrame, readableFacing, roomHand, routeDefaults, routeGround,
   routeUV, screenAxes, signFacing, tickerFrame, world, type GfxItem, type PaintItem, type PylonItem, type RouteItem, type V3,
 } from "./gfxPlan.ts";
+import { cablePath } from "./kinds/festoonParts.ts";
 import { boardSpan } from "./kinds/boardPlan.ts";
 import { pylonLayout } from "./kinds/pylonPlan.ts";
 import { screenSpan } from "./kinds/screenPlan.ts";
@@ -10,7 +11,7 @@ import { BLADE_PLATE_W, bladeLettering, bladePanel, type BladeDesign } from "./k
 export type Contact = {
   mode: "wall" | "hang" | "stand" | "lie" | "pin" | "free";
   dir: V3 | null;
-  points: { label: string; at: V3 }[];
+  points: { label: string; at: V3; dir?: V3 }[];
   behind?: { at: V3; dir: V3 };
 };
 const down: V3 = [0, -1, 0];
@@ -75,7 +76,7 @@ export function pylonFoot(it: PylonItem) {
 
 /** Local left and right. A two-sided piece can reverse their order on screen. */
 export function letterEnds(it: GfxItem): [V3, V3] | undefined {
-  if (it.kind === "arrow" || it.kind === "route" || it.kind === "ticker" || it.kind === "paint") return;
+  if (it.kind === "festoon" || it.kind === "lantern" || it.kind === "arrow" || it.kind === "route" || it.kind === "ticker" || it.kind === "paint") return;
   const { center, corners } = faceOf(it);
   if (it.kind === "blade") {
     const design = (it.design ?? "enamelShop") as BladeDesign;
@@ -92,6 +93,24 @@ export function contactOf(it: GfxItem): Contact {
   const free: Contact = { mode: "free", dir: null, points: [] };
   switch (it.kind) {
     case "arrow": return free;
+    case "lantern": {
+      const { o, n } = lanternFrame(it);
+      return it.mount === "hang" ? { mode: "hang", dir: [0, 1, 0], points: [point("ceiling fixing", o)] }
+        : { mode: "wall", dir: opposite(n), points: [point("bracket", o)] };
+    }
+    case "festoon": {
+      // Each bolt goes into its own surface, square to a plate or along the cable at that end (endParts).
+      const { o, along } = festoonFrame(it), path = cablePath(it);
+      const points = [it.from, it.to].map(({ u, v, y }, i) => {
+        const at = world(u, v, y), wall = it.walls?.[i];
+        const [x, dy] = i ? path.at(-1)! : path[0];
+        const start = shift([o[0], o[1] + dy, o[2]], along, x);
+        const delta = at.map((v, j) => v - start[j]);
+        const dir = wall ? opposite(neonFrame({ at: it.from, normal: wall }).n) : delta.map(v => v / Math.hypot(...delta)) as V3;
+        return { ...point(i ? "second bolt" : "first bolt", at), dir };
+      });
+      return { mode: "pin", dir: points[0].dir, points };
+    }
     case "route":
     case "paint": {
       const strip = groundStrip(it);

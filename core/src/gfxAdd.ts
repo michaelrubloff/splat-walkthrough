@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { designsOf, itemNeedsFit, rankDesigns } from "./gfxDesign.ts";
 import type { GfxConfig, GfxItem, P3, WallFit } from "./gfxPlan.ts";
 import "./kinds/designs.ts";
-import { NOT_FROM_NOTE, RECIPES, type Recipe, type RecipeInput, type UV } from "./kinds/recipes.ts";
+import { NOT_FROM_NOTE, RECIPES, type Recipe, type RecipeInput, type SpanFit, type UV } from "./kinds/recipes.ts";
 import { readPlace } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -415,7 +415,7 @@ export function parseArgs(argv: string[]): AddRequest {
     if (item.kind) continue;
     const previous = request.pieces[i - 1];
     const hint = item.note && previous?.kind === "arrow" ? " Use --target-note <N> to aim the previous arrow."
-      : item.note && ["paint", "route", "ticker"].includes(previous?.kind) ? " Use --to-note <N> to end the previous piece." : "";
+      : item.note && ["paint", "route", "ticker", "festoon"].includes(previous?.kind) ? " Use --to-note <N> to end the previous piece." : "";
     throw new Error(`Each --note or --at starts a piece and needs --kind.${hint}`);
   }
   return request;
@@ -473,7 +473,7 @@ export function wallPoint(notes: Note[], piece: Pick<Piece, "note" | "kind">): P
   }
   const note = notes.find(n => n.id === piece.note);
   if (!note) throw new Error(`There is no note ${piece.note}. Which pinned note should I use?`);
-  if (!note.point && (piece.kind === "board" || piece.kind === "screen")) {
+  if (!note.point && (piece.kind === "board" || piece.kind === "screen" || piece.kind === "lantern")) {
     throw new Error(`note ${piece.note} has no point on the scan: ${aKind(piece.kind)} needs one. Pin the note on the wall itself, `
       + `or on the floor under what it hangs from; or start the piece with --at <u,v> --t0 ${note.t} --mount hang instead of `
       + `--note ${piece.note} to hang it there`);
@@ -510,6 +510,43 @@ export function wallInputs(recipe: Pick<Recipe, "measures">, point: P3 | null | 
   if (!recipe.measures.includes("wall")) return point ? { at: point } : {};
   if (!point) throw new Error("a wall piece needs a note pinned on the wall itself");
   return { at: point, wall: readWallFit(wallat(wallArgs(point, toward))) };
+}
+
+/** tools/spanclear.py's arguments: a cable from `a` to `b`, its sag, and how far under it the middle of the glass is. */
+export const spanArgs = (a: P3, b: P3, sag: number, drop: number): string[] =>
+  [...[a, b].map(p => `${p.u},${p.v},${p.y}`), "--sag", String(sag), "--drop", String(drop), "--json"];
+
+/** What tools/spanclear.py --json prints (its last line). */
+export function readSpan(stdout: string): SpanFit {
+  const line = stdout.trim().split(/\r?\n/).at(-1) ?? "";
+  let fit: unknown;
+  try { fit = JSON.parse(line); } catch { /* reported below */ }
+  if (!record(fit) || !Array.isArray(fit.held) || fit.held.length !== 2 || !fit.held.every(finite) || !Array.isArray(fit.hits)
+      || !fit.hits.every(h => record(h) && (h.what === "cable" || h.what === "bulbs") && finite(h.from) && finite(h.to))
+      || !(fit.floor === null || finite(fit.floor)) || !finite(fit.unmeasured) || !finite(fit.samples) || !finite(fit.sag)) {
+    throw new Error(`spanclear printed no span: ${line}`);
+  }
+  const { held, hits, floor, unmeasured, samples, sag } = fit as SpanFit;
+  return { held, hits: hits.map(({ what, from, to }) => ({ what, from, to })), floor, unmeasured, samples, sag };
+}
+
+export const SPAN_HELD = 5; // opacity within 0.15 m of an end: real pins gave 15 and more, points in the air 0
+/** Why a string of lights cannot be fixed there, if it cannot: an end with nothing under it would hang in the air. */
+export function spanRefusal(span: SpanFit, ends: [string, string]): string | undefined {
+  const loose = ends.filter((_, i) => span.held[i] < SPAN_HELD);
+  return loose.length ? `${loose.join(" and ")} ${loose.length > 1 ? "hold" : "holds"} on nothing here: pin it on the wall, column or beam itself` : undefined;
+}
+
+const PLATE_FACING = Math.cos(Math.PI / 3), PLATE_SNAP = 0.1;
+/**
+ * A string's end on the wall wallat fitted at its pin, where the cable leaves it within 60 degrees of square: the wall's
+ * normal, and the pin moved onto the wall's visible front when that is within 0.1 m. Undefined otherwise (an eye bolt).
+ */
+export function endOnWall(pin: P3, other: P3, wall: WallFit): { at: P3; normal: UV } | undefined {
+  const du = other.u - pin.u, dv = other.v - pin.v, len = Math.hypot(du, dv);
+  if (!(len > 0) || (du * wall.normal.u + dv * wall.normal.v) / len < PLATE_FACING) return undefined;
+  const near = Math.hypot(wall.at.u - pin.u, wall.at.v - pin.v) <= PLATE_SNAP;
+  return near ? { at: { u: wall.at.u, v: wall.at.v, y: pin.y }, normal: wall.normal } : undefined;
 }
 
 /**
@@ -550,17 +587,17 @@ export function engineRefusal(engine: string, kind: string, design: string | und
 const FLAG_KINDS: { key: keyof Piece; flag: string; only?: string[]; not?: string[] }[] = [
   { key: "post", flag: "--post", only: ["label"] },
   { key: "src", flag: "--src", only: ["screen"] },
-  { key: "mount", flag: "--mount", only: ["board", "screen"] },
+  { key: "mount", flag: "--mount", only: ["board", "screen", "lantern"] },
   { key: "target", flag: "--target", only: ["arrow"] },
   { key: "targetNote", flag: "--target-note", only: ["arrow"] },
   { key: "to", flag: "--to", only: ["route", "paint"] },
-  { key: "toNote", flag: "--to-note", only: ["route", "paint", "ticker"] },
+  { key: "toNote", flag: "--to-note", only: ["route", "paint", "ticker", "festoon"] },
   { key: "alongWalk", flag: "--along-walk", only: ["route", "paint"] },
   { key: "glyphs", flag: "--glyph", only: ["paint", "neon", "pylon", "gather", "projection", "swarm"] },
   { key: "sourceNote", flag: "--source-note", only: ["gather"] },
   { key: "logo", flag: "--logo", only: ["gather", "projection", "swarm"] },
-  { key: "text", flag: "--text", not: ["arrow", "route", "screen"] },
-  { key: "ground", flag: "--ground", not: ["neon", "blade", "marquee", "ticker"] },
+  { key: "text", flag: "--text", not: ["arrow", "route", "screen", "festoon", "lantern"] },
+  { key: "ground", flag: "--ground", not: ["neon", "blade", "marquee", "ticker", "festoon"] },
 ];
 const aKind = (kind: string) => (kind === "arrow" ? "an " : "a ") + (kind === "paint" ? "paint strip" : kind);
 const orList = (items: string[]) => items.length > 1 ? `${items.slice(0, -1).join(", ")} or ${items.at(-1)}` : items[0];
@@ -569,8 +606,9 @@ function flagHint(kind: string, flag: string): string {
   if (kind === "arrow" && ["--to", "--to-note", "--along-walk"].includes(flag)) return ". Use --target <u,v> or --target-note <N> to aim an arrow.";
   if ((kind === "route" || kind === "paint") && flag.startsWith("--target")) return ". Use --to <u,v>, --to-note <N> or --along-walk <m> to end a path.";
   if (kind === "ticker" && (flag === "--to" || flag === "--along-walk")) return ". A ticker takes its other end from --to-note only.";
+  if (kind === "festoon" && (flag === "--to" || flag === "--along-walk")) return ". A festoon takes its other end from --to-note only.";
   if (kind === "screen" && flag === "--text") return ": it shows the clip given with --src";
-  if (flag === "--ground") return kind === "ticker" ? ": it runs between its two notes' points" : ": it goes on the wall at the pin";
+  if (flag === "--ground") return kind === "ticker" || kind === "festoon" ? ": it runs between its two notes' points" : ": it goes on the wall at the pin";
   return "";
 }
 

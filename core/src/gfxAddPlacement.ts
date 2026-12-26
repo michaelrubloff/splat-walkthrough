@@ -1,7 +1,7 @@
 import { filmPixel, type LensFrame } from "./filmLens.ts";
 import { contactOf, groundStrip, pylonFoot, type Contact } from "./gfxContact.ts";
 import { MAX_BLUR_SHARE, frameRuns, readingFrames, sharpLetters } from "./gfxFocus.ts";
-import { faceOf, neonFrame, readableFacing, world, type GfxItem, type V3 } from "./gfxPlan.ts";
+import { faceOf, festoonPoints, neonFrame, readableFacing, world, type GfxItem, type V3 } from "./gfxPlan.ts";
 import { projectPoint } from "./gfxResolve.ts";
 import { arrowFaceAt, type ArrowWalk } from "./kinds/arrowMotion.ts";
 import type { PhoneCam } from "./track.ts";
@@ -128,7 +128,8 @@ export function placementLines(m?: Measurement, projection?: Projection, clear?:
       const rest = read.filter(p => !off.includes(p));
       const count = missing.length + " of " + points.length;
       lines.push("WARNING - " + (m.mode === "hang"
-        ? count + (points.length === 1 ? " rod" : " rods") + (missing.length === 1 ? " ends" : " end")
+        ? names === "ceiling fixing" ? "no captured ceiling within 0.5 m above the fixing"
+        : count + (points.length === 1 ? " rod" : " rods") + (missing.length === 1 ? " ends" : " end")
           + " in open air, with no captured surface straight above within 0.5 m: " + names
         : count + " points have no captured surface within 0.5 m: " + names)
         + (rest.length && !floats && !overhang && rest.length < 5 ? "; " + each(rest) : ""));
@@ -223,6 +224,9 @@ export function pieceOutline(it: GfxItem, frame: Frame, cam: PhoneCam, motion: W
     edge(t => strip(1, t));
     edge(t => strip(1 - t, 1));
     edge(t => strip(0, 1 - t));
+  } else if (it.kind === "festoon") {
+    const cable = festoonPoints(it);
+    for (let i = 1; i < cable.length; i++) line(cable[i - 1], cable[i]);
   } else if (it.kind === "arrow") {
     if (frame.frame === undefined || !motion.FPS || !motion.virtQuatAt || !motion.camPositionAt ||
         !motion.waypointPasses || !motion.FRAME_HFOV) throw new Error("arrow outline needs a timed walk");
@@ -253,6 +257,7 @@ export function pieceOutline(it: GfxItem, frame: Frame, cam: PhoneCam, motion: W
     const clamp = (x: number) => Math.max(0, Math.min(1, x));
     for (const { at } of contact.points) {
       if (contact.mode === "hang") line(lerp(a, b, clamp(across(at))), at);
+      if (it.kind === "lantern" && it.mount === "wall") line(lerp(a, b, 0.5), at);
       if (it.kind === "blade") line(lerp(b, d, 0.5), at);
       if (it.kind === "dimension") {
         const pole = world(it.at.u, it.at.v, it.top);
@@ -273,6 +278,6 @@ export function pieceOutline(it: GfxItem, frame: Frame, cam: PhoneCam, motion: W
       }
     }
   }
-  return { outline, world: positions, lens: frame.pos, facing: facing(it), dir: contact.dir, face, approximate: it.kind === "title",
+  return { outline, world: positions, lens: frame.pos, facing: facing(it), dir: contact.dir, face, approximate: it.kind === "title" || it.kind === "lantern" || it.kind === "festoon",
     contacts: contact.points.map(p => ({ ...p, pixel: pixel(p.at) })) };
 }

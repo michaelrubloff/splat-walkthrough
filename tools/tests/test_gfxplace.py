@@ -63,6 +63,38 @@ class PlacementTests(unittest.TestCase):
         self.cover(xyz, *contacts)
         return json.loads(self.path.read_bytes())["items"]
 
+    def test_cover_follows_the_cable_and_uses_the_lantern_body(self):
+        # A small obstacle hides the middle of the lantern but leaves the sagging cable clear.
+        self.cover(plane([0, 0, -1], [0, 0, 2], size=0.09, step=0.01), None, None)
+        path = self.out / "gfx_projection.json"
+        data = json.loads(path.read_bytes())
+        string, lamp = data["items"]
+        string.update(kind="festoon", coveragePoints=[[x, x*x - 1, 0] for x in np.linspace(-1, 1, 9)])
+        lamp["kind"] = "lantern"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        result = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--json", "cover.json"],
+                                cwd=self.root, capture_output=True, timeout=60, check=True,
+                                env=dict(os.environ, SPLAT_CACHE=str(self.root / "cache")))
+        a, b = json.loads((self.root / "cover.json").read_bytes())["items"]
+        self.assertEqual(a["rows"], [[0, 0]])
+        self.assertAlmostEqual(b["rows"][0][1], 1/9)
+        self.assertIn(b"partly covered", result.stdout)
+        self.assertNotIn(b"move it", result.stdout)
+
+    def test_bolts_face_different_supports_and_lantern_checks_its_fixing(self):
+        string = piece("pin", [-1, 0, 0], ("first bolt", [-1, 2, 0]), ("second bolt", [1, 2, 0]))
+        string["points"][1]["dir"] = [1, 0, 0]
+        wall = piece("wall", [-1, 0, 0], ("bracket", [-1, 2, 0]))
+        hung = piece("hang", [0, 1, 0], ("ceiling fixing", [0, 3, 0]))
+        xyz = np.vstack([plane([1, 0, 0], [x, 2, 0], size=0.4) for x in (-1, 1.1)]
+                        + [plane([0, 1, 0], [0, 3, 0], size=0.4)])
+        ends, bracket, fixing = self.measure(xyz, string, wall, hung)
+        self.assertEqual(ends["worst"]["label"], "second bolt")
+        self.assertAlmostEqual(ends["gap"], 0.1, places=5)
+        for reading in (bracket, fixing):
+            self.assertAlmostEqual(reading["gap"], 0, places=5)
+            self.assertNotIn("overhang", reading)
+
     def test_signed_wall_turned_wall_floor_and_ceiling(self):
         surfaces = [("wall", [0, 0, -1]), ("wall", [0.5, 0, -math.sqrt(3)/2]),
                     ("lie", [0, -1, 0]), ("hang", [0, 1, 0])]
@@ -307,6 +339,19 @@ class PlacementSheetTests(unittest.TestCase):
     @staticmethod
     def near(image, color, tolerance=12):
         return (np.abs(np.asarray(image, dtype=int) - color) <= tolerance).all(axis=2)
+
+    def test_dressing_shows_the_fixing_and_the_bolt_that_missed(self):
+        string = wall_board(kind="festoon", mode="pin", face=None, points=[
+            dict(label="first bolt", gap=0), dict(label="second bolt", gap=None)],
+            contacts=[dict(label="first bolt", at=[1, 1, 0], pixel=None),
+                      dict(label="second bolt", at=[0, 1, 0], dir=[1, 0, 0], pixel=[960, 540])])
+        lamp = wall_board(kind="lantern")
+        self.assertEqual(self.tool.shown_point(string)["label"], "second bolt")
+        self.assertIn("cable at rest", self.tool.caption(string))
+        self.assertIn("lantern at rest", self.tool.caption(lamp))
+        (sheet,), messages = self.sheets(string, lamp)
+        self.assertEqual(messages, [])
+        self.assertTrue(self.near(sheet, self.tool.MISSING).any())
 
     def test_three_columns_with_an_outline_only_on_the_first(self):
         (sheet,), messages = self.sheets(wall_board())

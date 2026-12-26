@@ -11,6 +11,10 @@ import { readSchema } from "../src/librarySchema.mts";
 import { filterEntry } from "../src/page/libraryFilter.ts";
 import { SENTINEL } from "../../core/src/gfxAdd.ts";
 import { NOT_FROM_NOTE, RECIPES } from "../../core/src/kinds/recipes.ts";
+import { flagRefusal, parseArgs } from "../../core/src/gfxAdd.ts";
+import { designsOf } from "../../core/src/gfxDesign.ts";
+import { festoonCheck } from "../../core/src/kinds/festoonPlan.ts";
+import { lanternCheck } from "../../core/src/kinds/lanternPlan.ts";
 import { MASK_FAMILY, MASK_LABEL, PATTERN_FAMILY, PATTERN_LABEL } from "../../core/src/morphlab/modes.ts";
 import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defaults.ts";
 import { SLOW, removeTempProject, serve, stubPageBuild } from "./helpers.mts";
@@ -23,7 +27,7 @@ test("every Graphics catalog entry has a recipe or a not-from-note line, and no 
   assert.deepEqual([...Object.keys(RECIPES), ...Object.keys(NOT_FROM_NOTE)].sort(), graphics.map(entry => entry.id).sort());
 });
 
-test("the graphics guide and its showpieces page keep to their lengths and have a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
+test("the graphics guide and its showpieces and set dressing pages keep to their lengths and have a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
   const page = (name: string, limit: number) => {
     const text = readFileSync(resolve(review, "..", name), "utf8").replace(/\r\n/g, "\n"); // a Windows checkout has CRLF; count the text as committed
     assert.ok(text.length < limit, `${name} is ${text.length} characters`);
@@ -31,11 +35,20 @@ test("the graphics guide and its showpieces page keep to their lengths and have 
   };
   const guide = page("guide-graphics.md", 7500), showpieces = page("guide-graphics-showpieces.md", 4000);
   assert.ok(guide.includes("(guide-graphics-showpieces.md)"), "the guide points to the page");
+  const dressing = page("guide-graphics-dressing.md", 4000);
+  assert.ok(guide.includes("(guide-graphics-dressing.md)"), "the guide points to the page");
   const kindsIn = (text: string) => [...text.matchAll(/^\| `([a-z]+)` \|/gm)].map(match => match[1]);
   // the page says which showpieces the helper adds: exactly those with a recipe
   for (const [, kind, status] of showpieces.matchAll(/^\| `([a-z]+)` \|.*\| (yes|not yet) \|$/gm)) assert.equal(status === "yes", Object.hasOwn(RECIPES, kind), kind);
   assert.deepEqual(kindsIn(showpieces), ["gather", "projection", "flock", "swarm"]);
-  const rows = new Set([...kindsIn(guide), ...kindsIn(showpieces)]);
+  assert.deepEqual(kindsIn(dressing), readCatalogCopy().entries.filter(entry => entry.family === "Set dressing").map(entry => entry.id));
+  const all = [...kindsIn(guide), ...kindsIn(showpieces), ...kindsIn(dressing)], rows = new Set(all);
+  assert.equal(rows.size, all.length, "one row a kind");
+  // the page's commands are ones the helper takes, and it names every design
+  const commands = [...dressing.matchAll(/^node scripts\/gfx-add\.mts (.+)$/gm)].map(match => parseArgs(match[1].split(" ")));
+  assert.deepEqual(commands.map(c => c.pieces[0].kind), kindsIn(dressing));
+  for (const c of commands) assert.equal(flagRefusal(c.pieces[0]), undefined);
+  for (const kind of kindsIn(dressing)) for (const { id } of designsOf(kind)) assert.ok(dressing.includes("`" + id + "`"), id);
   const missing = readCatalogCopy().entries.filter(entry => entry.group === "Graphics" && !rows.has(entry.id)).map(entry => entry.id);
   assert.deepEqual(missing, [], `kinds table lacks rows for: ${missing.join(", ")}`);
 });
@@ -68,6 +81,31 @@ test("Graphics families list and filter registered designs without requiring a t
   assert.deepEqual(designs?.map(d => d.id), ["sprayStencil"]);
   assert.equal(designs?.[0].thumb, undefined);
   assert.ok(filterEntry(paint, "steel")?.designs?.some(d => d.id === "sprayStencil"));
+});
+
+test("the set dressing entries list their settings with the real defaults, their examples hold, and words find them", { timeout: 20_000 }, () => {
+  const entries = readCatalog(), of = (id: string) => entries.find(e => e.id === id)!;
+  const setting = (id: string, name: string) => of(id).settings.find(s => s.name === name);
+  for (const id of ["festoon", "lantern"]) {
+    assert.equal(of(id).family, "Set dressing");
+    for (const { name, description } of of(id).settings) assert.notEqual(description, "Not described yet", `${id} ${name}`);
+    const item = new Function(of(id).example.replace("export const", "const").replace(/ satisfies [^;]+/, "") + `; return ${id}Graphic;`)();
+    if (id === "festoon") festoonCheck(item); else lanternCheck(item);
+  }
+  assert.equal(setting("festoon", "sag")?.default, "6 % of the run, at least 0.15");
+  assert.equal(setting("festoon", "every")?.default, "0.6, 0.9 or 0.45 by design");
+  assert.equal(setting("lantern", "drop")?.default, "0.6, 0.4 or 0.5 by design");
+  assert.equal(setting("lantern", "size")?.default, "0.45, 0.3 or 0.4 by design");
+  assert.equal(setting("lantern", "mount")?.type, '"wall" | "hang"');
+  assert.equal(setting("lantern", "normal")?.default, 'Required with mount "wall"');
+  assert.equal(setting("lantern", "faceToward")?.default, 'Required with mount "hang"');
+  assert.equal(of("lantern").settings.filter(s => s.name === "mount").length, 1);
+  const listed = libraryForFilm({ timeline: { fps: 30, durationS: 0, frames: 0, rows: [] },
+    move: "walk", track: {} as FilmDoc["track"], background: null }, join(review, "test/fixtures/spark-minimal")).entries;
+  const found = (query: string) => listed.filter(e => filterEntry(e, query)).map(e => e.id);
+  assert.ok(found("string lights").includes("festoon"));
+  assert.ok(found("lantern").includes("lantern"));
+  assert.deepEqual(found("Set dressing").sort(), ["festoon", "lantern"]);
 });
 
 test("the board entry lists the fields of both mounts, with its own defaults", { timeout: 20_000 }, () => {
