@@ -23,7 +23,7 @@ import type { FlickerHook } from "../fitLight.ts";
 import { deadMask, failingTube, flickerGain, flickerPhase, plateUv } from "../gfxTreat.ts";
 import { lightReach } from "../lightBudget.ts";
 import { treatmentsFor } from "../themes.ts";
-import { lampEmission } from "./dressing.ts";
+import { lampEmission, NIGHT_DIFFUSER } from "./dressing.ts";
 import { cablePath, dropParts, endParts } from "./festoonParts.ts";
 import { FESTOON, festoonLayout, festoonPower, festoonState } from "./festoonPlan.ts";
 import { merged, tube, type Part } from "./parts.ts";
@@ -46,10 +46,13 @@ export function geometryOf(part: Part): THREE.BufferGeometry {
 export const festiveColors = (lamp: RGB): [RGB, RGB] => [[Math.min(1, lamp[0] * 1.05), lamp[1] * 0.92, lamp[2] * 0.7], [1, lamp[1] * 0.62, lamp[2] * 0.22]];
 /** 1 where a surface faces the camera, 0 at its edge. */
 export const facingCamera = () => dot(normalWorld, cameraPosition.sub(positionWorld).normalize()).abs();
+/** Blend in stored color, at the same rate as the reflected daylight fades. */
+export const diffuserEmission = (part: "opal" | "paper", stored: number, night: Float) =>
+  mix(vec3(lampEmission(part, stored)), vec3(...NIGHT_DIFFUSER), night);
 
 export function makeFestoon(x: Ctx, it: FestoonItem): Built {
-  const { fitted, backlight } = x;
-  if (!fitted || !backlight) throw new Error(`graphic "${it.name}" (festoon) requires scan fitting`);
+  const { fitted, backlight, nightWeight } = x;
+  if (!fitted || !backlight || !nightWeight) throw new Error(`graphic "${it.name}" (festoon) requires scan fitting`);
   designOf(it);
   const layout = festoonLayout(it), { design, bulbs, cable, run, sag } = layout, d = FESTOON[design], n = bulbs.length;
   const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
@@ -125,7 +128,7 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
     { color: [0.72, 0.71, 0.68], roughness: 0.35, rustproof: false }));
   if (design === "opal") {
     // an opal ball is brightest where it faces you and darker toward its edge, so it reads as a ball
-    const bulb = lampEmission("opal", backlight(d.glow));
+    const bulb = diffuserEmission("opal", backlight(d.glow), nightWeight);
     place(parts.glass, lamp(tint().mul(level()).mul(facing.pow(0.8).mul(0.62).add(0.38)).mul(bulb), { color: [0.88, 0.87, 0.83], roughness: 0.16 }));
   } else {
     const wire = lampEmission("filament", backlight(d.glow));
@@ -147,6 +150,7 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
   const X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
   const phase = flickerPhase(x.seed);
   const lamps = bulbs.map(() => ({ sphere: new THREE.Vector4(), tint: new THREE.Vector4() }));
+  const reach = design === "shaded" ? 3.2 : 1.5;
   const center = new THREE.Vector3();
   const step = (s: number) => {
     const st = festoonState(it, s);
@@ -161,7 +165,7 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
       for (const mesh of instanced) mesh.setMatrixAt(i, m);
       lit.array[i] = dead[i] ? 0 : st.lit[i];
       center.set(0, d.radius - d.cord - d.socket - d.glass, 0).applyMatrix4(m).applyMatrix4(swinging.matrixWorld);
-      lamps[i].sphere.set(center.x, center.y, center.z, 1.5);
+      lamps[i].sphere.set(center.x, center.y, center.z, reach);
       const c = colors[i], power = lit.array[i] * (i === failing ? flickerGain(it.t0 + s, phase) : 1);
       lamps[i].tint.set(c[0] * power, c[1] * power, c[2] * power, Number(design === "shaded"));
     });

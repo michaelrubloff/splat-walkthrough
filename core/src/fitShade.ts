@@ -17,7 +17,7 @@ function lightSlot() {
 // the current strike and flicker. Skip a whole string outside its bounding box.
 export type NightLamp = { sphere: THREE.Vector4; tint: THREE.Vector4 };
 type LampGroup = { name: string; bulbs: NightLamp[]; wall?: THREE.Vector4 };
-export function nightLamps(groups: LampGroup[]) {
+export function nightLamps(groups: LampGroup[], weight = uniform(0)) {
   const lamps: NightLamp[] = [], corner = new THREE.Vector3();
   const bounds = groups.map(({ name, bulbs, wall }) => {
     // festoonCheck already rejects longer strings. Bound the shader loop here too,
@@ -31,7 +31,7 @@ export function nightLamps(groups: LampGroup[]) {
       wall: wall && uniform(wall) };
   });
   return {
-    weight: uniform(0), lamps, bounds,
+    weight, lamps, bounds,
     update() {
       for (const { low, high, first, count } of bounds) {
         low.value.setScalar(Infinity);
@@ -39,7 +39,8 @@ export function nightLamps(groups: LampGroup[]) {
         for (let i = first; i < first + count; i++) {
           const s = lamps[i].sphere;
           low.value.min(corner.set(s.x - s.w, s.y - s.w, s.z - s.w));
-          high.value.max(corner.set(s.x + s.w, s.y + s.w, s.z + s.w));
+          // A shaded bulb has no pool above its center.
+          high.value.max(corner.set(s.x + s.w, lamps[i].tint.w ? s.y : s.y + s.w, s.z + s.w));
         }
       }
     },

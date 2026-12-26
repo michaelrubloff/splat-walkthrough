@@ -46,7 +46,7 @@ const THREE = await import("three/webgpu");
 const { SplatCollection, TSL, GpuSplats } = await import("@sparkjsdev/radix");
 const { shaderHarness, shaderBuilder } = await import("./shaderBuilder.mts");
 const { createFx, nightPoolNode, nightSpillNode, spillColorNode, spillOnCapture } = await import("../src/fxlib.ts");
-const { nightDark } = await import("../src/fx.tsl.ts");
+const { nightColor, nightDark } = await import("../src/fx.tsl.ts");
 const { FX_SNOW } = await import("../src/fxMath.ts");
 const { nightLamps } = await import("../src/fitShade.ts");
 const { PHONE } = await import("../src/track.ts");
@@ -334,6 +334,26 @@ test("night light warms dark surfaces, follows their normals and fades to zero",
   assert.deepEqual(pixel(0.5, -1, 1, 1), dark, "shade stops light above");
 });
 
+test("shaded bulbs light the floor beyond 1.5 m and cut off at the horizontal", limit, async t => {
+  const { e, gfx } = await build([festoon({ design: "shaded" })], t);
+  gfx.update(6);
+  const { lamps, bounds } = e.pieceLights!.night!;
+  assert.deepEqual(loops(captureShader(e)), [[0, lamps.length]]);
+  const { sphere, tint } = lamps[0];
+  assert.equal(bounds[0].high.value.y, Math.max(...lamps.map(l => l.sphere.y)));
+  assert.ok(bounds[0].low.value.y <= sphere.y - 3);
+  const red = (down: number, across = 0) => {
+    const p = TSL.vec3(sphere.x + across, sphere.y - down, sphere.z);
+    const pool = nightPoolNode(TSL.vec4(sphere), TSL.vec4(tint), p, TSL.vec3(0, 1, 0));
+    return evaluate(pool as Node, 0);
+  };
+  assert.ok(red(2.5) > 0.02 && red(2.5) > red(3) && red(3) > 0);
+  assert.equal(red(3.3), 0);
+  assert.ok(red(0.5, 1) > red(0.1, 1) && red(0.1, 1) > 0);
+  assert.equal(red(0, 1), 0);
+  assert.equal(red(-0.01, 1), 0);
+});
+
 test("a wall lamp loses its pool within 2 cm behind the bracket and keeps all of it in front", limit, async t => {
   const { e, gfx } = await build([onWall(), lantern({ name: "hung" }), festoon()], t);
   gfx.update(6);
@@ -469,19 +489,19 @@ const parts = {
   carriage: ["chimney", "pane", "halo"], opalGlobe: ["globe", "halo"], paper: ["inner", "paper"],
 };
 
-// Read the built material at its brightest point. Use the same gray probe for diffuse and
+// Read the built material face on by default. Use the same gray probe for diffuse and
 // reflected light and the same blend as fittedMaterial, before the phone decodes stored color.
-function lampSample(mesh: InstanceType<typeof THREE.Mesh>, light: number, night: boolean) {
+function lampSample(mesh: InstanceType<typeof THREE.Mesh>, light: number, night: number, facing = 1) {
   const { emission, albedo, roughness, metalness } = surfaceOf(mesh);
   const { festoonLit, festoonTints } = mesh.userData;
   const sample = (node: Node, i: number) => {
-    if (node.method === "dot") return 1; // face on
+    if (node.method === "dot") return facing;
     if ((node as { _attributeName?: string })._attributeName === "lanternGlow") return 1; // middle of the paper
     const array = (node as { attribute?: { array: Float32Array } }).attribute?.array;
     if (array && array === festoonLit) return array[0];
     if (array && array === festoonTints) return array[i];
   };
-  const probe = TSL.vec3(light), illumination = night ? nightDark(probe) : probe;
+  const illumination = nightColor(TSL.vec3(light), TSL.float(night));
   const specular = TSL.mix(TSL.vec3(1), albedo, metalness);
   const reflectance = TSL.mix(roughness.oneMinus().mul(0.04), 1, metalness);
   const reflected = TSL.mix(albedo, specular, reflectance).mul(illumination);
@@ -489,7 +509,53 @@ function lampSample(mesh: InstanceType<typeof THREE.Mesh>, light: number, night:
   return { emitted, linear: toLinear(reflected.add(TSL.vec3(...emitted))) };
 }
 
-test("every lamp surface stays below the modeled shoulder overflow by day and night", limit, async t => {
+// Fill both glare mips with the same highlight, add maximum positive sharpening
+// and use the center of the lens (no shading loss).
+function lampSensor(linear: ReturnType<typeof toLinear>, gain: number) {
+  const exposed = linear.add(linear.sub(0.55).max(0).mul(PHONE.bloom)).add(0.05 * PHONE.sharpen).mul(gain);
+  let peak = 0;
+  const read = (node: Node, i: number) => {
+    if (node.method !== "tanh") return;
+    const x = evaluate(node.aNode!, i);
+    peak = Math.max(peak, x);
+    // A possible float32 lowering of tanh. Infinity / infinity loses the channel.
+    const exp = Math.fround(Math.exp(2 * x));
+    return (exp - 1) / (exp + 1);
+  };
+  const rgb = [exposed.r, exposed.g, exposed.b].map(c => evaluate(shoulder(c) as Node, 0, read));
+  return { rgb, peak };
+}
+
+function bindNight(e: Engine) {
+  e.effects = createFx({ glowKey: 2, glow: 0, items: [
+    { kind: "night", place: 0, t0: 6, fall: 2, tDawn: 9, rise: 2, pick: null, stars: null, sky: null },
+  ] }, 2);
+  e.bindLights!(e.effects);
+  return (time: number) => e.effects!.update(time, e.refCam.position);
+}
+
+test("opal and paper cores outshine nearby gray stone at night and return to daylight at dawn", limit, async t => {
+  const { vec3, vec4, float } = TSL;
+  const luma = ([r, g, b]: number[]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  for (const item of [festoon({ design: "opal" }), onWall({ design: "opalGlobe" }), lantern({ design: "opalGlobe" }), lantern({ design: "paper" })]) {
+    const { e, gfx } = await build([item], t);
+    gfx.update(6);
+    const at = bindNight(e), mesh = glowing(gfx)[item.design === "paper" ? 1 : 0];
+    const day = lampSample(mesh, 0.65, 0).emitted;
+    at(8);
+    // One gray patch facing the lamp, 30 cm away, with the same probe as the diffuser.
+    const { sphere, tint } = e.pieceLights!.night!.lamps[0];
+    const pool = nightPoolNode(vec4(sphere), vec4(tint), vec3(sphere.x, sphere.y - 0.3, sphere.z), vec3(0, 1, 0));
+    const stone = nightSpillNode(nightDark(vec3(0.65)), pool, float(1));
+    const receiver = lampSensor(toLinear(stone), 1).rgb;
+    const core = lampSensor(lampSample(mesh, 0.65, 1).linear, 1).rgb;
+    assert.ok(luma(core) > 2 * luma(receiver) && core[1] > core[2] + 0.2, item.design + " " + core);
+    at(11);
+    assert.deepEqual(lampSample(mesh, 0.65, 0).emitted, day);
+  }
+});
+
+test("every lamp surface stays below the modeled shoulder overflow at day, dusk and night", limit, async t => {
   const white = { level: 0.94, at: [1, 0, 2], normal: [0, 1, 0] };
   const place = readPlace({ name: "", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null, white } });
   // exposure.py clips auto-exposure and white balance here. Stress even a blue channel with full white tint.
@@ -502,34 +568,48 @@ test("every lamp surface stays below the modeled shoulder overflow by day and ni
       Uint16Array.from({ length: w * h * 4 }, (_, i) => THREE.DataUtils.toHalfFloat(i % 4 === 3 ? 1 : white.level)) });
     const gfx = await buildGfx(e, cfg(every.map(it => ({ ...it, color, treat: [] })), calibrated ? { place } : {}));
     gfx.update(6);
+    const at = bindNight(e);
     for (const [index, item] of every.entries()) {
       const names = parts[item.design as keyof typeof parts];
       const meshes = glowing({ objects: [gfx.objects[index]] });
       assert.equal(meshes.length, names.length, item.name);
-      for (const light of [0.65, white.level / WHITE_ALBEDO]) for (const night of [false, true]) {
+      for (const light of [0.65, white.level / WHITE_ALBEDO]) for (const night of [0, 0.5, 1]) {
+        at(6 + 2 * night);
+        assert.equal(e.pieceLights!.night!.weight.value, night);
         const brightness: Record<string, number> = {};
         for (const [j, mesh] of meshes.entries()) {
-          const name = names[j], label = item.design + "/" + name;
+          const name = names[j], label = item.design + "/" + name + " night=" + night;
           const { emitted, linear } = lampSample(mesh, light, night);
           assert.ok(emitted[0] > 0, label);
           if (name === "wire") assert.ok(emitted[0] >= 1.59, label);
-          if (name === "chimney" && calibrated) assert.equal(emitted[0], 1.05);
           brightness[name] = [0.2126, 0.7152, 0.0722].reduce((v, k, i) => v + k * evaluate(linear as Node, i), 0);
-          // Pessimistically fill both glare mips with the same highlight, add maximum
-          // positive sharpening and use the center of the lens (no shading loss).
-          const exposed = linear.add(linear.sub(0.55).max(0).mul(PHONE.bloom)).add(0.05 * PHONE.sharpen).mul(gain);
-          const read = (node: Node, i: number) => {
-            if (node.method !== "tanh") return;
-            const x = evaluate(node.aNode!, i);
-            peaks.set(label, Math.max(peaks.get(label) ?? 0, x));
-            assert.ok(x <= overflow - 2, `${label} at ${light}, night=${night}: ${x}`);
-            // A possible float32 lowering of tanh. Infinity / infinity loses the channel.
-            const exp = Math.fround(Math.exp(2 * x));
-            return (exp - 1) / (exp + 1);
-          };
-          const rgb = [exposed.r, exposed.g, exposed.b].map(c => evaluate(shoulder(c) as Node, 0, read));
-          assert.ok(rgb.every(Number.isFinite), label);
+          const { peak, rgb } = lampSensor(linear, gain);
+          peaks.set(label, Math.max(peaks.get(label) ?? 0, peak));
+          assert.ok(peak <= overflow - 2, `${label} at ${light}: ${peak}`);
+          assert.ok(rgb.every(v => Number.isFinite(v) && v >= 0), label);
+          if (!calibrated && !color && light === 0.65) {
+            // Mutate the built part. Losing only red is the cyan failure from round 1.
+            const surface = surfaceOf(mesh), saved = surface.emission;
+            try {
+              surface.emission = TSL.vec3(1.7, 0, 0);
+              const bad = lampSensor(lampSample(mesh, light, night).linear, gain);
+              assert.ok(bad.peak > overflow && Number.isNaN(bad.rgb[0]) && bad.rgb.slice(1).every(Number.isFinite), label);
+            } finally {
+              surface.emission = saved;
+            }
+          }
+          if (["ball", "globe", "inner", "paper", "chimney"].includes(name)) {
+            const day = name === "paper" ? 0.68 : name === "chimney" ? (calibrated ? 1.05 : 0.9) : 0.65;
+            assert.ok(Math.abs(emitted[0] - (day + night * (1.45 - day))) < 1e-6, label);
+            if (night === 1 && !color) {
+              assert.ok(rgb[0] > 0.99 && rgb[1] > 0.9 && rgb[1] > rgb[2] + 0.05, label + " " + rgb);
+            }
+          }
           if (name === "chimney" && !color) {
+            const rim = lampSample(mesh, light, night, 0).emitted[0];
+            assert.ok(Math.abs(rim - 0.38 * (calibrated ? 1.05 : 0.9)) < 1e-6, label);
+            const side = lampSample(mesh, light, night, 0.6).emitted[0];
+            if (night === 1) assert.ok(emitted[0] > 1.5 * side, label);
             assert.ok(rgb[0] >= rgb[1] && rgb[1] > rgb[2], rgb.join());
             const normal = [linear.r, linear.g, linear.b].map(c => evaluate(shoulder(c.mul(gain)) as Node, 0));
             assert.ok(normal[0] >= normal[1] && normal[1] > normal[2] + 0.1, normal.join());
@@ -540,7 +620,7 @@ test("every lamp surface stays below the modeled shoulder overflow by day and ni
       }
     }
   }
-  assert.equal(peaks.size, Object.values(parts).flat().length);
+  assert.equal(peaks.size, 3 * Object.values(parts).flat().length);
   t.diagnostic([...peaks].map(([name, x]) => name + " " + x.toFixed(2)).join(", "));
 });
 

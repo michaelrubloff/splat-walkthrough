@@ -20,16 +20,16 @@ import type { PieceLight } from "../fitShade.ts";
 import { flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { lightReach } from "../lightBudget.ts";
 import { treatmentsFor } from "../themes.ts";
-import { lampEmission } from "./dressing.ts";
-import { facingCamera, festiveColors, geometryOf } from "./festoon.ts";
+import { lampEmission, NIGHT_CHIMNEY } from "./dressing.ts";
+import { diffuserEmission, facingCamera, festiveColors, geometryOf } from "./festoon.ts";
 import { lanternSolids } from "./lanternParts.ts";
 import { LANTERN, lanternLayout, lanternPower, lanternState } from "./lanternPlan.ts";
 import { merged, type Part } from "./parts.ts";
 import "./designs.ts";
 
 export function makeLantern(x: Ctx, it: LanternItem): Built {
-  const { fitted, backlight } = x;
-  if (!fitted || !backlight) throw new Error(`graphic "${it.name}" (lantern) requires scan fitting`);
+  const { fitted, backlight, nightWeight } = x;
+  if (!fitted || !backlight || !nightWeight) throw new Error(`graphic "${it.name}" (lantern) requires scan fitting`);
   designOf(it);
   const { design, h, w, pivot, top, bottom, lamp: center } = lanternLayout(it), d = LANTERN[design];
   const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
@@ -64,12 +64,17 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
   draw(hanging, solids.brass, () => fitted({ color: [0.7, 0.53, 0.25], roughness: 0.38, metalness: 0.85 }));
   // glass that glows is brightest where it faces you and darker toward its edge, so it has a shape
   const round = facing.pow(0.8).mul(0.62).add(0.38);
-  // The chimney is inside the housing, shaded by its roof even in daylight.
-  const glass = lampEmission(design === "carriage" ? "chimney" : "opal", backlight(d.glow));
-  draw(hanging, solids.lamp, () => lamp(tint.mul(level).mul(round).mul(glass),
-    design === "carriage" ? { color: [0.45, 0.44, 0.4] } : {}));
+  const stored = backlight(d.glow);
+  draw(hanging, solids.lamp, () => {
+    const glass = tint.mul(level).mul(round);
+    if (design !== "carriage") return lamp(glass.mul(diffuserEmission("opal", stored, nightWeight)), {});
+    // Keep the amber edge and the daylight chimney. At night a narrower, paler core shows through it.
+    const chimney = glass.mul(lampEmission("chimney", stored));
+    const core = mix(tint, vec3(1), 0.15).mul(level).mul(NIGHT_CHIMNEY);
+    return lamp(mix(chimney, core, facing.pow(4).mul(nightWeight)), { color: [0.45, 0.44, 0.4] });
+  });
   const paper = draw(hanging, solids.paper, () => lamp(tint.mul(level).mul(facing.mul(0.35).add(0.65))
-    .mul(attribute("lanternGlow", "float")).mul(lampEmission("paper", backlight(d.glow))),
+    .mul(attribute("lanternGlow", "float")).mul(diffuserEmission("paper", stored, nightWeight)),
     { color: [0.86, 0.8, 0.68], roughness: 0.85 }));
   if (paper) {
     // the lamp is at the middle: the paper there is lit most, the ends least

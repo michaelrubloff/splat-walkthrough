@@ -13,6 +13,7 @@ import { GfxProfile } from "./gfxProfile.ts";
  * Every frame sets every animated property from the film's time alone ([pure-time]); canvas textures are redrawn.
  */
 import * as THREE from "three/webgpu";
+import { uniform } from "three/tsl";
 import type { Engine } from "./phone.ts";
 import { roomToWorld } from "./room.ts";
 import {
@@ -122,6 +123,7 @@ export type Ctx = {
   fitted?: FitMaterialFactory;
   /** Lamp emission in stored color units for a given multiple of the local white (fitLight.ts). */
   backlight?: (glow?: number) => number;
+  nightWeight?: THREE.Node<"float">; // shared by the lamps and their pools on the scan
   deadBulbSeed?: number;
   frames?: ScreenFrames; // a screen's clip (src/kinds/screenFrames.ts), loaded by buildGfx before it builds
 };
@@ -488,7 +490,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       steel: m(STEEL), dark: m([0.05, 0.052, 0.056]) };
   };
   const raw = { ...cfg, light: { exposure: 1, wb: [1, 1, 1] as const } };
-  const ctx = { e, cfg, head, body, c: colors(cfg), basic: createBasicMaterial, texMat: createTexMaterial, cutout: createCutoutMaterial };
+  const nightWeight = cfg.items.some(it => it.kind === "festoon" || it.kind === "lantern") ? uniform(0) : undefined;
+  const ctx = { e, cfg, head, body, c: colors(cfg), basic: createBasicMaterial, texMat: createTexMaterial, cutout: createCutoutMaterial, nightWeight };
   const lights: ((l: SceneLight) => void)[] = [];
   let on = true;
   const pieceLights: PieceLight[] = [];
@@ -628,7 +631,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       // A rebuild can keep the same number of ordinary lights but change the bulbs and shader.
       if (groups.length || e.pieceLights?.night) e.pieceLights = undefined;
       setPieceLights(e, budgeted, 0);
-      if (groups.length) e.pieceLights!.night = night = nightLamps(groups);
+      if (groups.length) e.pieceLights!.night = night = nightLamps(groups, nightWeight);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }
   } catch (error) {

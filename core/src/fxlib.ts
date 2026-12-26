@@ -106,7 +106,8 @@ export function nightPoolNode(sphere: TslNode, tint: TslNode, position: TslNode,
   const edge = q.oneMinus().max(0);
   const toward = v.div(d2.max(1e-6).sqrt());
   const facing = normal.dot(toward).mul(1 - SPILL_WRAP).add(SPILL_WRAP);
-  const shade = tint.w.mul(TSL.smoothstep(-0.2, 0.3, toward.y).oneMinus()).oneMinus();
+  // Shaded bulbs reach full strength 30 degrees below horizontal and stop at horizontal.
+  const shade = tint.w.mul(TSL.smoothstep(0, 0.5, toward.y).oneMinus()).oneMinus();
   const light = tint.xyz.mul(edge.mul(edge).div(q.mul(8).add(1)).mul(facing).mul(shade));
   // Keep full light on the stone. Allow 2 cm of scatter in splat centers behind the measured face.
   return wall ? light.mul(TSL.smoothstep(-0.02, 0, position.dot(wall.xyz).add(wall.w))) : light;

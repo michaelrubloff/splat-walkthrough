@@ -11,6 +11,11 @@ const emissionLimit = {
   chimney: 1.05, pane: 0.63, paper: 0.68,
 };
 export const lampEmission = (part: keyof typeof emissionLimit, stored: number) => Math.min(emissionLimit[part], stored);
+// Night supplies its own target even where the uncalibrated backlight falls short.
+// The white diffusers reflect much more blue than red at night. Leave that room
+// even for a custom white tint, and keep the default lamps warm through the shoulder.
+export const NIGHT_DIFFUSER = [1.45, 1.45, 1] as const;
+export const NIGHT_CHIMNEY = 1.45;
 export const WIND_DEFAULT = 0.3;
 export const RISE = 0.15; // seconds a string's bulb takes to come on
 const TAU = 2 * Math.PI;
