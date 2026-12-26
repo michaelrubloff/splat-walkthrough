@@ -100,3 +100,14 @@ into the core and proved through the phone camera. 2026-11-18.
   - Reading them through a namespace import, to forgive an older project, compiled and ran in Node, and the
     bundler still refused the build: it checks the member against the module's exports.
   - *Enforced: preflight.*
+- **[save-splat] Bake an effect with the shader's own text, not with a second copy of it.**
+  - Saving a look as a splat needs each effect's result for every splat. A copy of the effects in another language would
+    drift from the picture, and reading results back from the GPU would tie the tool to one machine.
+  - Rule: three prints the effect's shader without a GPU, `scripts/glslCpu.mts` runs that text in 32-bit arithmetic, and
+    anything in it that the compiler does not know stops the tool. An engine update then fails a test, not a saved file.
+  - A splat file keeps base color and view-dependent color apart, while an effect acts on their sum. The coefficients
+    go through the effect's own change of color, measured with a small step in each channel and limited so that the edge of
+    a night's pick cannot glitter. On Queensboro Plaza this came closer to the live effect than copying or dropping them.
+  - SPZ holds positions up to 2,048 units from the origin. Queensboro Plaza's sky reaches 3,190, and the converter wrote it
+    without a word: some splats came back more than 1,100 units away. Such a file stays a PLY.
+  - *Enforced: `core/test/fxKernel.test.mts` holds each kind to its GLSL twin and to values worked by hand; `tools/scanin.py`.*

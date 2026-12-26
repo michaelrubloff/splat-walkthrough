@@ -44,6 +44,25 @@ export function createReviewServer(o: ReviewServerOptions): { server: McpServer;
   return { server, checkin };
 }
 
+/**
+ * What the program does when its client goes away: it checks out, closes, and calls `exit` after EXIT_DELAY_MS. Only the
+ * first call counts. The check-out hands a request this session holds to the next one at once. A client may kill this
+ * process about 1.5 s after closing its input, so the check-out is capped (CHECKOUT_MS). Killed outright, the 45 s rule
+ * applies.
+ */
+export function createLeave(server: McpServer, checkin: Checkin, exit: () => void): () => void {
+  let leaving = false;
+  return () => {
+    if (leaving) return;
+    leaving = true;
+    void checkin
+      .checkout()
+      .then(() => server.close())
+      .catch(() => {})
+      .finally(() => setTimeout(exit, EXIT_DELAY_MS).unref());
+  };
+}
+
 /** The file's real path (links and junctions resolved), compared without case on Windows. */
 const realName = (path: string): string => {
   let real = resolve(path);
@@ -68,19 +87,8 @@ if (isMain) {
   }
   const { server, checkin } = createReviewServer({ projectDir: project, channel: args.includes("--channel") });
   // The SDK's stdio transport does not watch for its input ending, so a client that goes away would leave this server
-  // checking in ("Agent connected") and listening for pushes forever. When stdin ends, check out (the window hands a
-  // request this session holds to the next one at once; a client may kill this process about 1.5 s after closing its
-  // input, so the check-out is capped at half a second), stop both and exit. Killed outright, the 45 s rule applies.
-  let leaving = false;
-  const leave = (): void => {
-    if (leaving) return;
-    leaving = true;
-    void checkin
-      .checkout()
-      .then(() => server.close())
-      .catch(() => {})
-      .finally(() => setTimeout(() => process.exit(0), EXIT_DELAY_MS).unref());
-  };
+  // checking in ("Agent connected") and listening for pushes forever.
+  const leave = createLeave(server, checkin, () => process.exit(0));
   process.stdin.once("end", leave);
   process.stdin.once("close", leave);
   // Ctrl+C on a non-interactive run reaches the whole process group, and some clients stop their servers by signal; an

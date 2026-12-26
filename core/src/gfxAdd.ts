@@ -10,7 +10,7 @@ export const SENTINEL = "// gfx-add: new entries go above this line";
 export const sentinelHint = `Add this line inside items: [ in src/gfxItems.ts:\n    ${SENTINEL}\nthen rerun`;
 export type Piece = {
   note?: number; at?: UV; kind: string; design?: string; text?: string[]; glyphs?: string[];
-  post?: boolean; mount?: "wall" | "hang"; src?: string; alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
+  post?: boolean; mount?: "wall" | "hang"; src?: string; sourceNote?: number; logo?: string; alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
 };
 export type AddRequest = {
   pieces: Piece[]; dryRun: boolean; fields?: string; stillsOnly: boolean; noStills: boolean;
@@ -388,6 +388,8 @@ export function parseArgs(argv: string[]): AddRequest {
         piece.mount = arg;
         break;
       case "--src": piece.src = arg; break;
+      case "--source-note": piece.sourceNote = noteId(flag, arg); break;
+      case "--logo": piece.logo = arg; break;
       case "--kind":
         if (piece.kind) throw new Error("Give --kind only once per piece.");
         if (!arg.trim()) throw new Error("--kind needs a graphic kind.");
@@ -554,7 +556,9 @@ const FLAG_KINDS: { key: keyof Piece; flag: string; only?: string[]; not?: strin
   { key: "to", flag: "--to", only: ["route", "paint"] },
   { key: "toNote", flag: "--to-note", only: ["route", "paint", "ticker"] },
   { key: "alongWalk", flag: "--along-walk", only: ["route", "paint"] },
-  { key: "glyphs", flag: "--glyph", only: ["paint", "neon", "pylon"] },
+  { key: "glyphs", flag: "--glyph", only: ["paint", "neon", "pylon", "gather", "projection", "swarm"] },
+  { key: "sourceNote", flag: "--source-note", only: ["gather"] },
+  { key: "logo", flag: "--logo", only: ["gather", "projection", "swarm"] },
   { key: "text", flag: "--text", not: ["arrow", "route", "screen"] },
   { key: "ground", flag: "--ground", not: ["neon", "blade", "marquee", "ticker"] },
 ];
@@ -578,7 +582,11 @@ export function flagRefusal(piece: Piece): string | undefined {
   if (!Object.hasOwn(RECIPES, piece.kind)) return undefined;
   for (const { key, flag, only, not } of FLAG_KINDS) {
     if (piece[key] === undefined || piece[key] === false) continue;
-    if (only && !only.includes(piece.kind)) return `${flag} only applies to ${orList(only.map(aKind))}${flagHint(piece.kind, flag)}`;
+    if (only && !only.includes(piece.kind)) {
+      const added = only.filter(kind => Object.hasOwn(RECIPES, kind)); // name no kind the helper would refuse
+      if (!added.length) return `${flag} is for ${orList(only.map(aKind))}, which this helper does not add yet`;
+      return `${flag} only applies to ${orList(added.map(aKind))}${flagHint(piece.kind, flag)}`;
+    }
     if (not?.includes(piece.kind)) return `${aKind(piece.kind)} takes no ${flag}${flagHint(piece.kind, flag)}`;
   }
   return undefined;

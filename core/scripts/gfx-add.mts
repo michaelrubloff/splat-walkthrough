@@ -5,7 +5,7 @@ import {
   closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintGroundWarning, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
@@ -13,8 +13,9 @@ import {
   readWallFit, rebuildInput, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
+import { copyLogo } from "../src/gfxAddLogo.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
-import { designOf } from "../src/gfxDesign.ts";
+import { designOf, withoutFormations } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CheckLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import type { Measurement } from "../src/gfxAddPlacement.ts";
@@ -314,6 +315,7 @@ function placementFor(piece: Piece, notes: Note[]) {
     endNote: notes.find(n => n.id === piece.toNote),
     target: pin(piece.targetNote, piece.target),
     to: pin(piece.toNote, piece.to),
+    source: piece.sourceNote === undefined ? undefined : (pinned(notes, piece.sourceNote), notes.find(n => n.id === piece.sourceNote)!.point!),
   };
 }
 type Placement = ReturnType<typeof placementFor>;
@@ -541,9 +543,10 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
   console.log(sheet);
 }
 
+/** The film's graphics, without the figures made of splats: the helper neither adds nor measures those. */
 async function projectConfig(): Promise<GfxConfig> {
   try {
-    return (await import(pathToFileURL(resolve(itemsFile)).href)).GFX;
+    return withoutFormations((await import(pathToFileURL(resolve(itemsFile)).href)).GFX);
   } catch (error) {
     const missing = /(?:generated[\\/])(paint_[\w-]+\.json)/.exec(message(error));
     if (missing && (error as NodeJS.ErrnoException).code === "ERR_MODULE_NOT_FOUND") {
@@ -698,6 +701,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     viewer: { u: walk.path[frame].u, v: walk.path[frame].v, hFov: walk.hFov }, text: piece.text, glyphs: piece.glyphs,
     post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
+    ...(placement.source && { source: placement.source }),
     ...(nearest !== undefined && { nearest }), ...(hand !== undefined && { hand }),
   };
   let surface: string | undefined;
@@ -972,7 +976,7 @@ async function run(request: AddRequest) {
       const choice = chooseDesign(piece.kind, piece.design, place, treatments, engine, !!GFX.fit);
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
       if (choice.note) reportFor(name, headings)(choice.note);
-      const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
+      const needsNotes = [piece.note, piece.toNote, piece.targetNote, piece.sourceNote].some(id => id !== undefined);
       // A wall piece needs its note's point on the wall; a board or a screen from a note needs one either way.
       if (onWall(piece) || (mounted(piece.kind) && piece.note !== undefined)) wallPoint(needsNotes ? projectNotes() : [], piece);
       const placement = placementFor(piece, needsNotes ? projectNotes() : []);
@@ -1003,6 +1007,7 @@ async function run(request: AddRequest) {
       const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings),
         request.set.filter(e => e.name === name));
       if (piece.kind === "screen") Object.assign(input, await screenClip(piece, name, request.dryRun, reportFor(name, headings)));
+      if (piece.logo) input.logo = request.dryRun ? name + extname(piece.logo).toLowerCase() : copyLogo(resolve(piece.logo), name);
       await build(piece.kind, input, surface);
     } catch (error) { failed(name, error); }
   }

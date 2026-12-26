@@ -3,7 +3,9 @@
 gfxcover.py measures (measure) and gfxstills.py --placement draws (sheets). A row of tools/out/gfx/placement.jpg is one
 piece: the frame with its outline (dashed where the scan covers it; a red contact point has no captured surface), the
 same place enlarged without the outline, and a cut through the splats at its worst contact point, with the piece as a
-line and the gap as an orange bar. The cut looks along the wall, so the wall is on the right."""
+line and the gap as an orange bar. The cut looks along the wall, so the wall is on the right.
+Paint, routes and the lowest 0.12 m (CELL) of a standing piece are never dashed, even with something in front of them:
+there the test cannot tell the ground from what covers the piece."""
 import numpy as np
 
 PATCH = 0.15  # m: radius of the scan patch whose plane gives the surface's normal

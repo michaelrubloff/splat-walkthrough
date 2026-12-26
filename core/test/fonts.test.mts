@@ -207,7 +207,7 @@ test("the font-family check knows a name CSS drops", { timeout: 10_000 }, () => 
 });
 
 /** src/Brand.tsx as a project bundles it, with stand-ins for Remotion and React (an element is its type and props). */
-async function brandCode() {
+async function brandCode(more: Record<string, string> = {}) {
   const stubs: Record<string, string> = {
     "remotion": `export const delayRender = () => { globalThis.held = (globalThis.held ?? 0) + 1; return 0; };
       export const useCurrentFrame = () => globalThis.frame, useVideoConfig = () => ({ width: 1920, height: 1080 });
@@ -216,6 +216,7 @@ async function brandCode() {
       export const AbsoluteFill = "div", Img = "img";`,
     "react/jsx-runtime": "export const jsx = (type, props) => ({ type, props }), jsxs = jsx;",
     "./motion": "export const DURATION_IN_FRAMES = 300, FPS = 30;",
+    ...more,
   };
   const { outputFiles } = await build({
     entryPoints: [join(root, "adapters/remotion/src/Brand.tsx")], bundle: true, write: false, format: "esm", target: "es2022",
@@ -289,6 +290,30 @@ test("every text of the branding layer names a loaded family in a form CSS accep
   }
   for (const family of used.keys()) assert.ok(validFamily(family), `font-family: ${family}`);
   assert.deepEqual([...used.keys()].map((family) => family.replaceAll('"', "")).sort(), [...new Set(faces.map((f) => f.family))].sort());
+});
+
+test("the branding layer quotes a family name that holds a quote or a backslash", { timeout: 120_000 }, async (t) => {
+  const families = ['The "Big" Sans', "Back\\slash 3"];
+  const code = await brandCode({ "./fontFiles": `export const LATIN = "U+0000-00FF",
+    ARCHIVO = { family: ${JSON.stringify(families[0])}, url: "a.woff2" }, SOURCE_SANS = { family: ${JSON.stringify(families[1])}, url: "b.woff2" };` });
+  const { faces } = page(t);
+  t.after(() => { for (const key of ["held", "frame"]) Reflect.deleteProperty(globalThis, key); });
+  const { Brand, BRAND_FRAMES } = await load(code + "\n// quotes");
+  await settled();
+  assert.deepEqual([...new Set(faces.map((f) => f.family))], families, "the faces keep the plain names");
+  const used = new Set<string>();
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (!node || typeof node !== "object") return;
+    const { style, children } = (node as { props: { style?: { fontFamily?: string }; children?: unknown } }).props;
+    if (style?.fontFamily) used.add(style.fontFamily);
+    visit(children);
+  };
+  for (let frame = 0; frame < BRAND_FRAMES; frame++) {
+    (globalThis as { frame?: number }).frame = frame;
+    visit(Brand());
+  }
+  assert.deepEqual([...used].sort(), ['"Back\\\\slash 3"', '"The \\"Big\\" Sans"']);
 });
 
 test("each page build puts the font files inside the page", { timeout: 10_000 }, () => {

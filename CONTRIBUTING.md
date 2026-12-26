@@ -51,7 +51,8 @@ Set `SPLAT_PARITY_KIT` to that folder. The three checks used most, each with a n
   `python -I tools/gpulock.py run -- <command>`.
 - The films are in `tools/paritylib/films/`, with walks that fit the Queensboro Plaza and Chambers Street scans. For your
   own scans, change the scene and walk files there until the lens sees the scan. A feature that adds a kind of film
-  adds it to `films.json`.
+  adds it to `films.json`. Two all-black pictures count as a failure; a film with frames that are meant to be black names
+  them there, as in `"black": [0]`.
 
 ### Updating Radix
 

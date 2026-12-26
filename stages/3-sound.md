@@ -15,6 +15,8 @@ Gates (as in `SKILL.md`):
   the user flags with `accent.py` `[accent]`.
 - **Bed:** `tools/audio.py` for floor surfaces, footsteps and acoustics. Check it with `stepcheck.py` (for a walk, not
   a glide) and `bedcheck.py` `[steps-pitchless]` `[surface]` `[reverb]`.
+- **Effects:** if the film has any, ask whether they should be heard: `SOUNDS` in `src/blocking.ts` (`guide-effects.md`
+  "Sound"). `--sound-only` on either mixer makes a mix to listen to before there is a master.
 - **Mix and subtitles:** `tools/mixvo.py`, `subs.py`, then `mixcheck.py` `[dead-air]` `[sidechain-tail]`.
 - Send the share copy with burned-in subtitles, plus the `.srt`. Update `STATE.md` when the script is approved, and
   with every sound version sent.

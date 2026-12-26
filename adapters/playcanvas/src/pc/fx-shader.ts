@@ -29,6 +29,7 @@ const KIND_GLSL: Record<FxItem["kind"], () => string> = {
   ripple: fxRippleGlsl,
   pattern: radixOnly("pattern"),
   morph: radixOnly("morph"),
+  formation: radixOnly("formation"),
 };
 
 const callFor = (it: FxItem, key: number): string => {
@@ -52,6 +53,7 @@ const callFor = (it: FxItem, key: number): string => {
       return `fxRippleSplat(t, ${f(it.t0)}, ${v3(it.anchor)}, ${f(it.speed)}, ${f(it.amp)}, ${f(it.wave)}, ${f(it.life)}, pos, rgba);`;
     case "pattern":
     case "morph":
+    case "formation":
       return radixOnly(it.kind)();
   }
 };

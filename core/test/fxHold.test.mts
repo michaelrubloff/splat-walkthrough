@@ -8,12 +8,13 @@ import { PATTERN_DEFAULTS } from "../src/morphlab/defaults.ts";
 import { FX_NEVER, PHONE, type FxItem } from "../src/track.ts";
 
 test("every kind has hold, field and save rules", { timeout: 1000 }, () => {
-  for (const table of [FX_HOLD, FIELD_CLASS, FX_SAVE]) {
+  // a formation belongs to a graphic: no look has fields for one
+  for (const [table, others] of [[FX_HOLD, 8], [FIELD_CLASS, 7], [FX_SAVE, 8]] as const) {
     const { morph, ...rest } = table;
     assert.ok(morph);
     // @ts-expect-error Omitting a kind must not compile.
     const incomplete: Record<FxItem["kind"], unknown> = rest;
-    assert.equal(Object.keys(incomplete).length, 7);
+    assert.equal(Object.keys(incomplete).length, others);
   }
   assert.equal(FIELD_CLASS.night["pick.reach"], "sized");
   assert.equal(FX_SAVE.snow.save, "partly");
@@ -53,7 +54,7 @@ test("held weather, stars, sky, flakes and pattern are fully up at both frame cl
 });
 
 test("passing kinds and morph refuse a hold by name", { timeout: 1000 }, () => {
-  for (const kind of ["dissolve", "scan", "ripple", "unroll", "morph"]) {
+  for (const kind of ["dissolve", "scan", "ripple", "unroll", "morph", "formation"]) {
     assert.throws(() => holdItem({ kind } as FxItem), new RegExp(kind));
   }
 });

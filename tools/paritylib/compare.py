@@ -7,21 +7,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paritylib import jobs
 
 CROP = (480, 270)
+KEYS = ("engineKey", "viewKey", "sceneKey", "fxKey")  # every review window has these
+LATER_KEYS = ("compileKey", "walkKey")  # the last two added; every version the window check can open has all six
 
 
-def compare(a, b, crop=None):
+def compare(a, b, crop=None, black=False):
     """How picture `b` differs from `a`. Different files always count as a difference, even with equal pixels.
-    `crop` is where to write base, branch and the difference side by side around the worst spot."""
+    `crop` is where to write base, branch and the difference side by side around the worst spot. Two all-black
+    pictures are a failure, unless the film says that this frame is `black`."""
     a, b = Path(a), Path(b)
     lost = [path.name for path in (a, b) if not path.is_file()]
     if lost:
         return {"status": "failed", "error": "no picture " + ", ".join(lost)}
-    if a.read_bytes() == b.read_bytes():
-        return {"status": "identical", "max": 0, "mean": 0.0}
+    if hollow := [path.name for path in (a, b) if not path.stat().st_size]:
+        return {"status": "failed", "error": "empty picture file " + ", ".join(hollow)}
     import numpy as np
     from PIL import Image
     with Image.open(a) as first, Image.open(b) as second:
         first, second = (np.asarray(image.convert("RGBA"), dtype=np.int16) for image in (first, second))
+    empty = not first[:, :, :3].any() and not second[:, :, :3].any()
+    if empty and not black:
+        return {"status": "failed", "error": "both pictures are all black, so they show nothing of the film"}
+    if a.read_bytes() == b.read_bytes():
+        return {"status": "identical", "max": 0, "mean": 0.0, **({"note": "all black, as the film says"} if empty else {})}
     if first.shape != second.shape:
         size = lambda image: f"{image.shape[1]}x{image.shape[0]}"
         return {"status": "different", "note": f"sizes differ: {size(first)} and {size(second)}"}
@@ -65,8 +73,16 @@ def write_crop(first, second, peak, path):
 
 
 def compare_keys(a, b):
+    """How the review window's keys of a film differ. A key that neither side has says nothing: that is a failure, or only
+    a note for one that older versions lack."""
+    lost = [key for key in dict.fromkeys([*KEYS, *a, *b]) if a.get(key) is None and b.get(key) is None]
     changed = [key for key in a if a[key] != b.get(key)]
-    return {"status": "different" if changed else "identical", **({"note": "changed: " + ", ".join(changed)} if changed else {})}
+    failed, skipped = ([key for key in lost if (key in LATER_KEYS) == later] for later in (False, True))
+    said = "; ".join(f"{what}: {', '.join(keys)}" for what, keys in (
+        ("missing on both sides", failed), ("changed", changed), ("not compared", skipped)) if keys)
+    if failed:
+        return {"status": "failed", "error": said}
+    return {"status": "different" if changed else "identical", **({"note": said} if said else {})}
 
 
 def compare_times(base, branch, slower_percent):
@@ -95,7 +111,7 @@ def outcome(row):
     if row["check"] == "time":
         return ("**slower**, " if row["status"] == "different" else "") + row["note"]
     if row["status"] == "identical":
-        return "identical"
+        return "identical" + (f"; {row['note']}" if row.get("note") else "")
     parts = ["**different**"]
     if row.get("max"):
         parts.append(f"max {row['max']}, mean {row['mean']:.4f}, {100 * row['share']:.2f}% of pixels")

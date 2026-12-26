@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -372,9 +373,16 @@ class PlacementSheetTests(unittest.TestCase):
         frame = (0, 0, 528, 297)
         (clear,), _ = self.sheets(item)
         (sheet,), _ = self.sheets(item, world=ground)
-        (behind,), _ = self.sheets(item, world=blocked)
         self.assertEqual(sheet.crop(frame).tobytes(), clear.crop(frame).tobytes())
+        with mock.patch.object(self.tool, "_stroke", wraps=self.tool._stroke) as stroke:
+            (behind,), _ = self.sheets(item, world=blocked)
         self.assertNotEqual(behind.crop(frame).tobytes(), clear.crop(frame).tobytes())
+        # The blocker hides the whole right side: all of it is dashed but the lowest 0.12 m.
+        right = np.array(low[1])
+        middles = (right[:-1] + right[1:]) / 2
+        self.assertTrue(self.tool.hidden(blocked, item["lens"], middles).all())
+        dashed = stroke.call_args_list[0].args[2][1]
+        self.assertEqual(dashed.tolist(), (middles[:, 1] - 0.55 > 0.12).tolist())
 
     def test_hidden_agrees_with_gfxcover(self):
         rng = np.random.default_rng(2)

@@ -106,17 +106,25 @@ export const serve = async (
  * Stops the clock of `setTimeout` for a test, which then moves it with `t.mock.timers.tick`. The mock covers the whole
  * process, and its `clearTimeout` ignores a timer that was started before it. A connection an earlier test's `fetch`
  * left open can close meanwhile: its keep-alive timer would then stay on and throw, seconds later, once the connection
- * is garbage collected. So a real timer is still cleared for real here. `t.mock.timers.reset()`, or the test's end,
- * puts both functions back.
+ * is garbage collected. So a real timer is still cleared for real here. A timer that is left over from an earlier test's
+ * stopped clock must not reach the mock either: it still holds its old place in line, and the mock would drop whatever
+ * timer of this test has that place now. `t.mock.timers.reset()`, or the test's end,
+ * puts both functions back. A test that has run out of time has had its end, so nothing would: it is refused.
  */
 export const stopTimeouts = (t: TestContext): void => {
+  if (t.signal.aborted) throw new Error("the test is over: its clock is not stopped");
   const clearReal = globalThis.clearTimeout;
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const clearMocked = globalThis.clearTimeout;
-  // Each of the two ignores the other's timers.
+  const setMocked = globalThis.setTimeout, clearMocked = globalThis.clearTimeout;
+  const own = new WeakSet<NodeJS.Timeout>();
+  globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimeout>) => {
+    const timer = setMocked(...args);
+    own.add(timer);
+    return timer;
+  }, setMocked) as typeof setTimeout;
   globalThis.clearTimeout = ((timer?: NodeJS.Timeout) => {
-    clearMocked(timer);
-    clearReal(timer);
+    if (timer && own.has(timer)) clearMocked(timer);
+    else clearReal(timer);
   }) as typeof clearTimeout;
 };
 

@@ -35,6 +35,9 @@ test("a window that cannot be reached and a browser that ends at once are named 
   };
   const server = createServer((req, res) => res.end(req.url === "/app" ?
     '<script>window.__REVIEW__ = {"res":"1080p","engineKind":"x"};</script>' : JSON.stringify(replies[req.url!])));
+  // Also after a failed assertion: an open server would keep the run from ending.
+  const close = () => new Promise(ok => { server.close(ok); server.closeAllConnections(); });
+  t.after(close);
   await new Promise<void>(ok => server.listen(0, "127.0.0.1", ok));
   const { port } = server.address() as AddressInfo;
   const ended = await run(folder, port, t.signal);
@@ -42,7 +45,7 @@ test("a window that cannot be reached and a browser that ends at once are named 
   assert.ok(ended.said.includes(notStarted), ended.said);
   assert.match(ended.said, /Chrome ended/);
 
-  await new Promise(ok => { server.close(ok); server.closeAllConnections(); });
+  await close();
   const unreachable = await run(folder, port, t.signal);
   assert.equal(unreachable.code, 1);
   assert.ok(unreachable.said.includes(notStarted), unreachable.said);
