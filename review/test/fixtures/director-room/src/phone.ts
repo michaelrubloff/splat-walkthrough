@@ -124,7 +124,7 @@ export type Engine = {
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
   portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
-  effects?: Fx; glow?: ReturnType<typeof createBloom>; effectsGlow: number;
+  debugNoFx?: boolean; effects?: Fx; glow?: ReturnType<typeof createBloom>; effectsGlow: number;
   pending?: Promise<void>; disposed?: boolean; release: () => void;
 };
 
@@ -278,7 +278,6 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
           object = SplatCollection.arrays(arrays, { matrixWorld: matrix });
         }
         const kind = fileKind(def, file);
-        // The noFx meter sees the settled surface with or without an arrival cue.
         const visible = true;
         layer.push({ place, file, kind, source: { name }, visible, data, arrays, matrix, object, leaves, captured: object });
       }
@@ -287,7 +286,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const ringLook = film?.portals.length ? film.look : null;
     const ringGlow = ringLook && ringLook.glow > 0 ? ringLook : undefined;
     const glowKey = ringGlow?.glowKey ?? o.fx?.glowKey;
-    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes) : undefined;
+    const fxDef = debug?.noFx && o.fx ? { ...o.fx, items: o.fx.items.filter(it => it.kind === "builtSnow") } : o.fx;
+    const effects = fxDef?.items.length ? createFx(fxDef, ringGlow?.glowKey ?? fxDef.glowKey, o.fxModes) : undefined;
     if (effects) cleanup.push(() => effects.dispose());
     effects?.install(layers);
     const effectsGlow = !ringGlow && effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
@@ -350,7 +350,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const skyQuad = skyDay || bgSky || effects?.sky(0) ? createSkyQuad(renderer) : undefined;
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
-      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
+      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, debugNoFx: debug?.noFx, effects, effectsGlow, glow, fit, release,
       debugPieceLight: debug?.pieceLight,
     };
   } catch (error) {
@@ -402,7 +402,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       const layer = e.layers[pass.place];
       if (!layer) throw new Error(`no capture for place ${pass.place}`);
       let objects: AnySplatObject[];
-      const effect = fs?.morph, fx = e.effects;
+      const effect = e.debugNoFx ? undefined : fs?.morph, fx = e.effects;
       if (rawCapture) {
         // Surveys and fixed lighting probes use the original capture and its sky.
         objects = layer.flatMap(entry => entry.kind === "capture" || entry.kind === "sky" ? [entry.captured ?? entry.object] : []);
@@ -511,7 +511,7 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
     const t = inp.t ?? inp.film?.t;
     if (t === undefined) throw new Error(`frame ${inp.frame}: no clock for a film with effects (export the track again)`);
     e.effects.update(t, e.refCam.position);
-    sky = e.effects.sky(t) ?? e.bgSky;
+    sky = e.effects.sky(t) ?? e.skyDay ?? e.bgSky;
   }
   const fs = inp.film;
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);

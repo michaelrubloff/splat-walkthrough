@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch as mock_patch
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,14 @@ def patch(x0, x1, z0, z1, height=0.0, step=0.05, seed=0, up=1.0, **over):
     for k, v in over.items():
         out[k] = np.broadcast_to(np.asarray(v, float), out[k].shape).copy()
     return out
+
+
+def wall(side, a, b, height=4, swap=False):
+    face = patch(a, b, 0, height, vert=.04, up=0)
+    face["h"], face["z"] = face["z"], np.full_like(face["z"], side)
+    if swap:
+        face["x"], face["z"] = face["z"], face["x"]
+    return face
 
 
 def column(x, z, h0, h1, radius=0.12, n=3000, seed=5):
@@ -184,23 +193,45 @@ class Cover(Timed):
         self.assertFalse(at(g, blocked, [-1.5, -2.5, 0.0], [1.0, 1.0, 0.0]).any())
         self.assertFalse(at(g, blocked, np.linspace(2.1, 2.9, 30), np.zeros(30)).any())
 
+    def test_open_streets_between_facades_and_a_path_between_railings(self):
+        for width, height in ((6, 8), (9, 8), (11, 8), (8, 1.1)):
+            with self.subTest(width=width):
+                side = width / 2
+                street = join(patch(-10, 10, -side, side), wall(-side, -10, 10, height),
+                              wall(side, -10, 10, height), patch(-2, 0, -side, 1 - side, 3))
+                g, c, blocked, sf = built(street, walk(-8, 8), reach=8)
+                self.assertGreater(sf.keep.sum() * g.res ** 2, width * 20 - 4)
+                self.assertTrue(at(g, sf.keep, np.arange(-9, 9, .1), 0).all())
+
+    def test_parked_cars_leave_the_lane_and_both_sidewalks_snowy(self):
+        street = join(patch(-12, 12, -9, 9), wall(-9, -12, 12, 8), wall(9, -12, 12, 8))
+        for z in (-5, 5):
+            for x in (-11, -5.7, -.4, 4.9):
+                street = join(street, wall(z - .9, x, x + 4.5, 1.45), wall(z + .9, x, x + 4.5, 1.45),
+                              wall(x, z - .9, z + .9, 1.45, True), wall(x + 4.5, z - .9, z + .9, 1.45, True),
+                              patch(x, x + 4.5, z - .9, z + .9, 1.45))
+            g, c, blocked, sf = built(street, walk(-10, 10), reach=13)
+            self.assertGreater(sf.keep.sum() * g.res ** 2, 400)
+            for line in (-7.3, 0, 7.3):
+                self.assertTrue(at(g, sf.keep, np.arange(-11, 11, .1), line).all())
 
     def test_a_street_into_a_hall_with_a_door_or_a_wide_mouth(self):
-        def wall(z):
-            side = patch(0, 17, 0, 4, vert=.04, up=0)
-            side["h"], side["z"] = side["z"], np.full_like(side["z"], z)
-            return side
-
-        street = join(patch(-15, 0, -10, 10), patch(0, 17, -5, 5), patch(0, 17, -5, 5, 4),
-                      wall(-5), wall(5))
-        door = wall(0)
-        door["x"], door["z"] = door["z"], door["x"] - 8
-        door = {k: v[(abs(door["z"]) > 1.2) & (abs(door["z"]) < 5)] for k, v in door.items()}
-        for scan in (street, join(street, door)):
-            g, c, _, sf = built(scan, walk(-12, 12), reach=10, vary=0)
-            self.assertAlmostEqual(at(g, sf.depth, -6, 0), .1)
-            self.assertFalse(at(g, sf.keep, np.arange(.5, 16, .1), 0).any())
-            self.assertLess((sf.keep & c.closed).sum() * g.res ** 2, 2)
+        for width, gap in ((10, 2.4), (10, 10), (14, 14), (20, 20), (20, 4.5), (20, 8)):
+            with self.subTest(width=width, gap=gap):
+                half = width / 2
+                parts = [patch(-12, 0, -12, 12), patch(0, 26, -half, half), patch(0, 26, -half, half, 4),
+                         wall(-half, 0, 26), wall(half, 0, 26), wall(26, -half, half, swap=True)]
+                if gap < width:
+                    parts.extend([wall(0, -half, -gap / 2, swap=True), wall(0, gap / 2, half, swap=True)])
+                g, c, _, sf = built(join(*parts), walk(-10, 22), reach=13, vary=0)
+                self.assertAlmostEqual(at(g, sf.depth, -6, 0), .1)
+                self.assertFalse(at(g, sf.keep, np.arange(.5, 25, .1), 0).any())
+                self.assertLess((sf.keep & c.closed).sum() * g.res ** 2, 2)
+                self.assertGreater(sf.keep.sum() * g.res ** 2, 250)
+                row = at(g, sf.depth, np.arange(-1, .5, g.res) + g.res / 2, 0)
+                self.assertLess(np.abs(np.diff(row)).max(), .013)
+                self.assertLess(at(g, sf.feather, -.075, 0), .1)
+                self.assertGreater(np.count_nonzero((row > .005) & (row < .095)), 6)
 
     def test_missing_patches_of_ceiling_do_not_make_a_room_outdoors(self):
         ceiling = patch(-8, 8, -5, 5, 3)
@@ -211,18 +242,59 @@ class Cover(Timed):
         self.assertFalse(sf.keep.any())
 
     def test_a_closed_room_with_half_its_ceiling_missing_in_one_piece(self):
-        def wall(side, length, swap=False):
-            face = patch(-length, length, 0, 3, vert=.04, up=0)
-            face["h"], face["z"] = face["z"], np.full_like(face["z"], side)
-            if swap:
-                face["x"], face["z"] = face["z"], face["x"]
-            return face
+        for a, b, fraction in ((8, 5, .5), (12, 8, .5), (15, 10, .8)):
+            with self.subTest(width=2 * a, depth=2 * b):
+                room = join(patch(-a, a, -b, b), patch(-a, a * (2 * fraction - 1), -b, b, 3),
+                            wall(-b, -a, a), wall(b, -a, a), wall(-a, -b, b, swap=True), wall(a, -b, b, swap=True))
+                g, c, _, sf = built(room, walk(2 - a, a - 2), reach=b + 3)
+                self.assertGreater((~c.closed & g.known).sum() * g.res ** 2, 70)
+                self.assertEqual(sf.keep.sum() * g.res ** 2, 0)
 
-        room = join(patch(-8, 8, -5, 5), patch(-8, 0, -5, 5, 3),
-                    wall(-5, 8), wall(5, 8), wall(-8, 5, True), wall(8, 5, True))
-        g, c, _, sf = built(room, walk(-6, 6), reach=8)
-        self.assertGreater((~c.closed & g.known).sum() * g.res ** 2, 70)
-        self.assertFalse(sf.keep.any())
+    def test_automatic_and_override_boundaries_round_grid_steps_and_fade_inwards(self):
+        g, c, _, _ = built(patch(-7, 7, -6, 6))
+        z, x = np.indices(g.shape)
+        c.outside = x // 5 > z // 5 + 12
+        # A diagonal drawn in 25 cm steps should have a nearly straight half-depth contour.
+        share = snow.exposure(c, None)
+        c.closed = ~c.outside
+        np.testing.assert_array_equal(share, snow.exposure(c, 0))
+        rows = np.arange(50, 150)
+        crossing = np.argmax(share[rows] >= .5, axis=1)
+        self.assertLessEqual(np.ptp(crossing - rows), 1)
+        self.assertFalse(share[~c.outside].any())
+        for inside in (False, True):
+            c.outside[:] = not inside
+            c.closed[:] = inside
+            c.soft[:] = float(inside)
+            c.override = np.where(x >= 130, int(inside), -1)
+            for under in (None, int(not inside)):
+                row = snow.exposure(c, under)[80]
+                self.assertLess(np.abs(np.diff(row)).max(), .13)
+                self.assertEqual(row[110], int(not inside))
+                self.assertEqual(row[150], int(inside))
+                self.assertTrue(.35 < row[136 if inside else 123] < .65)
+
+    def test_map_and_patch_corners_use_the_same_rotated_axes(self):
+        class Room:
+            def to_uv(x, z):
+                return z + 2, -x
+
+            def uv_to_xz(u, v):
+                return -v, u - 2
+
+        g = snow.SimpleNamespace(x0=-5, z0=-5, shape=(200, 200))
+        mask = np.zeros(g.shape, bool)
+        mask[120:140, 60:80] = True
+        self.assertEqual(snow.patches(g, Room, mask), [dict(areaM2=1, corners="3,1:4,2")])
+        panel = np.zeros((*mask.shape, 3))
+        panel[mask] = 255
+        labels = []
+        with mock_patch.object(snow.ImageDraw.ImageDraw, "text", lambda self, xy, text, **kw: labels.append(text)):
+            image = snow.room_map(g, Room, [("Depth", panel)])
+        self.assertIn("U5", labels)
+        self.assertIn("V-5", labels)
+        # U starts at -3 and V at -5. The center of the patch is (3.5, 1.5).
+        self.assertEqual(image.getpixel((48 + 130, 52 + 130)), (255, 255, 255))
 
     def test_room_rectangles_override_shelter_and_dry_wins_for_floor_and_caps(self):
         s = join(patch(-9, 9, -7, 7), patch(-9, 9, -7, 7, 4),
@@ -533,6 +605,9 @@ class RealWalks(Timed):
                 covered = c.closed & g.known
                 self.assertGreater((sf.keep & covered).sum() / covered.sum(), .92)
                 self.assertTrue(sf.keep[g.dist < .025].all())
+                point = center - 9.4 * along + 11.4 * across
+                self.assertTrue(at(g, sf.keep, *point))
+                self.assertGreater(at(g, sf.depth, *point), .07)
                 if start:
                     continue
                 z, x = np.ogrid[:g.shape[0], :g.shape[1]]
@@ -649,13 +724,21 @@ class Tool(Timed):
 
     def test_the_output_explains_a_mixed_walk_and_its_overrides(self):
         root = self.project(roof=True)
-        done = self.run_tool(root, "--dry=-4,-3:0,3", "--full=-2,-1:2,1")
+        done = self.run_tool(root, "--dry=-4,-3:0,3", "--full=-2,-1:2,1", "--dry=100,100:120,120")
+        self.assertIn("--dry=100,100:120,120 touches no ground", done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
         for words in ("Snow on", "judged indoors", "Under cover", "open and covered", "--full", "--dry", "--under"):
             self.assertIn(words, done.stdout)
         report = json.loads((root / "tools/out/snow/report.json").read_bytes())
         self.assertGreater(report["decision"]["coveredBareM2"], 20)
         self.assertGreater(report["decision"]["coveredSnowM2"], 5)
+        for key, flag in (("coveredSnow", "--dry="), ("coveredBare", "--full=")):
+            patches = report["decision"][key]
+            self.assertTrue(1 <= len(patches) <= 3)
+            self.assertEqual(patches, sorted(patches, key=lambda p: -p["areaM2"]))
+            for patch in patches:
+                snow.rectangle(patch["corners"])
+                self.assertIn(flag + patch["corners"], done.stdout)
 
     def test_install_links_and_refreshes_only_its_own_snow(self):
         root = self.project(dict(added=["extra.ply"], sky="sky.ply"))

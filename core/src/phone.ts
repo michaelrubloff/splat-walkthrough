@@ -337,6 +337,13 @@ function glowingRing(film?: FilmDef) {
   return film?.portals.length && film.look && film.look.glow > 0 ? film.look : undefined;
 }
 
+// The meter skips color effects and procedural draws. Installed snow is geometry,
+// so keep its arrival and thaw on the film clock, with the usual daytime backdrop.
+function meterEffects(fx?: FxDef): FxDef | undefined {
+  const items = fx?.items.filter(it => it.kind === "builtSnow");
+  return fx && items?.length ? { ...fx, items } : undefined;
+}
+
 function daySky(fx?: FxDef): Sky | undefined {
   for (const effect of fx?.items ?? []) {
     if (effect.kind === "night" && effect.sky) {
@@ -376,7 +383,8 @@ export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxMod
     if (e.splats) e.splats.collection = SplatCollection.EMPTY;
     e.effects.dispose();
   }
-  e.effects = fx?.items.length && !e.debugNoFx ? createFx(fx, glowingRing(e.film)?.glowKey ?? fx.glowKey, modes) : undefined;
+  const active = e.debugNoFx ? meterEffects(fx) : fx;
+  e.effects = active?.items.length ? createFx(active, glowingRing(e.film)?.glowKey ?? active.glowKey, modes) : undefined;
   const effects = e.effects;
   if (effects) {
     effects.install(e.layers);
@@ -451,7 +459,6 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
           object = SplatCollection.arrays(arrays, { matrixWorld: matrix });
         }
         const kind = fileKind(def, file);
-        // The noFx meter sees the settled surface with or without an arrival cue.
         const visible = true;
         layer.push({ place, file, kind, visible, data, arrays, matrix, object, leaves, captured: object, source });
       }
@@ -461,7 +468,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       void Promise.resolve(finishFrame({ renderer })).then(() => o.onMark!("base-uploaded"), () => {});
     }
     const ringGlow = glowingRing(film);
-    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes) : undefined;
+    const fxDef = debug?.noFx ? meterEffects(o.fx) : o.fx;
+    const effects = fxDef?.items.length ? createFx(fxDef, ringGlow?.glowKey ?? fxDef.glowKey, o.fxModes) : undefined;
     effects?.install(layers);
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
@@ -581,7 +589,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       const layer = e.layers[pass.place];
       if (!layer) throw new Error(`no capture for place ${pass.place}`);
       let objects: AnySplatObject[];
-      const effect = fs?.morph, fx = e.effects;
+      const effect = e.debugNoFx ? undefined : fs?.morph, fx = e.effects;
       if (rawCapture) {
         // Surveys and fixed lighting probes use the original capture and its sky.
         objects = layer.flatMap(entry => entry.kind === "capture" || entry.kind === "sky" ? [entry.captured ?? entry.object] : []);
@@ -705,7 +713,7 @@ export async function warmEffects(e: Engine, times: number[]) {
     const clear = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
     try {
       e.effects.update(t, e.refCam.position);
-      const sky = e.effects.sky(t) ?? e.bgSky;
+      const sky = e.effects.sky(t) ?? e.skyDay ?? e.bgSky;
       // The sensor only reads after renderFrame resets the clock and redraws rtRef.
       // Use the real attachments (including fit's three-way MRT), never the canvas.
       r.setMRT(null);
@@ -739,7 +747,7 @@ export async function renderFrameTo(e: Engine, inp: FrameInputs, mode: Mode, tar
     const t = inp.t ?? inp.film?.t;
     if (t === undefined) throw new Error(`frame ${inp.frame}: no clock for a film with effects (export the track again)`);
     e.effects.update(t, e.refCam.position);
-    sky = e.effects.sky(t) ?? e.bgSky;
+    sky = e.effects.sky(t) ?? e.skyDay ?? e.bgSky;
   }
   const fs = inp.film;
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);

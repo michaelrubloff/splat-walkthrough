@@ -12,7 +12,7 @@ const hook = registerHooks({ resolve(name, context, next) {
   return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
 } });
 const THREE = await import("three/webgpu");
-const { ArrayData, GpuSplats, SplatCollection, SplatProjector, Splats, TSL } = await import("@sparkjsdev/radix");
+const { ArrayData, GpuSplats, SplatCollection, SplatGenerator, SplatProjector, Splats, TSL } = await import("@sparkjsdev/radix");
 const { fxHashCpu, fxHashWordCpu } = await import("../src/fx.tsl.ts");
 const { builtSnowAt } = await import("../src/fxMath.ts");
 const { snowDepths, modifiersFor, createFx, createWorldModifier, spillOnCapture } = await import("../src/fxlib.ts");
@@ -188,7 +188,9 @@ test("built snow seeks through growth and thaw on its added file alone", t => {
 });
 
 // Exact fragment text for the existing capture effect and for growth with haze on the added surface.
-// Check any compiler update against main before changing the capture hashes.
+// A three.js update can change these fingerprints. Run node --test core/test/fx.test.mts,
+// compare generated text against main with the same three.js, then copy the reviewed
+// "actual" SHA-256 values from the failed assertions into the matching entries and rerun.
 const snowShaders = {
   WGSL: { flakes: "78a1c0ffde4402b24a284b69c1fcc6810f2dec680a49742fb021aa1098374d4a",
     capture: "09399dcdcedf5889ace83af968dbfbe75a6f238b073d4918c20878dc44a168a8",
@@ -232,6 +234,39 @@ test("snow still recolors the capture, while built snow rises and fades with haz
     assert.doesNotMatch(shader, /undefined|NaN/);
   }
 });
+
+for (const timed of [false, true]) {
+  test(`install gives snow.ply haze and ${timed ? "growth" : "its baked color without a cue"}`, t => {
+    const { capture, layers, lens, stored } = swapFixture();
+    const snow: PlaceObject = { ...capture, kind: "added", file: 2, source: { name: "snow.ply", stamp: "", url: "" } };
+    snow.data.meta.comments = ["snow_mm 0 1 1"];
+    layers[0].push(snow);
+    const cue = { ...base, kind: "builtSnow", grow: 2, tMelt: 5, melt: 2 } as const;
+    const fx = createFx({ ...def, items: timed ? [items[3], cue] : [items[3]] }, def.glowKey);
+    t.after(() => fx.dispose());
+    fx.install(layers);
+    fx.update(2, lens);
+    assert.notEqual(snow.object, stored);
+    const { Fn, vec4, uint, uniform, float } = TSL;
+    // Compile the reader chosen for this draw against the separately tested modifier.
+    const depths = timed ? snowDepths(snow.data.meta.comments, snow.data.count) : undefined;
+    t.after(() => depths?.dispose());
+    const expected = SplatGenerator.forArrays(snow.arrays, {
+      modifiers: [createWorldModifier([items[3]], def.glowKey, uniform(2), uniform(lens), snow.matrix,
+        undefined, undefined, undefined, { depths, weight: timed ? uniform(.5) : float(1) })],
+    });
+    for (const lang of ["WGSL", "GLSL"] as const) {
+      const compile = (generator: typeof stored.generator) => shaderBuilder(lang)(Fn(() => {
+        const s = GpuSplats.splatOf(generator, uint(1));
+        return vec4(s.get("center").add(s.get("rgb")), s.get("opacity"));
+      })());
+      const shader = compile(snow.object.generator);
+      assert.equal(/\.index % 2048u .*\.index \/ 2048u/.test(shader), timed);
+      assert.equal(shader, compile(expected));
+      assert.notEqual(shader, compile(capture.object.generator));
+    }
+  });
+}
 
 test("uninstall restores the captured objects and removes effect entries", { timeout: 30_000 }, t => {
   const { layers, capture, sky, stored, lens } = swapFixture();

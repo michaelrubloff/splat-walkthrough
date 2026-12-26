@@ -7,7 +7,15 @@
 Writes snow.ply (in the capture's own coordinates, so scene.json places it like the scan), report.json and map.png.
 The ground starts under the walk and spreads to its neighbors: snow lies only where ground was found, or on small gaps
 in it. Shelter, shade and standing things come from the scan. Prints run beside the walk, because the walker's own fall
-behind the lens. Open streets get full depth even below a deck. Enclosed ground stays dry.
+behind the lens.
+
+Open streets always take snow. Treat gaps in a roof as missing ceiling in a walled room over 40% covered.
+Elsewhere look for mostly open ground or 25 square meters of clear sky away from walls. Include nearby
+open pockets. A roof stays dry unless it opens along a long side, like a deck. The opening must be at
+least as wide as a square of the same area as the shelter. Snow can travel as far under the roof as the
+opening is wide. Depth eases to zero over the last 70 cm.
+
+Read U,V in room meters on map.png or from a pin in the review window.
 Use --full or --dry with opposite corners U0,V0:U1,V1 to correct a rectangle. Override with --under 1 for full
 cover or --under 0 to keep roofs dry. Only --install links public/snow.ply and lists it in src/scene.json.
 --tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
@@ -25,7 +33,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 from scipy import ndimage, signal, sparse
 from scipy.sparse.linalg import spsolve
 from scipy.spatial.transform import Rotation
@@ -302,56 +310,69 @@ def standing(s, g):
     return close(last - first >= 2, 3)
 
 
-def halls(wall):
-    """Find long facing walls, including those on either side of a wide entrance."""
-    result = np.zeros_like(wall)
-    for dz, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
-        step = np.hypot(dz, dx) * COARSE
-        limit = int(12 / step)
-
-        padded = np.pad(wall, limit)
-
-        def distance(sign):
-            # Distance to the first wall in one direction. Pad so the scan cannot wrap around.
-            out = np.full(wall.shape, limit + 1)
-            for d in range(limit, 0, -1):
-                z, x = limit + sign * dz * d, limit + sign * dx * d
-                out[padded[z:z + wall.shape[0], x:x + wall.shape[1]]] = d
-            return out
-
-        # Require a 3 m run along the passage so a pair of posts does not count.
-        r = round(1.5 / step)
-        line = np.zeros((2 * r + 1, 2 * r + 1), bool)
-        offsets = np.arange(-r, r + 1)
-        line[r + dx * offsets, r - dz * offsets] = True
-        result |= ndimage.binary_opening(distance(1) + distance(-1) <= limit, line)
-    return result
-
-
 def outdoors(g, roof, blocked):
-    """Follow broad paths from substantial open ground, stopping at walls and narrow entrances."""
+    """Find open sky first. A gap in a captured ceiling need not be sky."""
     def coarse(mask):
         return mask.reshape(roof.shape[0], WIDE, roof.shape[1], WIDE).any((1, 3))
 
+    def expand(mask):
+        return mask.repeat(WIDE, 0).repeat(WIDE, 1)
+
+    # An upright facade can register a line of overhead hits. It needs some
+    # horizontal extent (at least three search squares) to shelter anything.
+    if not ndimage.binary_erosion(roof, np.ones((3, 3))).any():
+        return np.ones(g.shape, bool)
     wall = coarse(blocked)
     ground = coarse(g.known)
-    if not roof.any():
-        return np.ones(g.shape, bool)
-    # A passage can have a wide mouth. Keep it out of both the seeds and their paths.
-    free = close(ground, round(GAP / COARSE)) & ~wall & ~halls(wall)
-    radius = round(2 / COARSE)
-    clearance = ndimage.distance_transform_edt(free)
-    broad = clearance > radius
-    # A single open patch must supply 25 m2. Scattered missing roof samples do not add up.
-    label, _ = ndimage.label((clearance > radius / 2) & ground & ~roof)
+    free = close(ground, round(GAP / COARSE)) & ~wall
+    # Cars, railings and facades can divide an open street. Only infer a missing ceiling
+    # in a walled room with substantial overhead evidence.
+    region, _ = ndimage.label(free)
+    covered = np.bincount(region.ravel(), roof.ravel())
+    mostly_open = (covered <= .4 * np.bincount(region.ravel()))[region]
+    room = ndimage.binary_fill_holes(wall) & ~wall & ~mostly_open
+    open_floor = free & ~room & ~roof
+    # Count a continuous 25 m2 away from walls and the edge of the scan. Once confirmed,
+    # carry the sky right up to both edges, including narrow stretches of sidewalk.
+    clearance = ndimage.distance_transform_edt(free) * COARSE
+    label, _ = ndimage.label(open_floor & ground & (clearance > 1))
     large = np.bincount(label.ravel()) * COARSE ** 2 >= 25
     large[0] = False
-    street = ndimage.binary_propagation(large[label] & broad, mask=broad)
-    # Restore the shoulders up to the walls, without jumping across one.
-    street = ndimage.binary_dilation(street, np.ones((3, 3)), iterations=radius + 1, mask=free)
-    outside = street.repeat(WIDE, 0).repeat(WIDE, 1)
-    # A partly occupied square can still have ground right up to a post.
-    outside = ndimage.binary_dilation(outside, iterations=WIDE, mask=~blocked & wall.repeat(WIDE, 0).repeat(WIDE, 1))
+    # Ignore the thin fringe of interpolated samples just beyond a wall.
+    seed = large[label] | (mostly_open & (clearance >= .5) & open_floor)
+    sky = ndimage.binary_propagation(seed, mask=open_floor)
+
+    # Small unroofed pockets along the street (including the far side of a
+    # railing) see the same sky. They cannot carry snow through a wall.
+    nearby = ndimage.binary_dilation(sky, disc(round(2 / COARSE)))
+    pockets = nearby & ~roof & ~room
+
+    # A deck is open along a long side. Compare each opening's span with the side
+    # of a square of the same area. Join small breaks in a scanned edge for measurement
+    # only. Follow the ground under the roof by at most the width of that opening.
+    shelter = free & ~sky & ~room
+    patch, _ = ndimage.label(shelter)
+    size = np.bincount(patch.ravel())
+    edge = shelter & ndimage.binary_dilation(sky)
+    street = sky | pockets
+    gap = round(.75 / COARSE)
+    openings, _ = ndimage.label(ndimage.binary_dilation(edge, iterations=gap), np.ones((3, 3)))
+    for i, box in enumerate(ndimage.find_objects(openings), 1):
+        front = edge[box] & (openings[box] == i)
+        for k in np.unique(patch[box][front]):
+            mouth = front & (patch[box] == k)
+            span = np.hypot(*(np.ptp(axis) + 1 for axis in np.nonzero(mouth)))
+            if span ** 2 >= size[k]:
+                start = np.zeros_like(sky)
+                start[box] = mouth
+                street |= ndimage.binary_dilation(start, iterations=int(span), mask=patch == k)
+
+    # Missing ground has its own fade. Extend the decision past it so the shelter
+    # taper only runs along real dry edges.
+    street |= ~ground & ndimage.binary_dilation(street, iterations=4)
+    outside = expand(street)
+    # Recover ground in partially blocked squares, without crossing the object.
+    outside = ndimage.binary_dilation(outside, iterations=WIDE, mask=~blocked & expand(wall))
     # The floor mask excludes standing objects. Let their low tops inherit the nearest side
     # without using them as a path to ground on the other side.
     if blocked.any() and outside.any():
@@ -421,18 +442,43 @@ def areas(g, scene, full, dry):
     mask = np.full(g.shape, -1, dtype=np.int8)
     for value, boxes in ((1, full), (0, dry)):
         for (u0, v0), (u1, v1) in boxes:
-            mask[(u >= u0) & (u < u1) & (v >= v0) & (v < v1)] = value
+            inside = (u >= u0) & (u < u1) & (v >= v0) & (v < v1)
+            if not (inside & g.known).any():
+                flag = "full" if value else "dry"
+                print(f"warning: --{flag}={u0:g},{v0:g}:{u1:g},{v1:g} touches no ground. "
+                      "Check U,V on map.png.", file=sys.stderr)
+            mask[inside] = value
     return mask
 
 
 def exposure(c, under):
-    if under is None:
-        share = c.outside
-    elif under == 0:
-        share = (~c.closed) * smooth(1 - 2 * c.soft)
-    else:
-        share = 1 - (1 - under) * c.soft
-    return share if c.override is None else np.where(c.override < 0, share, c.override)
+    if under is None or under == 0:
+        share = c.outside if under is None else ~c.closed
+        if c.override is not None:
+            share = np.where(c.override < 0, share, c.override == 1)
+        return edge_weight(share)
+    share = 1 - (1 - under) * c.soft
+    if c.override is not None:
+        share += (1 - share) * edge_weight(c.override == 1)
+        share *= edge_weight(c.override != 0)
+    return share
+
+
+def edge_weight(mask):
+    """Round grid steps and ease the last 70 cm on the snowy side. Never spill onto the dry side."""
+    if mask.all() or not mask.any():
+        return mask
+    distance = ndimage.distance_transform_edt(mask) - ndimage.distance_transform_edt(~mask)
+    line = blur(distance * RES, .12)
+    # A thin dry strip can disappear in the blur. Bound the ramp by the actual
+    # distance as well, so the last snowy sample is always near zero.
+    return smooth(np.minimum(line, distance * RES) / .7)
+
+
+def edge_opacity(share, under):
+    # The last few millimeters would still be opaque. Fade them before the
+    # cutoff, preserving the requested opacity of uniformly thin shelter.
+    return smooth(share / min(.4, under or 1))
 
 
 def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=.12, seed=1):
@@ -440,7 +486,8 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     rng = np.random.default_rng(seed)
     noise = [blur(rng.standard_normal(g.shape), m) for m in (.6, .15)]
     wave = sum(np.clip(n / n.std(), -2, 2) * w for n, w in zip(noise, (1, .3)))
-    d = depth * (1 + vary * wave) * exposure(c, under)
+    share = exposure(c, under)
+    d = depth * (1 + vary * wave) * share
     bank = np.exp(-(ndimage.distance_transform_edt(~blocked) * RES / .2) ** 2) if blocked.any() else 0
     fade = smooth((g.reach - g.dist) / (.2 * g.reach))
     # Snow with bare ground beside it runs out over 15 cm. Against a standing thing it stays deep.
@@ -448,7 +495,7 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     edge = smooth(margin / .15)
     # Feather only the outside edge. Do not widen enclosed gaps into patches of thin snow.
     outer = ndimage.distance_transform_edt(ndimage.binary_fill_holes(g.known | blocked)) * RES
-    feather = smooth(outer / (.15 + .65 * smooth((g.dist - 2) / 6)))
+    feather = smooth(outer / (.15 + .65 * smooth((g.dist - 2) / 6))) * edge_opacity(share, under)
     d = np.clip(d * (1 + .25 * bank) * fade * edge, 0, 1.5 * depth)
     keep = g.known & ~blocked & (d > .004)  # Thinner than this is white paint. With --under 0 a roof keeps snow out.
     prints = print_line(steps) if steps is not None else np.zeros((0, 4))
@@ -622,9 +669,11 @@ def caps(s, g, c, light, depth=.10, under=None):
     ok, height = (a.repeat(k, 0).repeat(k, 1) for a in (ok, height))
     rim = np.minimum(1, .4 + .6 * ndimage.distance_transform_edt(ok) * RES / .1)
     fade = smooth((g.reach - g.dist) / (.2 * g.reach))
-    thick = .6 * depth * rim * fade * exposure(c, under)
+    share = exposure(c, under)
+    thick = .6 * depth * rim * fade * share
     iz, ix = np.nonzero(ok & (thick > .004))
     deep = thick[iz, ix]
+    opacity = .95 * edge_opacity(share[iz, ix], under)
     parts = []
     up = np.array([0., 1., 0.])
     for step in range(int(deep.max(initial=0) / .02) + 1):  # Thin layers, so the side of a cap is closed too.
@@ -633,7 +682,7 @@ def caps(s, g, c, light, depth=.10, under=None):
         pos = np.column_stack([g.x0 + (ix[a] + .5) * RES, y, g.z0 + (iz[a] + .5) * RES])
         tone = light[iz[a], ix[a]] * .93 * (1 if step == 0 else .9)
         parts.append(Splats(pos, np.tile(up, (len(a), 1)), np.full(len(a), .03), np.full(len(a), .007),
-                            np.clip(WHITE * tone[:, None], 0, 1), np.full(len(a), .95), y - height[iz, ix][a]))
+                            np.clip(WHITE * tone[:, None], 0, 1), opacity[a], y - height[iz, ix][a]))
     return merge(*parts)
 
 
@@ -803,8 +852,58 @@ def peak_memory():
     return peak if sys.platform == "darwin" else peak * 1024
 
 
-def picture(g, c, blocked, sf):
-    """From above, x to the right and z down: ground height; cover, blocked and filled squares; snow depth."""
+def patches(g, scene, mask):
+    """Three largest connected patches and their enclosing U,V rectangles, rounded outwards."""
+    label, count = ndimage.label(mask)
+    sizes = np.bincount(label.ravel(), minlength=count + 1)
+    result = []
+    for k in np.argsort(-sizes[1:], kind="stable")[:3] + 1:
+        z, x = np.nonzero(label == k)
+        u, v = scene.to_uv(g.x0 + (x + .5) * RES, g.z0 + (z + .5) * RES)
+        lo = np.floor(np.array([u.min(), v.min()]) * 10) / 10
+        hi = (np.floor(np.array([u.max(), v.max()]) * 10) + 1) / 10
+        corners = f"{lo[0]:g},{lo[1]:g}:{hi[0]:g},{hi[1]:g}"
+        result.append(dict(areaM2=round(float(sizes[k]) * RES ** 2, 2), corners=corners))
+    return result
+
+
+def room_map(g, scene, panels):
+    """Resample each panel in room meters before drawing the grid, even in a rotated room."""
+    x, z = np.meshgrid(g.x0 + np.array([0, g.shape[1]]) * RES, g.z0 + np.array([0, g.shape[0]]) * RES)
+    u, v = scene.to_uv(x, z)
+    u0, v0 = u.min(), v.min()
+    scale = min(1 / RES, 1120 / max(np.ptp(u), np.ptp(v)))
+    width, height = (int(np.ceil(np.ptp(axis) * scale)) for axis in (u, v))
+    # Pillow needs the inverse transform, from output pixel to input pixel.
+    def pixel(i, j):
+        x, z = scene.uv_to_xz(u0 + i / scale, v0 + j / scale)
+        return np.array([x - g.x0, z - g.z0]) / RES
+    origin = pixel(0, 0)
+    matrix = np.column_stack([pixel(1, 0) - origin, pixel(0, 1) - origin, origin]).ravel()
+    dark = (30, 32, 38)
+    step = 5 * max(1, int(np.ceil(12 / scale)))
+    stride = width + 64
+    image = Image.new("RGB", (stride * len(panels), height + 64), dark)
+    draw = ImageDraw.Draw(image, "RGBA")
+    for i, (name, panel) in enumerate(panels):
+        left, top = i * stride + 48, 52
+        source = Image.fromarray(panel.astype("uint8"))
+        image.paste(source.transform((width, height), Image.Transform.AFFINE, matrix,
+                                     Image.Resampling.BILINEAR, fillcolor=dark), (left, top))
+        draw.text((left, 7), name + " (m)", fill="white")
+        for a in np.arange(np.ceil(u0 / step) * step, u.max(), step):
+            x = left + round((a - u0) * scale)
+            draw.line((x, top, x, top + height), (100, 198, 230, 100))
+            draw.text((x, top - 14), f"U{a:g}", anchor="mm", fill="white")
+        for b in np.arange(np.ceil(v0 / step) * step, v.max(), step):
+            y = top + round((b - v0) * scale)
+            draw.line((left, y, left + width, y), (100, 198, 230, 100))
+            draw.text((left - 5, y), f"V{b:g}", anchor="rm", fill="white")
+    return image
+
+
+def picture(g, c, blocked, sf, scene):
+    """From above, U to the right and V down."""
     span = np.percentile(g.h[g.known], [1, 99])
     tone = np.clip((g.h - span[0]) / max(np.ptp(span), .1), 0, 1)[..., None]
     dark = np.array([30, 32, 38])
@@ -822,10 +921,9 @@ def picture(g, c, blocked, sf):
         np.minimum.at(deep, at, (f.top - f.ground)[iz, ix])
     three = np.clip(deep / max(deep.max(), 1e-6), 0, 1)[..., None] * [225, 235, 255] + dark * (deep == 0)[..., None]
     walk = g.dist < .08
-    panels = [np.where(walk[..., None], [255, 55, 87], p) for p in (one, two, three)]
-    image = Image.fromarray(np.concatenate(panels, 1).astype("uint8"))
-    image.thumbnail((3600, 3600))
-    return image
+    panels = [(name, np.where(walk[..., None], [255, 55, 87], p))
+              for name, p in (("Ground height", one), ("Cover and obstacles", two), ("Snow depth", three))]
+    return room_map(g, scene, panels)
 
 
 def track(text):
@@ -921,11 +1019,18 @@ def build(args):
     ground_free = g.known & ~blocked
     indoor = ground_free & ~c.outside
     bare = ground_free & ~sf.keep
-    decision = dict(indoorsM2=area(indoor & (exposure(c, args.under) == 0)), bareM2=area(bare),
+    if c.override is not None:
+        indoor &= c.override < 0
+    decision = dict(indoorsM2=area(indoor) if args.under is None else 0, bareM2=area(bare),
                     coveredSnowM2=area(c.closed & sf.keep), coveredBareM2=area(c.closed & bare))
     print(f"Snow on {area(sf.keep)} m2 of ground. Left bare: {area(bare)} m2, "
           f"including {decision['indoorsM2']} m2 judged indoors.\n"
           f"Under cover: snow on {decision['coveredSnowM2']} m2, bare on {decision['coveredBareM2']} m2.")
+    for field, name, flag, mask in (("coveredSnow", "Snow under cover", "dry", sf.keep),
+                                    ("coveredBare", "Bare under cover", "full", bare)):
+        decision[field] = patches(g, scene, c.closed & mask)
+        for patch in decision[field]:
+            print(f"{name}: {patch['areaM2']} m2 inside --{flag}={patch['corners']}")
     along = c.closed[g.dist < RES / 2]
     if along.any() and not along.all():
         print("The walk passes through open and covered ground. Check the map at entrances.")
@@ -976,7 +1081,7 @@ def build(args):
         seconds=round(time.monotonic() - began, 1), peakBytes=peak_memory())
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as f:
-        picture(g, c, blocked, sf).save(f, "PNG")
+        picture(g, c, blocked, sf, scene).save(f, "PNG")
         f.seek(0)
         image = f.read()
     publish(folder, {"snow.ply": data, "map.png": image,
