@@ -43,6 +43,14 @@ test("each kind is saved, partly saved or left out with the engine's own sentenc
   assert.equal(splatPlan(film([{ ...night, sky: { day: [zero, zero], night: [zero, zero] } }]), 3, 0).effects[0].state, "partly");
 });
 
+test("a night speaks of its lit pick only when it has one", { timeout: 5000 }, () => {
+  const stars = { count: 9, radius: 30 };
+  const pick = { rgb: zero, tol: 0.3, minY: -NEVER, at: zero, normal: null, half: 3, lit: zero, gain: 3, reach: 8 };
+  const said = (item: FxItem) => splatPlan(film([item]), 3, 0).effects[0].sentence;
+  assert.equal(said({ ...night, stars }), "The night color stays. Stars and the sky cannot be saved.");
+  assert.equal(said({ ...night, stars, pick }), "The night color stays, and so does the lit pick. Stars and the sky cannot be saved.");
+});
+
 test("the left-out list names every part of an effect that the file will not hold", { timeout: 5000 }, () => {
   const stars = { count: 9, radius: 30 }, sky: typeof night.sky = { day: [zero, zero], night: [zero, zero] };
   const lost = (...items: FxItem[]) => splatPlan(film(items, { sky: false }), 3, 0).leftOut.slice(0, -1);

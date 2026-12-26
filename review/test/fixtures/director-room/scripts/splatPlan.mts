@@ -58,7 +58,7 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
     if (it.kind === "snow" && it.fog) leave("the haze");
     if (it.kind === "snow" && it.flakes) leave("the falling snow");
     const whole = (it.kind === "night" && !it.stars && !it.sky) || (it.kind === "snow" && !it.flakes && !it.fog);
-    const rule = FX_SAVE[it.kind];
+    const rule = it.kind === "night" && it.pick ? FX_SAVE.night.pick : FX_SAVE[it.kind];
     if (whole) say("saved", "All of it stays as it is at this moment.");
     else say(rule.save === "yes" ? "saved" : "partly", rule.sentence);
   });

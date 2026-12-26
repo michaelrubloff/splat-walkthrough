@@ -168,6 +168,7 @@ test("external files stay external, hash uses sorted keys, fit and consumed mome
   assert.deepEqual(result.engines, ["remotion", "hyperframes"]);
   assert.equal(result.repaintKey, null);
   assert.match(result.notSaved.join(" "), /[Ss]tars/);
+  assert.doesNotMatch(result.notSaved.join(" "), /pick/, "this night has no pick");
   const { resolveLook } = await load("scripts/lookFiles.mts");
   mkdirSync(file("src/looks"), { recursive: true });
   write("src/looks/blue.json", { background: { color: [0, 0, 1] }, ...blue, effects: [{ stars: { count: 20 }, fall: 2, kind: "night" }] });
