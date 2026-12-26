@@ -60,9 +60,9 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 - **Does it touch?** For each piece `gfx-add` measures the gap from its back, rods, post or pin to the scan: air is
   positive, sunk is negative, and past the limit (0.03 m, more on a rough surface) is a `WARNING`. It never moves the
   piece or changes the exit code: report the warning and offer the fix. `tools/out/gfx/placement.jpg` shows each piece as
-  its outline over the frame (dashed where the scan covers it; paint, routes and the foot of a standing piece are not
-  tested for cover and are never dashed, so look at the stills), an enlarged crop, and a cut through the splats at its
-  worst point with the gap as an orange bar. A red point has no captured surface near it: a rod in open air, or a
+  its outline over the frame (dashed where the scan covers it; paint, routes and the lowest 0.12 m of a standing piece
+  are not tested for cover and are never dashed, so look at the stills), an enlarged crop, and a cut through the splats
+  at its worst point with the gap as an orange bar. A red point has no captured surface near it: a rod in open air, or a
   hole in the scan. The outline is the piece's face drawn level: a hung piece can lean up to 2 degrees, a title's
   width is an estimate, and a neon's backing is not outlined. The gap is measured on the splats that placed the
   piece, so a new piece reads near zero at its middle (a wall piece about 0.01 m). It finds loose corners and rods,
