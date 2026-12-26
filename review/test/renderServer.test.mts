@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,12 +12,12 @@ import type { FilmDoc } from "../src/film-types.ts";
 import { loadRenderHistory } from "../src/renderPlan.mts";
 import { killProcessTree, spawnRevealCommand } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderPlan, RenderState } from "../src/render-types.ts";
-import { startServer } from "../src/server.mts";
+import { SLOW, WAIT_MS, eventually, serve, stubPageBuild } from "./helpers.mts";
 
-const TEST_TIMEOUT = { timeout: 30_000 };
+const TEST_TIMEOUT = SLOW;
 
 const fetchT = (url: string, init?: RequestInit): Promise<Response> =>
-  fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+  fetch(url, { ...init, signal: AbortSignal.timeout(WAIT_MS) });
 
 type FakeChild = EventEmitter & {
   pid: number;
@@ -100,7 +101,7 @@ const connectSse = (url: string): Promise<SseStream> =>
         });
 
         resolveStream({
-          next: (predicate, timeoutMs = 5_000) => {
+          next: (predicate, timeoutMs = WAIT_MS) => {
             const existingIdx = events.findIndex(predicate);
             if (existingIdx >= 0) {
               return Promise.resolve(events.splice(existingIdx, 1)[0]);
@@ -265,21 +266,9 @@ test("a pre-save build cannot unlock rendering when the saved shape export fails
   recovered.track.size = [1080, 1920];
   let finish!: () => void;
   const held = new Promise<void>(resolve => { finish = resolve; });
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    finish?.();
-    await server?.close();
-    rmSync(resolve(dir, ".."), { recursive: true, force: true });
-  });
-  const waitFor = async (condition: () => boolean | Promise<boolean>) => {
-    const deadline = Date.now() + 5000;
-    while (!await condition()) {
-      assert.ok(Date.now() < deadline, "timed out waiting for the build or shape write");
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-  };
-  server = await startServer({
-    projectDir: dir, open: false, exportTimeoutMs: 3000,
+  t.after(() => finish()); // before the window closes: its close waits for the held build
+  const server = await serve(t, {
+    projectDir: dir, open: false,
     pageBuild: { rebuild: async () => {
       const n = ++builds;
       if (n === 2) await held;
@@ -297,16 +286,16 @@ test("a pre-save build cannot unlock rendering when the saved shape export fails
       spawn: () => createFakeChild() as unknown as ChildProcess,
       killProcessTree: async child => { child.emit("close", 1); },
     },
-  });
+  }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
   const post = (route: string, body: object) => fetchT(server.url + route, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
   try {
     writeFileSync(blocking, 'export const SHAPE = "16:9"; // source edit');
-    await waitFor(() => builds === 2);
+    await eventually("the build of the source edit", () => builds === 2);
     const save = post("/api/shape", { shape: "9:16" });
     try {
-      await waitFor(() => readFileSync(blocking, "utf8").includes('"9:16"'));
+      await eventually("the shape to be written", () => readFileSync(blocking, "utf8").includes('"9:16"'));
     } finally {
       finish();
       assert.equal((await save).status, 500);
@@ -316,7 +305,7 @@ test("a pre-save build cannot unlock rendering when the saved shape export fails
     assert.match((await render.json()).error, /film export/);
     recover = true;
     writeFileSync(blocking, 'export const SHAPE = "9:16"; // repaired source');
-    await waitFor(async () => (await (await fetchT(server.url + "/api/film")).json()).track.shape === "9:16");
+    await eventually("the film in its new shape", async () => (await (await fetchT(server.url + "/api/film")).json()).track.shape === "9:16");
     assert.equal((await post("/api/render", { choice: "preview" })).status, 202);
   } finally {
     finish();
@@ -360,15 +349,9 @@ test(
     const revealedPaths: string[] = [];
     const sampledGpuIndices: (number | undefined)[] = [];
     let gpuUsed = 5000;
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let sse: SseStream | null = null;
-    t.after(async () => {
-      sse?.close();
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
-    });
 
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
@@ -393,6 +376,9 @@ test(
           child.emit("close", 1);
         },
       },
+    }, () => {
+      sse?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
     });
 
     try {
@@ -492,8 +478,9 @@ test(
 
       // Simulate GPU peak on card index 1 and progress output
       gpuUsed = 7400; // +2400 MiB above 5000 baseline
-      await new Promise((r) => setTimeout(r, 80));
-      assert.ok(sampledGpuIndices.length >= 2);
+      const sampled = sampledGpuIndices.length;
+      // The second new sample starts once the first one is counted.
+      await eventually("two samples at the peak", () => sampledGpuIndices.length >= sampled + 2);
       assert.equal(sampledGpuIndices.every((idx) => idx === 1), true);
 
       const progressEvPromise = sse.next(
@@ -589,18 +576,22 @@ test(
     let killedPid: number | undefined;
     let releaseSlowMachine: (() => void) | null = null;
     let slowFirstPlan = true;
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      releaseSlowMachine?.();
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    let deletes = 0;
+    const onRequest = (message: unknown) => {
+      if ((message as { request: IncomingMessage }).request.method === "DELETE") deletes += 1;
+    };
+    subscribe("http.server.request.start", onRequest);
+    t.after(() => {
+      unsubscribe("http.server.request.start", onRequest);
+      releaseSlowMachine?.(); // before the window closes: its close waits for the held start
     });
 
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
       exportCommand,
+      pageBuild: stubPageBuild(),
       renderDeps: {
         getMachineFacts: async () => {
           if (slowFirstPlan) {
@@ -624,7 +615,7 @@ test(
           // Intentionally do NOT emit close immediately so we can test the lingering-process race.
         },
       },
-    });
+    }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
 
     try {
       // Race (a): DELETE arrives while start() is still awaiting machine facts -> must abort before spawning
@@ -633,9 +624,10 @@ test(
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ choice: "preview" }),
       });
-      await new Promise((r) => setTimeout(r, 30));
+      await eventually("the start to ask for the machine's facts", () => releaseSlowMachine !== null);
       const cancelDuringStartPromise = fetchT(s.url + "/api/render", { method: "DELETE" });
-      await new Promise((r) => setTimeout(r, 20));
+      // The server hands a request to its route in the same turn as this sign of it.
+      await eventually("the DELETE to arrive", () => deletes === 1);
       releaseSlowMachine!();
 
       const [startAborted, cancelDuringStart] = await Promise.all([
@@ -678,7 +670,7 @@ test(
 
       // Once child actually closes, state becomes idle and partial files are gone
       spawned[0].emit("close", 1);
-      await new Promise((r) => setTimeout(r, 30));
+      await eventually("the closed render to leave the window idle", async () => ((await (await fetchT(s.url + "/api/render")).json()) as RenderState).status === "idle");
       const afterClose = (await (await fetchT(s.url + "/api/render")).json()) as RenderState;
       assert.equal(afterClose.status, "idle");
       assert.equal(existsSync(partialOut), false);
@@ -697,22 +689,18 @@ test(
   async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "playcanvas" });
     const spawned: FakeChild[] = [];
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
-    });
 
     const tinyDiskMachine: MachineFacts = {
       ...GOOD_MACHINE,
       diskFreeMiB: 10,
     };
 
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
       exportCommand,
+      pageBuild: stubPageBuild(),
       renderDeps: {
         getMachineFacts: async () => tinyDiskMachine,
         sampleGpuUsedMiB: async () => null,
@@ -725,7 +713,7 @@ test(
           child.emit("close", 1);
         },
       },
-    });
+    }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
 
     try {
       const blocked = await fetchT(s.url + "/api/render", {
@@ -756,7 +744,7 @@ test(
         spawned[0].stderr.write(`error line ${i}\n`);
       }
       spawned[0].emit("close", 1);
-      await new Promise((r) => setTimeout(r, 30));
+      await eventually("the render to be reported as failed", async () => ((await (await fetchT(s.url + "/api/render")).json()) as RenderState).status === "failed");
 
       assert.equal(existsSync(partialOut), false);
       const st = (await (await fetchT(s.url + "/api/render")).json()) as RenderState;
@@ -779,20 +767,16 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "unknown" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
-    });
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
       exportCommand,
+      pageBuild: stubPageBuild(),
       renderDeps: {
         getMachineFacts: async () => GOOD_MACHINE,
       },
-    });
+    }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
     try {
       const plan = (await (await fetchT(s.url + "/api/render/plan")).json()) as RenderPlan;
       assert.equal(plan.engine, "unknown");
@@ -820,16 +804,12 @@ test(
       folderName: "demo&calc",
     });
     let spawnedCount = 0;
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
-    });
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
       exportCommand,
+      pageBuild: stubPageBuild(),
       renderDeps: {
         platform: "win32",
         getMachineFacts: async () => GOOD_MACHINE,
@@ -838,7 +818,7 @@ test(
           return createFakeChild(12345) as unknown as ChildProcess;
         },
       },
-    });
+    }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
     try {
       const res = await fetchT(s.url + "/api/render", {
         method: "POST",
@@ -873,17 +853,13 @@ test(
   async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "remotion" });
     let killedOnClose = false;
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
-    });
 
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
       exportCommand,
+      pageBuild: stubPageBuild(),
       renderDeps: {
         getMachineFacts: async () => GOOD_MACHINE,
         sampleGpuUsedMiB: async () => null,
@@ -893,7 +869,7 @@ test(
           child.emit("close", 1);
         },
       },
-    });
+    }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
 
     try {
       const res = await fetchT(s.url + "/api/render", {
@@ -922,18 +898,13 @@ test(
     const logDir = resolve(dir, "tools", "out");
     mkdirSync(logDir, { recursive: true });
     const spawned: FakeChild[] = [];
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let sse: SseStream | null = null;
-    t.after(async () => {
-      sse?.close();
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
-    });
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
       exportCommand,
+      pageBuild: stubPageBuild(),
       renderDeps: {
         getMachineFacts: async () => GOOD_MACHINE,
         sampleGpuUsedMiB: async () => null,
@@ -947,6 +918,9 @@ test(
           child.emit("close", 1);
         },
       },
+    }, () => {
+      sse?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
     });
 
     try {
@@ -973,7 +947,7 @@ test(
       assert.equal((ev.state as Extract<RenderState, { status: "running" }>).frame, 300);
 
       spawned[0].emit("close", 1);
-      await new Promise((r) => setTimeout(r, 30));
+      await eventually("the closed render to be reported as failed", async () => ((await (await fetchT(s.url + "/api/render")).json()) as RenderState).status === "failed");
     } finally {
       sse?.close();
       await s.close();
@@ -1037,7 +1011,7 @@ test(
     try {
       const pids = await new Promise<{ parentPid: number; childPid: number }>((res, rej) => {
         let out = "";
-        const timer = setTimeout(() => rej(new Error("timed out waiting for child PIDs")), 10_000);
+        const timer = setTimeout(() => rej(new Error("timed out waiting for child PIDs")), WAIT_MS);
         parent.stdout.setEncoding("utf8");
         parent.stdout.on("data", (chunk: string) => {
           out += chunk;
@@ -1061,10 +1035,7 @@ test(
       await killProcessTree(parent, { graceMs: 250 });
 
       // Poll briefly for OS process table cleanup
-      const deadline = Date.now() + 5_000;
-      while (Date.now() < deadline && (isPidAlive(parentPid) || isPidAlive(childPid))) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      await eventually("both processes to be gone", () => !isPidAlive(pids.parentPid) && !isPidAlive(pids.childPid));
 
       assert.equal(isPidAlive(parentPid), false, `parent pid ${parentPid} should be dead`);
       assert.equal(isPidAlive(childPid), false, `child pid ${childPid} should be dead`);
@@ -1083,23 +1054,19 @@ test(
     const { dir, exportCommand } = makeMinimalProject({ engine: "remotion" });
     const spawned: FakeChild[] = [];
     let mode: "exit-only" | "hung" = "exit-only";
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let sse: SseStream | null = null;
-    t.after(async () => {
-      sse?.close();
-      await s?.close();
-      rmSync(resolve(dir, ".."), { recursive: true, force: true });
-    });
-    s = await startServer({
+    const s = await serve(t, {
       projectDir: dir,
       res: "preview",
       open: false,
       exportCommand,
+      pageBuild: stubPageBuild(),
       renderDeps: {
         getMachineFacts: async () => GOOD_MACHINE,
         sampleGpuUsedMiB: async () => null,
         exitFinalizeDelayMs: 25,
-        cancelTimeoutMs: 80,
+        // Case 1 must end by its `exit` (40 ms), never by this one; case 2 waits it out.
+        cancelTimeoutMs: 3_000,
         spawn: () => {
           const child = createFakeChild(66000 + spawned.length);
           spawned.push(child);
@@ -1113,6 +1080,9 @@ test(
           // In "hung" mode, neither `exit` nor `close` ever fires.
         },
       },
+    }, () => {
+      sse?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
     });
 
     try {
@@ -1191,6 +1161,7 @@ test(
       const abandoned = spawned[1];
       abandoned.emit("exit", 1);
       abandoned.emit("close", 1);
+      await eventually("the abandoned render's late output to be tidied", () => !existsSync(partial2));
       await new Promise((r) => setTimeout(r, 120));
 
       assert.equal(existsSync(partial3), true, "the newer render's partial file survives the late exit");
@@ -1210,16 +1181,12 @@ test("a render with open drafts asks first (409 with the count); confirmDrafts s
   const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
   const { dir, exportCommand } = makeMinimalProject({ engine: "remotion", hasPrio: true });
   const spawned: { command: string; args: string[] }[] = [];
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await s?.close();
-    rmSync(resolve(dir, ".."), { recursive: true, force: true });
-  });
-  s = await startServer({
+  const s = await serve(t, {
     projectDir: dir,
     res: "preview",
     open: false,
     exportCommand,
+    pageBuild: stubPageBuild(),
     renderDeps: {
       getMachineFacts: async () => GOOD_MACHINE,
       spawn: (command: string, args: string[]) => {
@@ -1228,8 +1195,8 @@ test("a render with open drafts asks first (409 with the count); confirmDrafts s
       },
       killProcessTree: async (child) => { child.emit("close", 1); },
     },
-  });
-  const post = (body: object) => fetchT(s!.url + "/api/render", {
+  }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
+  const post = (body: object) => fetchT(s.url + "/api/render", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
   addDraft(dir, checkNewDraft({
@@ -1255,22 +1222,18 @@ test("a render with open drafts asks first (409 with the count); confirmDrafts s
 
 test("look plan and POST select the same command and reject unknown looks", TEST_TIMEOUT, async t => {
   const { dir } = makeMinimalProject({ engine: "remotion" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    try { await s?.close(); } finally { rmSync(resolve(dir, ".."), { recursive: true, force: true }); }
-  });
   const file = join(dir, "review/out/film.json");
   const film = JSON.parse(readFileSync(file, "utf8"));
   film.looks = [{ id: "blue", name: "Blue", problem: null }];
   writeFileSync(file, JSON.stringify(film));
   let args: string[] = [];
-  s = await startServer({ projectDir: dir, res: "preview", open: false,
+  const s = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild(),
     exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
     renderDeps: { getMachineFacts: async () => GOOD_MACHINE, sampleGpuUsedMiB: async () => 1,
       spawn: (_cmd, argv) => { args = [...argv]; return createFakeChild(1001) as unknown as ChildProcess; },
       killProcessTree: async child => { child.emit("close", 1); } },
-  });
-  const post = (look: unknown) => fetchT(s!.url + "/api/render", { method: "POST",
+  }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
+  const post = (look: unknown) => fetchT(s.url + "/api/render", { method: "POST",
     headers: { "content-type": "application/json" }, body: JSON.stringify({ look, choice: "final" }) });
   const plan = await (await fetchT(s.url + "/api/render/plan?look=blue")).json() as RenderPlan;
   assert.equal(plan.look, "blue");

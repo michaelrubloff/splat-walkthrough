@@ -1,6 +1,7 @@
 declare module "@project/plyStream.ts" {
   export const encodeScanCache: typeof import("../../../core/src/plyStream.ts").encodeScanCache | undefined;
   export const loadScanCache: typeof import("../../../core/src/plyStream.ts").loadScanCache | undefined;
+  export const openScanCache: typeof import("../../../core/src/plyStream.ts").openScanCache | undefined;
   export const loadPlyStream: typeof import("../../../core/src/plyStream.ts").loadPlyStream | undefined;
   export const loadPlyParallel: typeof import("../../../core/src/plyStream.ts").loadPlyParallel | undefined;
 }
@@ -22,6 +23,7 @@ declare module "@project/phone.ts" {
   export type Mode = "final" | "meter";
 
   export type EngineDebug = {
+    backend?: "webgl2";
     maxSh?: number;
     clear?: number;
     noDof?: boolean;
@@ -30,6 +32,8 @@ declare module "@project/phone.ts" {
     noFx?: boolean;
     sortTries?: number;
     sortBits?: 24 | 32;
+    backend?: "webgl2";
+    profile?: boolean;
   };
 
   export type EngineOptions = {
@@ -50,6 +54,8 @@ declare module "@project/phone.ts" {
     beforeSortUpdate?: (spark: unknown) => void;
     onWebGl?: (info: { renderer: string; software: boolean }) => void;
     onGpu?: (info: GpuInfo) => void;
+    baseFirst?: boolean;
+    onMark?: import("../../../core/src/phone.ts").EngineOptions["onMark"];
   };
 
   export type SparkEngine = {
@@ -176,4 +182,15 @@ declare module "@project/glow.tsl.ts" {
         dispose: () => void;
       })
     | undefined;
+}
+
+declare module "@project/compare.ts" {
+  export type VersionDef = import("../../../core/src/compare.ts").VersionDef;
+  export type Cut = import("../../../core/src/compare.ts").Cut;
+  export type Comparison = import("../../../core/src/compareDraw.ts").Comparison;
+  export type ComparisonModule = typeof import("../../../core/src/compareDraw.ts");
+}
+
+declare module "@project/compareDraw.ts" {
+  export const createComparison: typeof import("../../../core/src/compareDraw.ts").createComparison;
 }

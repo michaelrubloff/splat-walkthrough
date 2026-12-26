@@ -31,7 +31,7 @@ function without(source: string, names: string[]) {
 async function complaints(dir: string, entry: string) {
   try {
     const { warnings } = await build({ entryPoints: [join(dir, entry)], bundle: true, write: false, outdir: join(dir, "o"),
-      format: "esm", jsx: "automatic", packages: "external", logLevel: "silent" });
+      format: "esm", jsx: "automatic", packages: "external", loader: { ".woff2": "dataurl" }, logLevel: "silent" });
     return warnings.map(w => w.text);
   } catch (error) {
     return (error as { errors: { text: string }[] }).errors.map(e => e.text);

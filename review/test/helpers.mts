@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -14,8 +15,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { PageBuild } from "../src/build.mts";
 import type { NewNote } from "../src/notes.mts";
+import type { ServerOptions } from "../src/server.mts";
 
 export const REVIEW_DIR = resolve(import.meta.dirname, "..");
 export const REVIEW_NODE_MODULES = resolve(REVIEW_DIR, "node_modules");
@@ -49,6 +53,79 @@ export const guardFixtures = (root: string): void => {
 };
 guardFixtures(FIXTURES_DIR);
 
+/**
+ * The limit of a test that starts a process, a server or a bundle, and the one of a single wait inside a test. Only a
+ * real fault reaches them: they say nothing about speed, so a loaded machine passes too.
+ */
+export const SLOW = { timeout: 120_000 };
+export const WAIT_MS = 60_000;
+
+/** A process id that belongs to no process: Linux ids never go that high, and the id of a process that has just ended can be given out again. */
+export const DEAD_PID = 0x7ffffffc;
+
+/** Waits for a condition; `what` is named when it never comes. Checks at least once more after the deadline has passed. */
+export const eventually = async (what: string, ok: () => boolean | Promise<boolean>, ms = WAIT_MS): Promise<void> => {
+  const end = performance.now() + ms;
+  for (;;) {
+    const late = performance.now() >= end;
+    if (await ok()) return;
+    assert.ok(!late, `timed out after ${ms} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+/**
+ * Starts a window for a test. Its clean-up is registered before the start and waits for it, so a test that runs out of
+ * time while the window is starting leaves no server behind (that would keep the whole run from ending). `after` runs
+ * once the window is closed: remove the project there. `close` may be called early, and more than once.
+ */
+export const serve = async (
+  t: TestContext,
+  o: ServerOptions,
+  after?: () => void | Promise<void>,
+): Promise<{ url: string; close: () => Promise<void> }> => {
+  if (t.signal.aborted) {
+    await after?.();
+    throw new Error("the test is over: no window is started");
+  }
+  // Passed on as it is: a test may give options with getters.
+  const starting = import("../src/server.mts").then(({ startServer }) => startServer(o));
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= starting.then((s) => s.close()));
+  t.after(async () => {
+    try {
+      if (await starting.then(() => true, () => false)) await close();
+    } finally {
+      await after?.();
+    }
+  });
+  return { url: (await starting).url, close };
+};
+
+/**
+ * Stops the clock of `setTimeout` for a test, which then moves it with `t.mock.timers.tick`. The mock covers the whole
+ * process, and its `clearTimeout` ignores a timer that was started before it. A connection an earlier test's `fetch`
+ * left open can close meanwhile: its keep-alive timer would then stay on and throw, seconds later, once the connection
+ * is garbage collected. So a real timer is still cleared for real here. `t.mock.timers.reset()`, or the test's end,
+ * puts both functions back.
+ */
+export const stopTimeouts = (t: TestContext): void => {
+  const clearReal = globalThis.clearTimeout;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const clearMocked = globalThis.clearTimeout;
+  // Each of the two ignores the other's timers.
+  globalThis.clearTimeout = ((timer?: NodeJS.Timeout) => {
+    clearMocked(timer);
+    clearReal(timer);
+  }) as typeof clearTimeout;
+};
+
+/** A page build for tests that never read the page bundle or its hash: a real one takes seconds. */
+export const stubPageBuild = (hash = "stub"): PageBuild => ({
+  rebuild: async () => ({ hash, js: new Uint8Array(), report: { arrow: false, holds: [] } }),
+  dispose: async () => {},
+});
+
 export const TEST_PROJECT: string = process.env.REVIEW_TEST_PROJECT || RADIX_FIXTURE;
 export const TEST_GLIDE: string | undefined = process.env.REVIEW_TEST_GLIDE || undefined;
 
@@ -76,29 +153,38 @@ export const SAMPLE_NOTE: NewNote = {
 const LINK_DIRS = new Set(["node_modules", "public"]);
 const SKIP_DIRS = new Set(["out", "hyperframes", "tts"]);
 
-/** Remove a tempProject copy without ever following junctions or symlinks into the donor project. */
-export const removeTempProject = (dir: string): void => {
-  if (!existsSync(dir)) return;
-  const st = lstatSync(dir);
-  if (st.isSymbolicLink()) {
+const removeTree = (dir: string): void => {
+  if (!lstatSync(dir).isDirectory()) { // a junction or symlink too: only the link itself goes
     unlinkSync(dir);
     return;
   }
-  if (!st.isDirectory()) {
-    unlinkSync(dir);
-    return;
-  }
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isSymbolicLink() || lstatSync(full).isSymbolicLink()) {
-      unlinkSync(full);
-    } else if (entry.isDirectory()) {
-      removeTempProject(full);
-    } else {
-      unlinkSync(full);
+  for (const name of readdirSync(dir)) {
+    try {
+      removeTree(join(dir, name));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; // gone by itself
     }
   }
   rmdirSync(dir);
+};
+
+/**
+ * Remove a tempProject copy without ever following junctions or symlinks into the donor project. A closed window's
+ * last export can still be writing there for a moment, so files that come, go or are held are tried again for 10 s.
+ */
+export const removeTempProject = (dir: string): void => {
+  const end = performance.now() + 10_000;
+  for (;;) {
+    try {
+      removeTree(dir);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT" && !existsSync(dir)) return;
+      if (!["ENOENT", "ENOTEMPTY", "EBUSY", "EPERM", "EACCES"].includes(code) || performance.now() >= end) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
 };
 
 /** Link review's node_modules into a temp project copy if it has none (for project scripts like export-timeline). */

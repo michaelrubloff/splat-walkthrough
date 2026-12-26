@@ -6,6 +6,11 @@ type CacheState = Pick<ServerState, "scanCacheKey" | "scanCache">;
 type Encoded = ReturnType<NonNullable<Project["encodeScanCache"]>>;
 const yieldToPage = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
+/** Show a saved scan's base color before its view-dependent color. `?firstpicture=0` waits for both, as before. */
+const FIRST_PICTURE = true;
+export const wantsBaseFirst = (search: string, { openScanCache }: Project) =>
+  FIRST_PICTURE && typeof openScanCache === "function" && new URLSearchParams(search).get("firstpicture") !== "0";
+
 export function scanCacheUrl(name: string, { scanCacheKey, scanCache }: CacheState) {
   if (scanCacheKey && scanCache?.[name]?.formatKey === scanCacheKey) return "/scan-cache/" + encodeURIComponent(name);
 }

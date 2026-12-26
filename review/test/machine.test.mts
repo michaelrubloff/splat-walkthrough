@@ -11,6 +11,7 @@ import {
   parseNvidiaSmiUsedOutput,
   sampleGpuMemoryUsedMiB,
 } from "../src/machine.mts";
+import { SLOW, WAIT_MS } from "./helpers.mts";
 
 test("parseNvidiaSmiOutput parses single and multi-GPU CSV lines and handles N/A", () => {
   const single = parseNvidiaSmiOutput("NVIDIA RTX 6000 Ada Generation, 49140, 5120\n");
@@ -163,7 +164,7 @@ test("getMachineFacts collects NVIDIA, macOS unified, and unknown/timeout fallba
   assert.equal(macSample, null);
 });
 
-test("getMachineFacts timeout keeps the event loop alive until the fallback resolves", { timeout: 15_000 }, () => {
+test("getMachineFacts timeout keeps the event loop alive until the fallback resolves", SLOW, () => {
   const machineUrl = pathToFileURL(resolve(import.meta.dirname, "..", "src", "machine.mts")).href;
   const script = [
     `import { getMachineFacts } from ${JSON.stringify(machineUrl)};`,
@@ -177,7 +178,7 @@ test("getMachineFacts timeout keeps the event loop alive until the fallback reso
   ].join("\n");
   const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: WAIT_MS,
   });
   assert.equal(res.status, 0, `child failed (status ${res.status}):\n${res.stderr}\n${res.stdout}`);
   assert.deepEqual(JSON.parse(res.stdout.trim()), { source: "unknown" });

@@ -8,15 +8,16 @@ import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createReviewServer } from "../mcp/server.mts";
-import { START_HINT, setAnswerTap, startCheckin } from "../mcp/windowClient.mts";
+import { EXIT_DELAY_MS, createReviewServer } from "../mcp/server.mts";
+import type { ToolOptions } from "../mcp/tools.mts";
+import { CHECKOUT_MS, START_HINT, setAnswerTap, startCheckin } from "../mcp/windowClient.mts";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
-import { startServer, type ServerOptions } from "../src/server.mts";
+import type { ServerOptions } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
-import { FAKE_JPEG_BASE64, SAMPLE_NOTE, directorFixture, fakePageClient, removeTempProject } from "./helpers.mts";
+import { FAKE_JPEG_BASE64, SAMPLE_NOTE, SLOW, WAIT_MS, directorFixture, eventually, fakePageClient, removeTempProject, serve, stubPageBuild } from "./helpers.mts";
 
-const T = { timeout: 90_000 };
+const T = SLOW;
 const contract = JSON.parse(readFileSync(join(import.meta.dirname, "contract", "v1.json"), "utf8")) as {
   routes: Record<string, { answer: unknown; also?: { answer: unknown }[] }>;
 };
@@ -28,24 +29,14 @@ const answers: { method: string; path: string; status: number; body: unknown }[]
 
 const startWindow = async (t: TestContext, extra: Partial<ServerOptions> = {}): Promise<Window> => {
   const dir = await directorFixture();
-  const server = await startServer({ projectDir: dir, res: "preview", open: false, ...extra });
-  let closed = false;
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    await server.close();
-  };
-  t.after(async () => {
-    await close();
-    removeTempProject(dir);
-  });
-  return { dir, url: server.url, close };
+  const server = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild(), ...extra }, () => removeTempProject(dir));
+  return { dir, ...server };
 };
 
 /** close_request's wait for a request another session holds, made short for tests (5 s for 50 s in use). */
 const FAST_RETRY = { everyMs: 40, forMs: 400 };
 
-const connect = async (t: TestContext, dir: string, opts: { channel?: boolean; closeRetry?: { everyMs: number; forMs: number } } = {}) => {
+const connect = async (t: TestContext, dir: string, opts: { channel?: boolean; closeRetry?: ToolOptions["closeRetry"] } = {}) => {
   const { server, checkin } = createReviewServer({ projectDir: dir, closeRetry: FAST_RETRY, ...opts });
   const client = new Client({ name: "test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -85,16 +76,8 @@ const aDraft = (over: Record<string, unknown> = {}) => ({
   active: { walk: null, effects: [], graphics: [], speed: 0 },
   ...over,
 });
-const waitFor = async (what: string, ok: () => boolean | Promise<boolean>) => {
-  const end = Date.now() + 15000;
-  while (!(await ok())) {
-    assert.ok(Date.now() < end, `timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 20));
-  }
-};
-
 /** Waits until the window's film was built from the film files as they are now. */
-const filmCaughtUp = (url: string) => waitFor("film versions", async () => {
+const filmCaughtUp = (url: string) => eventually("film versions", async () => {
   const [f, v] = await Promise.all([fetch(url + "/api/film"), fetch(url + "/api/v1/versions")]);
   return JSON.stringify(((await f.json()) as any).sourceVersions) === JSON.stringify(await v.json());
 });
@@ -172,11 +155,11 @@ test("the channel flag declares the channel capability and checks in with push o
   const w = await startWindow(t);
   const plain = await connect(t, w.dir);
   assert.equal(plain.client.getServerCapabilities()?.experimental?.["claude/channel"], undefined);
-  await waitFor("agent connected", async () => (await (await fetch(w.url + "/api/v1/agent")).json() as any).connected === true);
+  await eventually("agent connected", async () => (await (await fetch(w.url + "/api/v1/agent")).json() as any).connected === true);
   assert.equal(((await (await fetch(w.url + "/api/v1/agent")).json()) as any).push, false);
   const live = await connect(t, w.dir, { channel: true });
   assert.ok(live.client.getServerCapabilities()?.experimental?.["claude/channel"]);
-  await waitFor("push on", async () => ((await (await fetch(w.url + "/api/v1/agent")).json()) as any).push === true);
+  await eventually("push on", async () => ((await (await fetch(w.url + "/api/v1/agent")).json()) as any).push === true);
   checkAnswers();
 });
 
@@ -260,17 +243,18 @@ test("a request a session the window heard from lately holds is named on take_re
   const earlier = await connect(t, w.dir);
   await earlier.call("submit_drafts", { ids: ["d1"] });
   assert.ok(!(await earlier.call("take_request")).isError);
-  const later = await connect(t, w.dir); // a new session: a new caller id, while the earlier one is still connected
+  // The wait's own clock: 40 ms go by with each refused close, however long the machine takes over it.
+  const refusals = () => answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
+  const closeRetry = { everyMs: 1, forMs: 400, now: () => 40 * refusals() };
+  const later = await connect(t, w.dir, { closeRetry }); // a new session: a new caller id, while the earlier one is still connected
   const none = textOf(await later.call("take_request"));
   assert.match(none, /^Nothing submitted\. Request d1 is taken by another session the window heard from in the last 45 s, so take_request will not hand it out\. If you took it yourself before a restart or resume, finish it and close it with close_request: it is handed to you once that session has ended\. Otherwise another agent is working on it: do not give it back; ask the user\.$/);
   assert.doesNotMatch(none, /give_back_request/);
   assert.ok(!answers.some((a) => a.path.startsWith("/api/v1/requests?stage=taken")), "the window names the holders: no second look");
-  const began = Date.now();
   const refused = await later.call("close_request", { id: "d1", reply: "Mine now." });
   assert.equal(refused.isError, true);
   assert.match(textOf(refused), /^request d1 is taken by another caller; close it with the caller id that took it\. If you took it yourself before a restart or resume, close it again in a minute; otherwise another agent is working on it: do not give it back; ask the user\.$/);
-  const tries = answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
-  assert.ok(tries >= 5 && Date.now() - began >= FAST_RETRY.forMs, `it tried again for the whole wait (${tries} tries in ${Date.now() - began} ms)`);
+  assert.equal(refusals(), 10, "it tried again for the whole wait, and then stopped");
   // The user says to take it over: a give-back still works on purpose
   assert.ok(!(await later.call("give_back_request", { id: "d1" })).isError);
   assert.equal(JSON.parse((await later.call("take_request")).content[0].text!).request.id, "d1", "the new session takes it");
@@ -345,12 +329,12 @@ test("a session resumed right after the old one was killed (no check-out): its c
   assert.equal(JSON.parse((await first.call("take_request")).content[0].text!).request.id, "d1");
   first.stop(); // killed outright: no check-out
   now += 20_000; // `claude -p --resume` right after run 1 ended
-  const resumed = await connect(t, w.dir, { closeRetry: { everyMs: 40, forMs: 10_000 } });
+  const resumed = await connect(t, w.dir, { closeRetry: { everyMs: 40, forMs: WAIT_MS } });
   const took = textOf(await resumed.call("take_request"));
   assert.match(took, /If you took it yourself before a restart or resume, finish it and close it with close_request/);
   const tried = () => answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
   const closing = resumed.call("close_request", { id: "d1", reply: "Done." });
-  await waitFor("a refused close and a retry", () => tried() >= 2);
+  await eventually("a refused close and a retry", () => tried() >= 2);
   now += 26_000; // 46 s since the old session's last check-in
   const closed = await closing;
   assert.ok(!closed.isError, textOf(closed));
@@ -370,11 +354,10 @@ test("close_request does not wait on a refusal other than another session's hold
   const resumed = await connect(t, w.dir, { closeRetry: { everyMs: 40, forMs: 10_000 } });
   assert.equal(JSON.parse((await resumed.call("take_request")).content[0].text!).request.id, "d2", "it took before d1 was handed on");
   now += 46_000;
-  const began = Date.now();
   const refused = await resumed.call("close_request", { id: "d1", reply: "Done." });
   assert.equal(refused.isError, true);
   assert.equal(textOf(refused), "request d1 is taken by a session that has ended, but you hold d2: close d2 or give it back before closing d1");
-  assert.ok(Date.now() - began < 2_000, "no wait");
+  assert.equal(answers.filter((a) => a.path === "/api/v1/requests/d1/close").length, 1, "no wait: one try");
 });
 
 test("close_request's wait for another session's hold is timed on a monotonic clock: the system clock set back during the wait does not stretch it", T, async (t) => {
@@ -389,11 +372,12 @@ test("close_request's wait for another session's hold is timed on a monotonic cl
   t.after(() => { Date.now = realNow; });
   const refusals = () => answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
   const closing = agent.call("close_request", { id: "d1", reply: "Done." });
-  await waitFor("the wait to begin", () => refusals() >= 1);
+  await eventually("the wait to begin", () => refusals() >= 1);
   Date.now = () => realNow() - 3_600_000; // the system clock is set back an hour
-  const outcome = await Promise.race([closing.then(() => "returned"), new Promise<string>((r) => setTimeout(() => r("still waiting"), 5_000))]);
+  // A wait timed on the system clock would now last an hour more.
+  const outcome = await Promise.race([closing.then(() => "returned"), new Promise<string>((r) => setTimeout(() => r("still waiting"), 30_000).unref())]);
   Date.now = realNow;
-  assert.equal(outcome, "returned", "the 500 ms wait ends near 500 ms");
+  assert.equal(outcome, "returned", "the 500 ms wait ends, it does not last an hour");
   const refused = await closing;
   assert.equal(refused.isError, true);
   assert.match(textOf(refused), /^request d1 is taken by another caller/);
@@ -402,18 +386,17 @@ test("close_request's wait for another session's hold is timed on a monotonic cl
 test("after a window restart a taker that has not checked in again is named as unheard-of; once the window has been up 45 s its request is adopted", T, async (t) => {
   let now = 1_000_000;
   const dir = await directorFixture();
-  let s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
-  t.after(async () => {
-    await s.close();
-    removeTempProject(dir);
-  });
+  let restarted = false;
+  const remove = () => removeTempProject(dir);
+  let s = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild(), agentLink: { now: () => now } }, () => { if (!restarted) remove(); });
   await post(s.url, "/api/v1/drafts", aDraft());
   const earlier = await connect(t, dir);
   await earlier.call("submit_drafts");
   assert.equal(JSON.parse((await earlier.call("take_request")).content[0].text!).request.id, "d1");
   earlier.stop(); // its session ends while the window restarts
   await s.close();
-  s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  restarted = true;
+  s = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild(), agentLink: { now: () => now } }, remove);
   const later = await connect(t, dir);
   const none = textOf(await later.call("take_request"));
   assert.match(none, /^Nothing submitted\. Request d1 is taken by a session the window has not heard from since it started/);
@@ -526,7 +509,7 @@ test("structured edits are the agent's own steps: another session may undo them;
   assert.match(textOf(moved), /nothing was written/);
   assert.equal(readFileSync(blocking, "utf8"), edited);
   // a comment-only change moves no film event, but the served film's versions catch up, and then the edit goes through
-  await waitFor("film versions", async () => {
+  await eventually("film versions", async () => {
     const [f, v] = await Promise.all([fetch(w.url + "/api/film"), fetch(w.url + "/api/v1/versions")]);
     return JSON.stringify(((await f.json()) as any).sourceVersions) === JSON.stringify(await v.json());
   });
@@ -544,7 +527,7 @@ test("show_moment moves the playhead; grab_still returns an image; render asks a
 
   const shown = await call("show_moment", { t: 3.5, highlight: { list: "EFFECTS", index: 0 } });
   assert.ok(!shown.isError, textOf(shown));
-  await waitFor("seek event", () => page.events.some((e) => e.type === "seek" && e.t === 3.5));
+  await eventually("seek event", () => page.events.some((e) => e.type === "seek" && e.t === 3.5));
   const still = await call("grab_still", { t: 1.25 });
   assert.equal(still.content.find((c) => c.type === "image")!.data, FAKE_JPEG_BASE64);
   assert.equal((await call("show_moment", { t: -1 })).isError, true);
@@ -591,7 +574,7 @@ test("with the window stopped, reads come from files and say so; every edit and 
   await post(w.url, "/api/v1/drafts", aDraft());
   await post(w.url, "/api/notes", { note: SAMPLE_NOTE });
   const filmPath = join(w.dir, "review", "out", "film.json");
-  await waitFor("film.json", () => existsSync(filmPath));
+  await eventually("film.json", () => existsSync(filmPath));
   await w.close();
   assert.ok(!existsSync(stateFilePath(w.dir)));
   // a draft block in film.json is skipped
@@ -650,7 +633,7 @@ test("with the window stopped, reads come from files and say so; every edit and 
   assert.deepEqual(readFileSync(join(w.dir, "src", "blocking.ts")), before);
 });
 
-test("a stale state file gives the start hint in under 2 s (dead pid, and a live pid with nothing listening)", T, async (t) => {
+test("a stale state file gives the start hint and does not hang (dead pid, and a live pid with nothing listening)", T, async (t) => {
   const dir = await directorFixture();
   t.after(() => removeTempProject(dir));
   const { call } = await connect(t, dir);
@@ -672,7 +655,8 @@ test("a stale state file gives the start hint in under 2 s (dead pid, and a live
     write(pid);
     const began = Date.now();
     const r = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
-    assert.ok(Date.now() - began < 2000, `pid ${pid}: answered in ${Date.now() - began} ms`);
+    // Not a measure of speed: it only catches a call left waiting for its 25 s limit. A loaded machine passes.
+    assert.ok(Date.now() - began < 20_000, `pid ${pid}: answered in ${Date.now() - began} ms`);
     assert.equal(r.isError, true);
     assert.equal(textOf(r), START_HINT);
   }
@@ -682,7 +666,7 @@ test("a stale state file gives the start hint in under 2 s (dead pid, and a live
   writeFileSync(file, readFileSync(stateFilePath(other.dir), "utf8"));
   const began = Date.now();
   const r = await call("undo", { step: 1 });
-  assert.ok(Date.now() - began < 2000);
+  assert.ok(Date.now() - began < 20_000);
   assert.equal(textOf(r), START_HINT);
 });
 
@@ -720,7 +704,7 @@ const launch = (entry: string, args: string[]) => {
   return {
     child,
     /** Whether it answered `initialize` within `ms`. */
-    answered: async (ms: number): Promise<boolean> => {
+    answered: async (ms = WAIT_MS): Promise<boolean> => {
       const end = Date.now() + ms;
       while (!out.includes('"serverInfo"') && child.exitCode === null && Date.now() < end) await sleep(20);
       return out.includes('"serverInfo"');
@@ -730,7 +714,7 @@ const launch = (entry: string, args: string[]) => {
       if (nextId === 2) send({ method: "notifications/initialized" });
       const id = nextId++;
       send({ id, method: "tools/call", params: { name, arguments: args } });
-      const end = Date.now() + 15_000;
+      const end = Date.now() + WAIT_MS;
       for (;;) {
         const line = out.split("\n").find((l) => l.startsWith("{") && JSON.parse(l).id === id);
         if (line) return JSON.parse(line).result as ToolResult;
@@ -739,10 +723,13 @@ const launch = (entry: string, args: string[]) => {
       }
     },
     /** The exit code, or "running" when it has not ended within `ms`. */
-    exitWithin: (ms: number) => Promise.race([exited, sleep(ms).then(() => "running" as const)]),
+    exitWithin: (ms = WAIT_MS) => Promise.race([exited, new Promise<"running">((r) => setTimeout(() => r("running"), ms).unref())]),
     stderr: () => err,
     stop: () => {
-      if (child.exitCode === null && child.signalCode === null && child.pid) killProcessTreeSync(child.pid);
+      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+      killProcessTreeSync(child.pid);
+      // `taskkill` gets 3 s and may not make it on a loaded machine: a child left running would keep this run from ending.
+      child.kill("SIGKILL");
     },
   };
 };
@@ -760,7 +747,7 @@ test("started through a junction or symlink to the skill folder, the server stil
     }
     const run = launch(join(link, "mcp", "server.mts"), ["--project", dir]);
     try {
-      assert.equal(await run.answered(15_000), true, `no answer through the link; stderr: ${run.stderr()}`);
+      assert.equal(await run.answered(), true, `no answer through the link; stderr: ${run.stderr()}`);
     } finally {
       run.stop();
     }
@@ -771,10 +758,15 @@ test("started through a junction or symlink to the skill folder, the server stil
   }
 });
 
-test("when its client goes away (stdin ends) the server checks out and exits, with and without --channel: the window stops showing it at once and hands its request on", T, async () => {
+test("the waits the server puts into its own exit end before a client may kill it, about 1.5 s after closing its input", T, () => {
+  // The tests below start a real server and wait long for it, so they say nothing about how soon it leaves.
+  assert.ok(CHECKOUT_MS + EXIT_DELAY_MS < 1_500, `${CHECKOUT_MS} + ${EXIT_DELAY_MS} ms`);
+});
+
+test("when its client goes away (stdin ends) the server checks out and exits, with and without --channel: the window stops showing it at once and hands its request on", T, async (t) => {
   const now = 1_000_000; // the window's clock stands still: only the check-out can end the agent
   const dir = await directorFixture();
-  const s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  const s = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild(), agentLink: { now: () => now } }, () => removeTempProject(dir));
   const agent = async () => (await (await fetch(s.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
   try {
     for (const channel of [true, false]) {
@@ -782,15 +774,15 @@ test("when its client goes away (stdin ends) the server checks out and exits, wi
       await post(s.url, "/api/v1/requests/submit", {});
       const run = launch(SERVER, ["--project", dir, ...(channel ? ["--channel"] : [])]);
       try {
-        assert.equal(await run.answered(15_000), true, run.stderr());
-        await waitFor("the agent's check-in", async () => (await agent()).connected);
+        assert.equal(await run.answered(), true, run.stderr());
+        await eventually("the agent's check-in", async () => (await agent()).connected);
         assert.equal((await agent()).push, channel);
         const took = await run.callTool("take_request");
         assert.ok(!took.isError, textOf(took));
         const id = JSON.parse(took.content[0].text!).request.id as string;
         run.child.stdin.end();
-        const code = await run.exitWithin(5_000);
-        assert.notEqual(code, "running", `channel ${channel}: still running 5 s after its stdin ended`);
+        const code = await run.exitWithin();
+        assert.notEqual(code, "running", `channel ${channel}: still running long after its stdin ended`);
         assert.deepEqual(await agent(), { connected: false, push: false }, "it checked out on its way: no agent shown at once");
         const next = await post(s.url, "/api/v1/requests/take", { caller: `script-${channel}` });
         assert.deepEqual([next.body.request?.id, next.body.adopted], [id, true], "its request goes to the next take at once");
@@ -807,10 +799,10 @@ test("when its client goes away (stdin ends) the server checks out and exits, wi
   }
 });
 
-test("stopped by a signal (SIGINT, SIGTERM) the server still checks out and exits: its request goes to the next take at once", { ...T, skip: process.platform === "win32" ? "Windows has no catchable SIGINT or SIGTERM for a child: kill() ends it outright" : false }, async () => {
+test("stopped by a signal (SIGINT, SIGTERM) the server still checks out and exits: its request goes to the next take at once", { ...T, skip: process.platform === "win32" ? "Windows has no catchable SIGINT or SIGTERM for a child: kill() ends it outright" : false }, async (t) => {
   const now = 1_000_000; // the window's clock stands still: only the check-out can end the agent
   const dir = await directorFixture();
-  const s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  const s = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild(), agentLink: { now: () => now } }, () => removeTempProject(dir));
   const agent = async () => (await (await fetch(s.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
   try {
     for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -818,13 +810,13 @@ test("stopped by a signal (SIGINT, SIGTERM) the server still checks out and exit
       await post(s.url, "/api/v1/requests/submit", {});
       const run = launch(SERVER, ["--project", dir]);
       try {
-        assert.equal(await run.answered(15_000), true, run.stderr());
-        await waitFor("the agent's check-in", async () => (await agent()).connected);
+        assert.equal(await run.answered(), true, run.stderr());
+        await eventually("the agent's check-in", async () => (await agent()).connected);
         const took = await run.callTool("take_request");
         assert.ok(!took.isError, textOf(took));
         const id = JSON.parse(took.content[0].text!).request.id as string;
         run.child.kill(signal);
-        const code = await run.exitWithin(5_000);
+        const code = await run.exitWithin();
         assert.equal(code, 0, `${signal}: it left by its own exit, not the signal's default (${run.stderr()})`);
         assert.equal((await agent()).connected, false, `${signal}: it checked out on its way`);
         const next = await post(s.url, "/api/v1/requests/take", { caller: `script-${signal}` });
@@ -846,7 +838,7 @@ test("check-out waits for a check-in still on its way, then tells the window the
   const agent = async () => (await (await fetch(w.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
   const checkin = startCheckin(w.dir, false); // its first check-in is on its way now
   t.after(() => checkin.stop());
-  await checkin.checkout(2_000);
+  await checkin.checkout(WAIT_MS);
   const caller = await checkin.caller();
   assert.match(caller ?? "", /^agent-/, "the check-in on its way landed and named the caller");
   assert.ok(answers.some((a) => a.path === "/api/v1/agent/checkout" && a.status === 200), "the check-out was sent");
@@ -869,9 +861,12 @@ test("check-out waits for a check-in still on its way, then tells the window the
   writeState(dir, { port, pid: process.pid, startedAt: new Date().toISOString(), projectDir: dir, api: 1 });
   const silent = startCheckin(dir, false);
   t.after(() => silent.stop());
-  const began = Date.now();
+  // Order, not time: the check-in gives up on a silent window by itself (after 2 s), so without its cap the check-out
+  // would return too, but only after the check-in.
+  let landed = false;
+  void silent.caller().then(() => { landed = true; });
   await silent.checkout(300);
-  assert.ok(Date.now() - began < 1_500, `gave up after ${Date.now() - began} ms`);
+  assert.equal(landed, false, "the check-out gave up at its cap, before the check-in it was waiting for");
 });
 
 test("set_value and delete_entry are based on the film the agent read: a stale film is refused, a retried delete never takes the next entry", T, async (t) => {

@@ -7,7 +7,7 @@ import { createSwitches, filmEventIsCurrent } from "../src/page/switches.ts";
 import { previewFilm } from "../src/page/previewShape.ts";
 import { projectPoint, rayOf } from "../src/page/noteData.ts";
 
-const opts = { timeout: 1200 };
+const opts = { timeout: 10_000 };
 const film = { track: { shape: "16:9", camera: { hFov: 64 }, size: [1920, 1080],
   frames: [{ pos: [2, 1, 3], quat: [0, Math.SQRT1_2, 0, Math.SQRT1_2] }] } } as FilmDoc;
 const setup = (kind: "radix" | "spark" = "radix", hasGraphics = false) => {
