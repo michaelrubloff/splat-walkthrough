@@ -186,17 +186,58 @@ class Ground(Timed):
         g = snow.ground(join(patch(-5, 5, -3, 3), buried), walk(), 5)
         self.assertLess(np.abs(g.h[g.have]).max(), 0.01)
 
+    def sparse_road(self, level=0., sheet=None):
+        parts = [patch(-5, 0, -3, 3),
+                 patch(0, 5, -3, 3, level, step=.17, mid=.09, vert=.045),
+                 patch(0, 5, -3, 3, level, step=.23, mid=.09, vert=.025, seed=3)]
+        if sheet is not None:
+            parts.append(patch(0, 5, -3, 3, sheet, step=.16, mid=.03, vert=.006, op=.22, seed=4))
+        return join(*parts)
+
     def test_sparse_visible_sheet_above_a_buried_broad_layer(self):
         # Only the buried returns are opaque enough to carry the search out from the walk.
         sunk = lambda x, z: -.24 * np.clip(x / 1.5, 0, 1)
-        s = join(patch(-5, 0, -3, 3),
-                 patch(0, 5, -3, 3, sunk, step=.17, mid=.09, vert=.045),
-                 patch(0, 5, -3, 3, sunk, step=.23, mid=.09, vert=.025, seed=3),
-                 patch(0, 5, -3, 3, -.012, step=.16, mid=.03, vert=.006, op=.22, seed=4))
+        s = self.sparse_road(sunk, -.012)
         g = snow.ground(s, walk(-3, -.5), 6)
         x = np.linspace(2, 4, 60)
         self.assertTrue(at(g, g.known, x, 0.).all())
         self.assertLess(np.max(np.abs(at(g, g.h, x, 0.))), .02)
+
+    def assert_no_lift(self, s, level=lambda x, z: 0.):
+        # Keep even the edges and the holes exactly as the original fine search found them.
+        route = walk(-3, -.5)
+        with mock_patch.object(snow, "_sparse_surface", return_value=None, create=True):
+            original = snow.ground(s, route, 6)
+        g = snow.ground(s, route, 6)
+        z, x = np.nonzero(g.known)
+        x, z = g.x0 + (x + .5) * g.res, g.z0 + (z + .5) * g.res
+        inside = (x > 1.3) & (x < 4) & (abs(z) < 2)
+        self.assertGreater(inside.sum(), 1000)
+        error = g.h[g.known][inside] - level(x[inside], z[inside])
+        self.assertLess(abs(np.median(error)), .005)
+        np.testing.assert_array_equal(g.h, original.h)
+        np.testing.assert_array_equal(g.raw, original.raw)
+
+    def test_sparse_ramp(self):
+        ramp = lambda x, z: .2 * x
+        self.assert_no_lift(self.sparse_road(ramp, ramp), ramp)
+
+    def test_sparse_stairs(self):
+        stairs = lambda x, z: .17 * np.clip(np.floor((x - 1) / .3) + 1, 0, 9)
+        self.assert_no_lift(self.sparse_road(stairs, stairs), stairs)
+
+    def test_planter_above_sparse_ground(self):
+        planter = patch(2, 3, -.5, .5, .28, step=.12, mid=.05, vert=.006, seed=9)
+        self.assert_no_lift(join(self.sparse_road(), planter))
+
+    def test_car_underside_above_sparse_ground(self):
+        car_floor = patch(1.6, 3.4, -.9, .9, .22, step=.12, mid=.05, vert=.01, op=.6, seed=9)
+        self.assert_no_lift(join(self.sparse_road(), car_floor))
+
+    def test_scattered_faint_floaters_above_sparse_ground(self):
+        specks = patch(0, 5, -3, 3, step=.6, mid=.03, vert=.01, op=.25, seed=8)
+        specks["h"] = np.random.default_rng(2).uniform(.05, .33, len(specks["h"]))
+        self.assert_no_lift(join(self.sparse_road(), specks))
 
     def test_a_small_gap_is_closed_on_the_plane_of_its_rim(self):
         s = patch(-5, 5, -3, 3, lambda x, z: 0.1 * x)
@@ -583,6 +624,23 @@ class Cover(Timed):
 
 
 class Surface(Timed):
+    def test_deep_snow_at_a_drift_fits_the_films_601_groups(self):
+        g, c, blocked, _ = built(patch(-4, 4, -3, 3), reach=3)
+        x = g.x0 + (np.indices(g.shape)[1] + .5) * g.res
+        g.h = g.raw = np.where(x >= 0, .16, 0.)
+        depth = .4
+        sf = snow.surface(g, c, blocked, depth=depth)
+        # Prescribe maximum banking across the step. Even the lower top now
+        # exceeds 600 mm where the drift has raised its support.
+        sf.depth[sf.keep] = 1.5 * depth
+        self.assertGreater((sf.ground + sf.depth - g.h)[sf.keep & (x < 0)].max(), .61)
+        out = snow.floor_splats(g, sf, np.ones(g.shape))
+        self.assertGreaterEqual(out.rise.min(), 0)
+        self.assertLessEqual(out.rise.max(), .6)
+        groups = np.bincount(np.floor(out.rise * 1000).astype(int))
+        self.assertLessEqual(len(groups), 601)
+        self.assertEqual(groups.sum(), len(out.pos))
+
     def test_clearance_on_both_grids_and_through_growth_and_melt(self):
         # Prescribe the measured cells directly so even a 1 m edge has known ground on both sides.
         g, c, blocked, _ = built(patch(-4, 4, -3, 3), reach=3)
@@ -624,14 +682,37 @@ class Surface(Timed):
         prints = feet(-2.7, 3, .6)
         tires = [((-3, -.75), (3, -.75))]
         along = lambda x, z: (np.abs(x) < .015) & (np.abs(z) < 2.4)
+
+        def check_sides(grid, res, top, keep, zone=None):
+            ones = np.ones_like(top)
+            count = 0
+            for side in snow._sides(g, grid, res, keep, top, ones, ones, zone):
+                x, y, z = side.pos.T
+                # Fine centers may be clamped half a square into the low tread.
+                # Round toward the high tread to recover the intended shared edge.
+                across = side.normal[:, 0] != 0
+                dx, dz = -.25 * np.sign(side.normal[:, [0, 2]].T)
+                ix = np.rint((x - grid.x0) / res + dx - .5 - .5 * across).astype(int)
+                iz = np.rint((z - grid.z0) / res + dz - 1 + .5 * across).astype(int)
+                high = np.maximum(top[iz, ix], top[iz + ~across, ix + across])
+                base = at(g, g.h, x, z)
+                vertical = np.sqrt((1 - side.normal[:, 1] ** 2) * side.wide ** 2
+                                   + side.normal[:, 1] ** 2 * side.thin ** 2)
+                self.assertTrue((y + vertical <= high + 1e-9).all())
+                self.assertTrue((y - vertical >= base - 1e-9).all())
+                count += along(x, z).sum()
+            return count
+
         for name, options in (("plain", {}), ("prints", dict(steps=prints)),
                               ("both", dict(steps=prints, tires=tires))):
             with self.subTest(name=name):
                 sf = snow.surface(g, c, blocked, vary=0, **options)
                 out = snow.floor_splats(g, sf, np.ones(g.shape))
+                count = check_sides(g, g.res, sf.ground + sf.depth, sf.keep, sf.zone)
                 points = side_samples(g, g.res, sf.ground + sf.depth, sf.keep & ~sf.zone, along)
                 if sf.fine is not None:
                     f = sf.fine
+                    count += check_sides(f, snow.FINE, f.top, f.keep)
                     fine = side_samples(f, snow.FINE, f.top, f.keep, along)
                     self.assertGreater(len(fine), 1000)
                     # A fine face can be 1 cm from the true edge of the measured tread.
@@ -639,6 +720,8 @@ class Surface(Timed):
                     edge[:, 0] = 0
                     points = np.vstack([points, fine, edge])
                 self.assertGreater(len(points), 10000)
+                # Five rows per 5 cm, or eight per 2 cm including the pressed edges.
+                self.assertLessEqual(count / 4.8, 100 if sf.fine is None else 400)
                 self.assertEqual(uncovered(out, points), 0)
 
     def test_an_isolated_bad_vote_does_not_raise_a_drift_on_flat_road(self):

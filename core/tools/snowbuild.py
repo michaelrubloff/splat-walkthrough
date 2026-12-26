@@ -214,6 +214,94 @@ def _settle(h):
     return h
 
 
+def _sheet_planes(peak, x, z, rough, possible):
+    """Fit the visible layer in a one-meter radius and evaluate it at each search square."""
+    plane = np.zeros((*rough.shape, 3))
+    core = np.zeros_like(possible)
+    for i, j in zip(*np.nonzero(possible)):
+        window = np.s_[max(0, i - 4):i + 5, max(0, j - 4):j + 5]
+        ok = np.isfinite(peak[window])
+        h = peak[window][ok]
+        if len(h) < 10:
+            continue
+        dx = x[window][ok] - (j + .5) * COARSE
+        dz = z[window][ok] - (i + .5) * COARSE
+        X = np.column_stack([dx, dz, np.ones(len(h))])
+        # Start at the median to resist isolated high returns. Tighten around
+        # the tilt, requiring at least ten columns and half the votes to agree.
+        fit = np.array([0., 0., np.median(h)])
+        for width in (THIN, .04, .035):
+            agree = np.abs(h - X @ fit) < width
+            if agree.sum() < max(10, .5 * len(h)):
+                break
+            fit, _, rank, _ = np.linalg.lstsq(X[agree], h[agree], rcond=None)
+            if rank < 3:
+                break
+        else:
+            # Reject steep flights even if several tread edges happen to line up.
+            if fit[2] > rough[i, j] + OFF and np.linalg.norm(fit[:2]) <= .3:
+                plane[i, j] = fit
+                core[i, j] = True
+    if not core.any():
+        return None
+    distance, index = ndimage.distance_transform_edt(~core, return_indices=True)
+    dz, dx = (np.indices(rough.shape) - index) * COARSE
+    a, b, c = plane[tuple(index)].transpose(2, 0, 1)
+    return a * dx + b * dz + c, distance * COARSE
+
+
+def _join_sheet(g, dense, sheet, use):
+    """Keep patches that meet the original ground. Limit their height by that ground's local grade."""
+    if not use.any():
+        return None
+    centers = np.s_[WIDE // 2::WIDE, WIDE // 2::WIDE]
+    level = g.h[centers]
+    good = g.have[centers] & ~use
+    # Look across up to three search squares of broken capture at the rim.
+    # A flat object hanging above the road has no such points of contact.
+    rim = ndimage.binary_dilation(use, iterations=3) & good
+    meet = rim & (np.abs(sheet - level) < THIN)
+    label, n = ndimage.label(use, np.ones((3, 3)))
+    keep = np.bincount(_nearest(label, use)[meet], minlength=n + 1) >= 3
+    solid = good & dense
+    good &= ~ndimage.binary_dilation(use)
+    use &= keep[label]
+    if not use.any():
+        return None
+
+    # Fit within two meters, preferring solid ground. With too little surrounding
+    # ground (e.g. inside a wide depression) rely on the rim-connected sheet alone.
+    reference = sheet.copy()
+    for i, j in zip(*np.nonzero(use)):
+        window = np.s_[max(0, i - 8):i + 9, max(0, j - 8):j + 9]
+        mask = solid[window] if solid[window].sum() >= 12 else good[window]
+        dz, dx = np.nonzero(mask)
+        if len(dx) < 12:
+            continue
+        X = np.column_stack([dz - min(i, 8), dx - min(j, 8), np.ones(len(dx))])
+        y = level[window][mask]
+        ok = np.ones(len(y), bool)
+        for _ in range(4):
+            fit, _, rank, _ = np.linalg.lstsq(X[ok], y[ok], rcond=None)
+            if rank < 3:
+                break
+            error = np.abs(y - X @ fit)
+            ok = error < max(.02, 2 * np.median(error))
+        else:
+            reference[i, j] = min(fit[2], sheet[i, j] + .025)
+
+    # A one-sided fit can extrapolate badly. Reject disagreement and taper
+    # corrections to zero within 4 cm of the surrounding grade. Allow at most
+    # one thin sigma above the sheet and one visibility length above the grade.
+    reference = ndimage.median_filter(_nearest(reference, use), 5)
+    use &= np.abs(sheet - reference) < THIN
+    predicted = upsample(reference, WIDE)
+    target = np.minimum(upsample(sheet, WIDE) + NEEDLE, predicted + SEEN)
+    blend = smooth((predicted - g.h - .04) / .025)
+    lift = blend * np.maximum(target - g.h, 0)
+    return np.where(use.repeat(WIDE, 0).repeat(WIDE, 1) & g.known, lift, 0)
+
+
 def _sparse_surface(s, g, rough, dense):
     """Find a thin upper surface over diffuse, buried returns missed by the solid-layer search."""
     # Look independently of the fine height window. In a sparse capture the opaque splats that
@@ -226,29 +314,35 @@ def _sparse_surface(s, g, rough, dense):
     count = np.bincount(at[near & (s["op"][k] > SOLID)], minlength=rough.size).reshape(rough.shape)
     sparse = ((ndimage.uniform_filter(dense.astype(float), 7) < .1)
               & (ndimage.uniform_filter(count.astype(float), 5) < 2.5))
-    # Take the upper two-sigma extent, requiring support from three distinct columns within
-    # five search squares. Exclude dense columns so a curb lip cannot vote for the road.
-    peak = np.full(rough.shape, -np.inf)
+    # One vote per column at the splat's actual coordinates. Fit inside the
+    # visible footprint (1.5 sigma), away from the faint two-sigma tails.
     use = near & ~dense.ravel()[at]
-    np.maximum.at(peak.ravel(), at[use], (h + 2 * s["vert"][k])[use])
-    upper = ndimage.rank_filter(peak, -3, 5)
+    peak = np.full(rough.shape, -np.inf)
+    y = h + 1.5 * s["vert"][k]
+    np.maximum.at(peak.ravel(), at[use], y[use])
+    pick = use & (y == peak.ravel()[at])
+    x, z = np.zeros_like(rough), np.zeros_like(rough)
+    x.ravel()[at[pick]] = s["x"][k[pick]] - g.x0
+    z.ravel()[at[pick]] = s["z"][k[pick]] - g.z0
 
     iz, ix, k = cells(g, s, (s["op"] > SOLID) & (s["mid"] > RES) & (s["vert"] >= NEEDLE))
     at = iz // WIDE * rough.shape[1] + ix // WIDE
-    below = upper.ravel()[at] - s["h"][k]
+    mass = np.bincount(at, minlength=rough.size).reshape(rough.shape)
+    possible = sparse & (ndimage.uniform_filter(mass.astype(float), 3) > 1)
+    possible &= ndimage.maximum_filter(peak, 5) > rough + OFF
+    fitted = _sheet_planes(peak, x, z, rough, possible)
+    if fitted is None:
+        return None
+    sheet, distance = fitted
+    # Check for buried splats against the plane in their own column. Extend
+    # at most one fitting radius, with four agreeing columns in the local 5x5.
+    below = sheet.ravel()[at] - s["h"][k]
     buried = at[(below > OFF) & (below < CLIMB + RES)]
     mass = np.bincount(buried, minlength=rough.size).reshape(rough.shape)
     cloud = ndimage.uniform_filter(mass.astype(float), 3)
-    core = sparse & (cloud > 1) & (upper > rough + OFF)
-    if not core.any():
-        return None
-    # At a sparse patch's rim take the vote from its interior only if the local upper
-    # returns agree. This vote cannot change the search mask or seed further growth.
-    distance, index = ndimage.distance_transform_edt(~core, return_indices=True)
-    sheet = upper[tuple(index)]
-    use = (~dense & (distance * COARSE <= 1) & (cloud > .5)
-           & (np.abs(sheet - upper) < OFF) & (sheet < rough + CLIMB + RES))
-    return np.where(use.repeat(WIDE, 0).repeat(WIDE, 1), upsample(sheet, WIDE), -np.inf)
+    support = ndimage.uniform_filter((np.abs(peak - sheet) < .04).astype(float), 5)
+    use = (distance <= 1) & (cloud > .5) & (support > .15) & (sheet < rough + CLIMB + RES)
+    return _join_sheet(g, dense, sheet, use)
 
 
 def ground(s, route, reach):
@@ -280,7 +374,6 @@ def ground(s, route, reach):
     mound = rough > ndimage.grey_opening(rough, round(MOUND / COARSE), mode="nearest") + .3
     g.search = ~np.isnan(found) & ~mound
     rough = _nearest(found, g.search)
-    sheet = _sparse_surface(s, g, rough, dense | mound)
     low, high = ndimage.minimum_filter(rough, 3), ndimage.maximum_filter(rough, 3)
     # The coarse search can climb onto an object and reject the whole cell, including real
     # ground visible at its foot. Let thin splats near the surrounding floor vote there too.
@@ -310,8 +403,6 @@ def ground(s, route, reach):
         raise ValueError("No ground under the walk: nothing flat enough was found.")
     share = np.maximum(total[1], 1e-9)
     height = total[2] / share
-    if sheet is not None:
-        height = np.maximum(height, sheet)
     height = _nearest(np.where(g.have, height, 0), g.have)
     g.lum = np.where(g.have, total[3] / share, 0)
     g.filled = close(g.have, round(GAP / 2 / RES)) & ~g.have & inside
@@ -319,6 +410,11 @@ def ground(s, route, reach):
     height = _fill(height, g.have, g.filled)
     g.raw = height
     g.h = _settle(_nearest(height, g.known))
+    lift = _sparse_surface(s, g, rough, dense | mound)
+    if lift is not None:
+        g.h += lift
+        raised = lift > 0
+        g.raw[raised] = np.maximum(g.raw[raised], g.h[raised])
     return g
 
 
@@ -728,7 +824,9 @@ def _sides(g, grid, res, keep, top, tone, op, zone=None):
         if axis:
             a, b = a[::-1], b[::-1]
         jump = top[b] - top[a]
-        face = keep[a] & keep[b] & (np.abs(jump) > .008)
+        # The two tops already reach about two thin sigmas each into the gap.
+        # Leave a little overlap for jitter and tilt (6 mm coarse, 4 mm fine).
+        face = keep[a] & keep[b] & (np.abs(jump) > (.013 if res == FINE else .020))
         if zone is not None:
             # The coarse grid owns the join. Inside the fine grid use the actual pressed heights.
             face &= ~(zone[a] & zone[b])
@@ -761,15 +859,24 @@ def _sides(g, grid, res, keep, top, tone, op, zone=None):
         # The growth table ends at 600 mm. On exceptionally high walls stop there
         # and extend only the last splat, without piling coincident centers at the limit.
         span = np.minimum(np.abs(step), np.maximum(.6 - (low - base), 0))
-        count = np.maximum(1, np.ceil(span / wide).astype(int))
+        # Like the tops, space rows about 1.5 widths apart. Closer rows pile up as
+        # growth compresses the face. Reduce opacity where a short row overlaps its tops.
+        count = np.maximum(1, np.ceil(span / (1.5 * wide)).astype(int))
+        alpha = np.minimum(op[left], op[right]) * np.clip(np.abs(step) / (count * 1.5 * wide), .5, 1)
         row = np.repeat(np.arange(len(ix)), count)
         part = np.arange(len(row)) - (np.cumsum(count) - count)[row]
         y = low[row] + (part + .5) / count[row] * span[row]
-        extra = np.where(part == count[row] - 1, np.abs(step[row]) - span[row], 0)
+        extra = np.where(part == count[row] - 1, (np.abs(step[row]) - span[row]) / 2, 0)
+        high = low[row] + np.abs(step[row])
+        # Keep the solid part (one sigma) between the support and the high tread.
+        radius = np.minimum(np.minimum(wide, np.abs(step[row])), (high - base[row]) / 2)
+        y = np.clip(y, np.maximum(low[row], base[row] + radius), high - radius)
+        y = np.minimum(y, np.maximum(low[row], base[row] + .6))
+        radius = np.minimum(radius + extra, np.minimum(y - base[row], high - y))
         pos = np.column_stack([coords[0][row], y, coords[1][row]])
         color = np.clip(WHITE * (.5 * (tone[left] + tone[right]))[:, None], 0, 1)
-        yield Splats(pos, normal[row], wide + extra, thin + extra / 3, color[row],
-                     np.minimum(op[left], op[right])[row], y - base[row])
+        yield Splats(pos, normal[row], radius, np.minimum(radius, thin + extra / 3), color[row],
+                     alpha[row], np.clip(y - base[row], 0, .6))
 
 
 def floor_splats(g, sf, light, seed=2):
@@ -1323,6 +1430,8 @@ def build(args):
     # Stable groups of equal rise keep all 14 PLY fields available to ordinary readers.
     # Round down so even the first fraction of growth cannot start below the support.
     mm = np.floor(snow.rise * 1000).astype(int)
+    if mm.max(initial=0) > 600:
+        raise ValueError("Snow rise exceeds the film's 601 millimeter groups.")
     counts = " ".join(map(str, np.bincount(mm, minlength=1)))
     if not len(mm) and args.install:
         raise ValueError("No snow to install. Check the areas above. Remove any previous snow.ply from added and its cue.")
