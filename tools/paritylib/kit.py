@@ -21,7 +21,7 @@ NEUTRAL = {
     "floors.json": "[]",
 }
 REQUIRED = {"name", "kind", "base", "adapters", "backends", "frames", "exercises"}
-OPTIONAL = {"background", "effects", "graphics", "look", "lookUp", "quick", "sky", "window"}
+OPTIONAL = {"background", "black", "effects", "graphics", "look", "lookUp", "quick", "sky", "window"}
 
 
 class KitError(Exception):
@@ -47,6 +47,9 @@ def check_film(film):
     if (not isinstance(frames, list) or not frames or any(type(f) is not int or f < 0 for f in frames)
             or frames != sorted(set(frames))):
         raise KitError(f"{name}: frames must be different whole numbers in rising order")
+    black = film.get("black", [])  # frames that are meant to be all black
+    if not isinstance(black, list) or any(type(f) is not int or f not in frames for f in black):
+        raise KitError(f"{name}: black must list some of its frames")
     return film
 
 

@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RADIX_FIXTURE, REVIEW_DIR, directorFixture, removeTempProject } from "../../review/test/helpers.mts";
+import { RADIX_FIXTURE, REVIEW_DIR, SLOW, WAIT_MS, directorFixture, removeTempProject } from "../../review/test/helpers.mts";
 
 const require = createRequire(join(REVIEW_DIR, "package.json"));
 const { build } = require("esbuild") as typeof import("esbuild");
@@ -39,7 +39,7 @@ async function complaints(dir: string, entry: string) {
 }
 
 for (const [adapter, entry] of Object.entries(ADAPTERS)) {
-  test(`${adapter} bundles a film without the optional lines of blocking.ts`, { timeout: 60000 }, async t => {
+  test(`${adapter} bundles a film without the optional lines of blocking.ts`, SLOW, async t => {
     const dir = mkdtempSync(join(tmpdir(), "old-film-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     for (const part of ["core", "adapters/" + adapter]) for (const name of ["src", "scripts", "package.json"]) {
@@ -63,12 +63,12 @@ for (const [adapter, entry] of Object.entries(ADAPTERS)) {
   });
 }
 
-test("a film without a BACKGROUND line exports what it did with null, and takes looks", { timeout: 60000 }, async t => {
+test("a film without a BACKGROUND line exports what it did with null, and takes looks", SLOW, async t => {
   const dir = await directorFixture();
   t.after(() => removeTempProject(dir));
   const file = join(dir, "src/blocking.ts"), full = readFileSync(file, "utf8");
   const run = (script: string, ...args: string[]) => {
-    const r = spawnSync(process.execPath, [`scripts/${script}.mts`, ...args], { cwd: dir, encoding: "utf8", timeout: 15000 });
+    const r = spawnSync(process.execPath, [`scripts/${script}.mts`, ...args], { cwd: dir, encoding: "utf8", timeout: WAIT_MS });
     assert.equal(r.status, 0, r.stderr + r.stdout);
     return r.stdout;
   };
