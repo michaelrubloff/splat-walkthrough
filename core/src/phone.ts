@@ -4,12 +4,16 @@ import {
   createRenderer, GpuArrays, loadSplats, SplatCollection, SplatGenerator, SplatProjection, SplatRenderer, Splats,
   type AnySplatObject, type ArrayData, type CovSplatNode, type SplatView,
 } from "@sparkjsdev/radix";
+import { loadAir, type AirMap } from "./air.ts";
+import { ensureWeather, weatherProblem, WEATHER_METHOD, type WeatherPass } from "./weather.tsl.ts";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
 import { apertureFor, dofRadius } from "./dof.ts";
-import { loadPlyParallel, loadPlyStream, loadScanCache, PlyWorkerPool, PlyWorkerStartError } from "./plyStream.ts";
+import { loadPlyParallel, loadPlyStream, loadScanCache, openScanCache, PlyWorkerPool, PlyWorkerStartError, type StagedScan } from "./plyStream.ts";
+import { createScanStage, uploadBase, type ScanStage, type StagePart } from "./scanStage.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
+import { createFormations, type Formations } from "./formationDraw.ts";
 import { createFx, withSpill, type Fx, type FxModeSet } from "./fxlib.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import type { PaintSeat } from "./kinds/paintSeat.ts";
@@ -48,6 +52,7 @@ export type EngineDebug = {
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
+  profile?: boolean; // Radix's GpuProfiler as renderer.inspector, with timestamps where the browser gives them
 };
 export type ScanTables = Map<string, { name: string; stamp: string; data: ArrayData }>;
 export type EngineOptions = {
@@ -65,7 +70,14 @@ export type EngineOptions = {
   stamps?: Record<string, string>;
   fxModes?: FxModeSet;
   fit?: boolean;
+  hasGraphics?: boolean;
   onGpu?: (info: GpuInfo) => void;
+  /**
+   * Return once a saved scan's base color is up, and leave its view-dependent color to engine.stage. Only on WebGPU and
+   * without fitted graphics, whose light is baked from the scan. Whoever asks must finish the stage: a render never does.
+   */
+  baseFirst?: boolean;
+  onMark?: (name: "base-read" | "base-uploaded" | "rest-read") => void;
 };
 type LayerEntry = { place: number; visible: boolean; object: AnySplatObject };
 type StoredEntry = LayerEntry & {
@@ -141,10 +153,13 @@ export type Engine = {
   layers: PlaceObject[][]; film?: FilmDef; splats: SplatRenderer;
   probeTargets?: Set<THREE.CubeRenderTarget>;
   fit?: FitLayer;
+  hasGraphics?: boolean;
   fitKeyLight?: V3 | null;
   fitDaylight?: number;
   pieceLights?: PieceLightState;
   paintSeat?: PaintSeat;
+  /** What the graphics made of splats are drawn from. It outlives a swap of the effects. */
+  formations?: Formations;
   disposeGfxPieces?: () => void;
   debugUnlitPiece?: EngineDebug["unlitPiece"];
   debugPieceLight?: EngineDebug["pieceLight"];
@@ -157,24 +172,29 @@ export type Engine = {
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
   portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
+  air?: AirMap;
+  weather?: WeatherPass; weatherProblem?: string;
   effects?: Fx; glow?: ReturnType<typeof createBloom>; effectsGlow: number;
   glowKey?: number; fxModes?: FxModeSet; bindLights?: (fx: Fx) => void;
   debugNoFx?: boolean; debugNoGlow?: boolean; debugClear?: number;
+  /** Present while and after a scan opened from its base color. Pictures lack view-dependent color until it is done. */
+  stage?: ScanStage;
   pending?: Promise<void>; disposed?: boolean; release: () => void;
 };
 
 // WebGPU retains the canvas image when its presented texture expires. WebGL2 needs
 // its drawing buffer preserved from the first getContext call on that canvas.
-async function phoneRenderer(backend?: EngineDebug["backend"]) {
+async function phoneRenderer({ backend, profile }: EngineDebug = {}) {
+  const timed = profile && { profile };
   const fallback = () => {
     const canvas = document.createElement("canvas");
     if (!canvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false, alpha: true })) {
       throw new Error("WebGL2 context creation failed");
     }
-    return createRenderer({ canvas, backend: "webgpu-gl", directCanvas: true, antialias: false });
+    return createRenderer({ canvas, backend: "webgpu-gl", directCanvas: true, antialias: false, ...timed });
   };
   if (backend === "webgl2" || !("gpu" in navigator) || !navigator.gpu) return fallback();
-  const renderer = await createRenderer({ directCanvas: true, antialias: false });
+  const renderer = await createRenderer({ directCanvas: true, antialias: false, ...timed });
   if ("getParameter" in rendererContext(renderer)) {
     // Device creation failed and three selected WebGL2 on its original canvas.
     await renderer.dispose();
@@ -268,11 +288,11 @@ async function loadScan(url: string, workers?: PlyWorkerPool, signal?: AbortSign
   return loadSplats(url);
 }
 
-async function loadScans(places: { files: string[] }[], o: EngineOptions) {
+type LoadedScan = { data: ArrayData; rest?: StagedScan["rest"]; source: NonNullable<StoredEntry["source"]> };
+async function loadScans(places: { files: string[] }[], o: EngineOptions, baseFirst: boolean, controller: AbortController) {
   const workers = o.scanWorkers && typeof Worker !== "undefined" ? new PlyWorkerPool(o.scanWorkers) : undefined;
-  const controller = new AbortController();
   try {
-    return await Promise.all(places.map((def, place) => Promise.all(def.files.map(async (name, file) => {
+    return await Promise.all(places.map((def, place) => Promise.all(def.files.map(async (name, file): Promise<LoadedScan> => {
       const url = place === 0 && file === 0 ? o.plyUrl : (o.fileUrl?.(name) ?? name);
       const table = o.preloaded?.get(url);
       const source = { url, name, stamp: table?.stamp ?? o.stamps?.[name] ?? "" };
@@ -281,11 +301,10 @@ async function loadScans(places: { files: string[] }[], o: EngineOptions) {
       const cached = cache?.url(name);
       if (cached) {
         try {
-          const data = await loadScanCache(cached, {
-            signal: controller.signal, stamp: o.stamps?.[name], formatKey: cache?.formatKey,
-          });
+          const options = { signal: controller.signal, stamp: o.stamps?.[name], formatKey: cache?.formatKey };
+          const scan: StagedScan = baseFirst ? await openScanCache(cached, options) : { data: await loadScanCache(cached, options) };
           cache?.result?.(name, true);
-          return { data, source };
+          return { ...scan, source };
         } catch {
           controller.signal.throwIfAborted();
         }
@@ -311,7 +330,8 @@ async function loadScans(places: { files: string[] }[], o: EngineOptions) {
 export function takeTables(e: Engine): ScanTables {
   const tables: ScanTables = new Map();
   for (const entry of e.layers.flat()) {
-    if (entry.kind === "effect" || !entry.source) continue;
+    // A table still being filled would be kept as if it were whole.
+    if (entry.kind === "effect" || !entry.source || e.stage?.incomplete(entry.data)) continue;
     const { url, name, stamp } = entry.source;
     tables.set(url, { name, stamp, data: entry.data });
   }
@@ -345,6 +365,18 @@ export function syncEffectsGlow(e: Engine) {
   old?.dispose();
 }
 
+/** Why this engine cannot draw the fog in `fx`, naming the entry. */
+export function weatherIssue(e: Engine, fx: FxDef | undefined) {
+  const why = weatherProblem(e);
+  return why && `EFFECTS[${fx?.items.findIndex(it => it.kind === "fog")}] ${why}`;
+}
+
+function checkWeather(e: Engine, fx: FxDef | undefined) {
+  if (e.effects?.weather) e.weatherProblem = weatherIssue(e, fx);
+}
+
+const hasFormation = (fx?: FxDef) => !!fx?.items.some(it => it.kind === "formation");
+
 /** Call in the view queue after e.pending settles, never during a draw. */
 export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxModes) {
   if (fx?.items.some(it => it.kind === "morph")) throw new Error("replaceEffects cannot take a morph; remount");
@@ -361,8 +393,16 @@ export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxMod
     if (e.splats) e.splats.collection = SplatCollection.EMPTY;
     e.effects.dispose();
   }
-  e.effects = fx?.items.length && !e.debugNoFx ? createFx(fx, glowingRing(e.film)?.glowKey ?? fx.glowKey, modes) : undefined;
+  if (hasFormation(fx)) e.formations ??= createFormations(e.renderer);
+  e.effects = fx?.items.length && !e.debugNoFx ? createFx(fx, glowingRing(e.film)?.glowKey ?? fx.glowKey, modes, e.formations) : undefined;
   const effects = e.effects;
+  checkWeather(e, fx);
+  if (!effects?.weather && (e.weather || e.weatherProblem)) {
+    e.weather?.dispose();
+    e.weather = undefined;
+    e.air = undefined;
+    e.weatherProblem = undefined;
+  }
   if (effects) {
     effects.install(e.layers);
     e.bindLights?.(effects);
@@ -380,7 +420,7 @@ export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxMod
 
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
-  const renderer = await phoneRenderer(debug?.backend);
+  const renderer = await phoneRenderer(debug);
   const cleanup: (() => void)[] = [];
   const own = <T extends { dispose(): void }>(resource: T) => {
     cleanup.push(() => resource.dispose());
@@ -415,12 +455,17 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       refTan[0] / refTan[1], 0.1, film?.far ?? 200);
     const layers: PlaceObject[][] = [];
     const places = film?.places ?? [{ files: ["scene.ply"], matrix: captureMatrix(o.scene).elements }];
-    const scans = await loadScans(places, o);
+    const reading = new AbortController();
+    const scans = await loadScans(places, o, !!o.baseFirst && gpu.backend === "webgpu" && !o.fit, reading);
+    const staged: StagePart[] = [];
+    if (scans.flat().some(scan => scan.rest)) cleanup.push(() => reading.abort());
+    o.onMark?.("base-read");
     for (const [place, def] of places.entries()) {
       const matrix = new THREE.Matrix4().fromArray(def.matrix);
       const layer: PlaceObject[] = [];
-      for (const [file, { data, source }] of scans[place].entries()) {
-        const arrays = own(GpuArrays.fromData(renderer, data));
+      for (const [file, { data, source, rest }] of scans[place].entries()) {
+        const arrays = own(rest ? uploadBase(renderer, data, rest.bundle) : GpuArrays.fromData(renderer, data));
+        if (rest) staged.push({ data, arrays, ...rest });
         const leaves = leafIndices(data);
         let object: AnySplatObject;
         if (leaves) {
@@ -434,8 +479,12 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       }
       layers.push(layer);
     }
+    if (o.onMark && gpu.backend === "webgpu") {
+      void Promise.resolve(finishFrame({ renderer })).then(() => o.onMark!("base-uploaded"), () => {});
+    }
     const ringGlow = glowingRing(film);
-    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes) : undefined;
+    const formations = hasFormation(o.fx) ? own(createFormations(renderer)) : undefined;
+    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes, formations) : undefined;
     effects?.install(layers);
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
@@ -487,13 +536,23 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const skyQuad = skyDay || bgSky || effects?.sky(0) ? createSkyQuad(renderer) : undefined;
     const engine: Engine = {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
-      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow: 0, fit, release,
+      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow: 0, fit, release, formations,
       fxModes: o.fxModes, debugNoFx: debug?.noFx, debugNoGlow: debug?.noGlow, debugClear: debug?.clear,
       debugUnlitPiece: debug?.unlitPiece, debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate, debugScreenTest: debug?.screenTest,
       debugProfileGfx: debug?.profileGfx,
       debugNoSpill: debug?.noSpill, fileUrl: o.fileUrl,
     };
+    if (o.hasGraphics) engine.hasGraphics = true;
+    checkWeather(engine, o.fx);
     syncEffectsGlow(engine);
+    if (staged.length) {
+      // The degree is a uniform and at 0 the shader skips the SH textures, so switching it back compiles nothing.
+      const { objectParams } = splats;
+      const { maxShDegree } = objectParams;
+      objectParams.maxShDegree = 0;
+      engine.stage = createScanStage(staged, () => { objectParams.maxShDegree = maxShDegree; });
+      if (o.onMark) void engine.stage.loaded.then(() => o.onMark!("rest-read"), () => {});
+    }
     return engine;
   } catch (error) {
     release();
@@ -505,11 +564,20 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
 let enginePromise: Promise<Engine> | undefined;
 let cached: Engine | undefined;
 export const getEngine = (o: EngineOptions) => enginePromise ??= createEngine(o).then(
-  e => cached = e,
+  e => {
+    // Remotion and HyperFrames use the cached engine. A window instead
+    // creates its own engine and can show the problem alongside the film.
+    if (e.weatherProblem) {
+      enginePromise = undefined;
+      disposeEngine(e);
+      throw Error(e.weatherProblem);
+    }
+    return cached = e;
+  },
   error => { enginePromise = undefined; throw error; },
 );
 
-const finish = (e: Engine) => {
+export const finishFrame = (e: Pick<Engine, "renderer">) => {
   const context = rendererContext(e.renderer);
   if ("getConfiguration" in context) return context.getConfiguration().device.queue.onSubmittedWorkDone();
   context.finish();
@@ -520,7 +588,7 @@ const finish = (e: Engine) => {
 // compared fragment depth to hit depth with a small bias on either side. Its vertex shader
 // supplied NDC. Radix tests the segment to the final splat center, so a footprint crossing
 // the rim is kept or dropped as a whole. A near-side foreground splat can cover the opening.
-async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: FitLayer,
+async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: Pick<FitLayer, "prepare">,
   rawCapture = false, coverage = false): Promise<PieceLightState | undefined> {
   const portals = e.portals;
   const passes: PortalPass[] = portals && fs ? portalPasses(e.film!, fs) : [{ place, cut: "none" }];
@@ -575,10 +643,10 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         if (view === portals.near) view.covModifier = pass.cut === "dropThrough" ? portals.drop : e.dof.covModifier;
         e.splats.view = view;
       }
-      const current = (portals && view?.collection ? view.collection : e.splats.collection).objects;
+      const current = (view?.collection ?? e.splats.collection).objects;
       if (objects.length !== current.length || objects.some((obj, i) => obj !== current[i].object)) {
         const collection = new SplatCollection(objects);
-        if (portals && view) view.collection = collection;
+        if (view?.collection) view.collection = collection;
         else e.splats.collection = collection;
       }
       if (backendPlan(e.gpu) === "exact-wait") {
@@ -631,7 +699,7 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0,
       // The survey draws straight to the caller's target with the original raw-color projection.
       if (e.fit) e.splats.method = phoneProjection.name;
       await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe, !!probe?.coverage);
-      await finish(e);
+      await finishFrame(e);
     } finally {
       if (e.fit) e.splats.method = fitName;
       if (state) {
@@ -661,6 +729,25 @@ function warmPortalState(e: Engine, place: number, t: number): FilmState | undef
   return { t, place, portal, planeDist, radius: portalRadius(t, p.clock, p.radius) };
 }
 
+async function drawScene(e: Engine, t: number, place: number, sky?: Sky, fs?: FilmState, warm = false) {
+  const current = e.effects?.weather?.(t);
+  if (current && !e.weatherProblem) {
+    e.air ??= await loadAir(e.fileUrl, current.ground ?? 0);
+    const weather = ensureWeather(e);
+    const previous = e.splats.method;
+    try {
+      e.splats.method = WEATHER_METHOD;
+      await drawSplats(e, e.refCam, place, sky, fs, weather);
+    } finally {
+      e.splats.method = previous;
+    }
+    weather.pass(current, sky);
+    return;
+  }
+  const spilled = await drawSplats(e, e.refCam, place, sky, fs, e.fit);
+  if (!warm) e.fit?.composite(e, sky, spilled);
+}
+
 export async function warmEffects(e: Engine, times: number[]) {
   for (const t of times) await drawInOrder(e, async () => {
     if (!e.effects) return;
@@ -678,9 +765,9 @@ export async function warmEffects(e: Engine, times: number[]) {
         o.visible && (o.kind === "effect" || o.object !== o.captured)) ? [i] : []);
       for (const place of active.length ? active : [0]) {
         r.setRenderTarget(e.rtRef);
-        await drawSplats(e, e.refCam, place, sky, warmPortalState(e, place, t), e.fit);
+        await drawScene(e, t, place, sky, warmPortalState(e, place, t), true);
       }
-      await finish(e);
+      await finishFrame(e);
     } finally {
       r.setMRT(mrt);
       r.setRenderTarget(target, face, mip);
@@ -690,7 +777,8 @@ export async function warmEffects(e: Engine, times: number[]) {
   });
 }
 
-export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverride?: number) => drawInOrder(e, async () => {
+// The caller owns the draw queue and the final GPU wait.
+export async function renderFrameTo(e: Engine, inp: FrameInputs, mode: Mode, target: THREE.RenderTarget | null, pupilOverride?: number) {
   if (!Number.isFinite(inp.focus) || inp.focus <= 0) throw new Error(`frame ${inp.frame}: no valid focus distance (${inp.focus})`);
   e.refCam.position.fromArray(inp.pos);
   e.refCam.quaternion.fromArray(inp.quat);
@@ -707,8 +795,7 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   }
   const fs = inp.film;
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);
-  const spilled = await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs, e.fit);
-  e.fit?.composite(e, sky, spilled);
+  await drawScene(e, inp.t ?? fs?.t ?? 0, fs?.place ?? 0, sky, fs);
   if (e.glow) {
     const ringGlow = fs && e.film && (!e.film.portals[fs.portal]?.morphOnly || e.effects?.glows);
     const strength = ringGlow && e.portals && e.film?.look && e.effectsGlow === 0
@@ -728,9 +815,13 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   u.sharpen.value = final ? e.cam.sharpen : 0;
   u.noiseAmt.value = final ? e.cam.noise * grainScaleFor(e.rtA.width, e.rtA.height) : 0;
   u.seed.value = (inp.frame % 1009) + 0.11;
-  e.renderer.setRenderTarget(null);
+  e.renderer.setRenderTarget(target);
   e.passB.quad.render(e.renderer);
-  await finish(e);
+}
+
+export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverride?: number) => drawInOrder(e, async () => {
+  await renderFrameTo(e, inp, mode, null, pupilOverride);
+  await finishFrame(e);
 });
 
 export const pickCapture = (e: Engine, origin: THREE.Vector3, dir: THREE.Vector3, place = 0) => {
@@ -749,10 +840,12 @@ export const disposeEngine = (e: Engine) => {
     e.disposeGfxPieces?.();
     e.disposeGfxPieces = undefined;
     e.paintSeat?.dispose();
+    e.formations?.dispose();
     for (const target of e.probeTargets ?? []) target.dispose();
     e.probeTargets?.clear();
     e.skyQuad?.dispose();
     e.glow?.dispose();
+    e.weather?.dispose();
     e.splats.collection = SplatCollection.EMPTY;
     e.layers.length = 0;
     e.release();

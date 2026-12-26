@@ -94,6 +94,26 @@ engine_sync.sync(Path(sys.argv[2]).resolve(), sys.argv[4] == "preview")
                 self.assertEqual((project / tarball).read_bytes(), (source / tarball).read_bytes())
                 self.assertTrue((project / "vendor/radix/NOTICE.md").is_file())
 
+    def test_projects_get_the_bundled_fonts(self):
+        fonts = {path.relative_to(ROOT / "core").as_posix(): path.read_bytes()
+                 for path in (ROOT / "core/src/fonts").iterdir()}
+        self.assertEqual(sum(name.endswith(".woff2") for name in fonts), 4)
+        self.assertEqual(sum("/OFL-" in name for name in fonts), 2)
+        code = ("from project_files import starter_entries; "
+                "print('\\n'.join(path.as_posix() for path in starter_entries(sys.argv[2])))")
+        self.assertLessEqual(fonts.keys(), set(self.run_code(code, ROOT / "core").splitlines()))
+        for engine in ("remotion", "hyperframes", "playcanvas"):
+            with self.subTest(engine=engine):
+                project = self.make_project(engine)
+                for name, content in fonts.items():
+                    self.assertEqual((project / name).read_bytes(), content, name)
+                    (project / name).unlink()  # as in a project made before the fonts were bundled
+                (project / "src/fonts").rmdir()
+                changed = self.run_tool("engine_sync.py", project).stdout.splitlines()
+                self.assertEqual(set(changed[:-1]), set(fonts))
+                for name, content in fonts.items():
+                    self.assertEqual((project / name).read_bytes(), content, name)
+
     def test_sync_and_dry_run(self):
         project = self.make_project("remotion")
         phone = project / "src/phone.ts"
@@ -215,6 +235,20 @@ engine_sync.sync(Path(sys.argv[2]).resolve(), sys.argv[4] == "preview")
         self.assertIn(".gitignore", self.run_tool("engine_sync.py", project).stdout.splitlines())
         for path in self.SCREEN_FILES:
             self.assertTrue(self.ignored(project, path), path)
+
+    def test_a_project_ignores_logos(self):
+        """A figure's logo is the user's own picture (gfx-add --logo): never committed, in a new project or an updated one."""
+        logo = "public/logos/note1-gather.png"
+        for engine in ("remotion", "hyperframes", "playcanvas"):
+            with self.subTest(engine=engine):
+                self.assertTrue(self.ignored(self.make_project(engine), logo))
+        project = self.folder / "Remotion"
+        gitignore = project / ".gitignore"
+        gitignore.write_text("\n".join(line for line in gitignore.read_text(encoding="utf-8").splitlines() if "logos" not in line) + "\n",
+                             encoding="utf-8")
+        self.assertFalse(self.ignored(project, logo))
+        self.run_tool("engine_sync.py", project)
+        self.assertTrue(self.ignored(project, logo))
 
     def test_unknown_adapter(self):
         result = self.run_tool("engine_sync.py", self.folder, check=False)

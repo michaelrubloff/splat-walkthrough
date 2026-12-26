@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { build, context, type Metafile, type Plugin } from "esbuild";
 import ts from "typescript";
 
@@ -12,13 +12,15 @@ export type PageBundle = Script & { worker?: Script; report: BundleReport; impor
 
 export type PageBuild = {
   rebuild: () => Promise<PageBundle>;
+  changed?: () => boolean;
   dispose: () => Promise<void>;
 };
 
 type ResolvedPkg = { entry: string; root: string };
 
 const reviewDir = resolve(import.meta.dirname, "..");
-const entryFile = resolve(import.meta.dirname, "page", "main.ts");
+const page = (file: string) => resolve(import.meta.dirname, "page", file);
+const ENTRIES = { main: page("main.ts"), compare: page("compare/main.ts"), stand: page("stand/main.ts") };
 const coreSrcDir = resolve(reviewDir, "..", "core", "src");
 
 const safeRealpath = (p: string): string => {
@@ -245,17 +247,26 @@ export const blankMorphLabValues = (source: string): string => {
 export const hasArrowGraphic = (js: string): boolean => /kind:\s*["']arrow["']/.test(js);
 export const motionStub = 'throw new Error("arrow graphics need the walk, which this page bundle leaves out");';
 
+/** The data files a pack's page reads as they are: measured heights, and the engine's own table of designs. */
+const PACK_DATA = new Set(["floor.json", "floors.json", "originalDesigns.json"]);
+
 const createReviewPlugin = (
   projectSrc: string,
   threePkg: ResolvedPkg,
   sparkPkg: ResolvedPkg,
   radixPkg: ResolvedPkg,
   hasArrow: () => boolean,
+  forPack = false,
 ): Plugin => ({
   name: "splat-review-resolve",
   setup(build) {
     const optNamespace = "splat-review-optional";
     const stubNamespace = "splat-review-no-walk";
+    // A dynamic import can put its source path in the bundle even without comments.
+    // Only the review window requests measurements. A pack needs no profiler.
+    if (forPack) build.onResolve({ filter: /^\.\/measure\.ts$/ }, args => {
+      if (args.importer === page("view.ts")) return { path: "measure", namespace: optNamespace };
+    });
     build.onResolve({ filter: /^\.\/motion(\.ts)?$/ }, args => {
       if (args.kind === "dynamic-import" && !hasArrow()) return { path: "motion", namespace: stubNamespace };
     });
@@ -288,10 +299,11 @@ const createReviewPlugin = (
       path: resolveExportPath(radixPkg.root, "./core", "dist/radix-core.module.js"),
     }));
 
-    build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib)\.ts$/ }, (args) => {
+    build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib|compareDraw|compare)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
-      if (existsSync(target)) {
+      // Packs refuse graphics. Leave out the film's brand (gfxItems) and bundled fonts (gfx).
+      if (existsSync(target) && !(forPack && (rel === "gfxItems.ts" || rel === "gfx.ts"))) {
         return { path: target };
       }
       return { path: args.path, namespace: optNamespace };
@@ -333,6 +345,17 @@ const createReviewPlugin = (
       return { loader: "ts", contents: blankMorphLabValues(readFileSync(args.path, "utf8")) };
     });
 
+    // scene.json also holds where the scan is on this computer, and names and notes. A pack's page gets the numbers.
+    // Every scene.json is cut down, wherever it is: a project behind a link has another path here. Any other data
+    // file of the project stops the pack until it is known to hold nothing private.
+    if (forPack) build.onLoad({ filter: /\.json$/ }, args => {
+      const name = basename(args.path);
+      if (PACK_DATA.has(name)) return;
+      if (name !== "scene.json") return { errors: [{ text: `The page would carry ${name}, which a pack does not allow.` }] };
+      const { scale, flipX, rot, floor, room, far, extSplats } = JSON.parse(readFileSync(args.path, "utf8").replace(/^\uFEFF/, ""));
+      return { loader: "json", contents: JSON.stringify({ scale, flipX, rot, floor, room: { C: room?.C, A: room?.A, N: room?.N }, far, extSplats }) };
+    });
+
     // Expose the project's optical pass factories only in the review bundle. The
     // depth-of-field modifier is private to phone.ts and captures the focal length.
     build.onLoad({ filter: /[\\/]phone\.ts$/ }, args => {
@@ -342,6 +365,9 @@ const createReviewPlugin = (
     });
 
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
+      if (args.path === "measure") return { contents: "export const measureFrames = undefined;" };
+      if (args.path === "@project/compareDraw.ts") return { contents: "export const createComparison = undefined;" };
+      if (args.path === "@project/compare.ts") return { contents: "export {};" };
       if (args.path === "@project/plyStream.ts") return { contents: "export {};" };
       if (args.path === "@project/gfxItems.ts") {
         return { contents: "export const GFX = { items: [] };\n", loader: "js" };
@@ -376,7 +402,11 @@ const describeBundle = (root: string, inputs: Metafile["inputs"], arrow: boolean
 
 const script = (js: Uint8Array): Script => ({ js, hash: createHash("sha256").update(js).digest("hex") });
 
-export const createPageBuild = async (projectDir: string): Promise<PageBuild> => {
+/** Where the page's copy of a package is: the project's own, else the review window's. */
+export const pagePackage = (name: string, projectDir: string): string => resolvePreferredPackage(name, resolve(projectDir)).root;
+
+/** `stand` is the viewer page of a pack. Its bytes leave this machine, so esbuild's path comments are taken out. */
+export const createPageBuild = async (projectDir: string, entry: keyof typeof ENTRIES = "main"): Promise<PageBuild> => {
   const root = resolve(projectDir);
   const projectSrc = resolve(root, "src");
   const threePkg = resolvePreferredPackage("three", root);
@@ -384,13 +414,14 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
   const radixPkg = resolvePreferredPackage("@sparkjsdev/radix", root);
 
   let arrow = false;
-  const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow)];
+  const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow, entry === "stand")];
+  const packOptions = entry === "stand" && { minifyWhitespace: true };
   const buildWorker = async (): Promise<Script | undefined> => {
     if (!existsSync(resolve(projectSrc, "plyWorker.ts")) || reviewEngineKind(root) !== "radix") return;
     try {
       const result = await build({
         entryPoints: ["@project/plyWorker.ts"], plugins, bundle: true,
-        format: "esm", target: "es2022", write: false, logLevel: "silent",
+        format: "esm", target: "es2022", write: false, logLevel: "silent", ...packOptions,
       });
       return script(result.outputFiles[0].contents);
     } catch (error) {
@@ -398,17 +429,28 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
     }
   };
   const ctx = await context({
-    entryPoints: [entryFile],
+    dropLabels: entry === "compare" ? [] : ["splatComparePage"],
+    entryPoints: [ENTRIES[entry]],
     bundle: true,
+    loader: { ".woff2": "dataurl" }, // the project's src/fonts/
     format: "iife",
     target: "es2022",
     write: false,
     logLevel: "silent",
     metafile: true,
     plugins,
+    ...packOptions,
   });
 
+  // The comparison has no watcher of its own. Check its actual input files
+  // on request, including page modules that the project watcher cannot see.
+  const inputs = new Map<string, number | undefined>();
+  const stamp = (path: string) => statSync(path, { throwIfNoEntry: false })?.mtimeMs;
   return {
+    ...(entry === "compare" && { changed: () => {
+      for (const [path, time] of inputs) if (stamp(path) !== time) return true;
+      return false;
+    } }),
     rebuild: async () => {
       // Export only GFX so the template's unused EXAMPLE items are shaken out.
       const detection = await build({
@@ -422,7 +464,13 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
       if (!out) {
         throw new Error("esbuild produced no output for page bundle");
       }
-      const worker = await buildWorker();
+      if (entry === "compare") {
+        inputs.clear();
+        for (const path of Object.keys(res.metafile.inputs)) {
+          if (!path.startsWith("splat-review-") && !path.includes("node_modules/")) inputs.set(path, stamp(path));
+        }
+      }
+      const worker = entry === "compare" ? undefined : await buildWorker();
       return { ...script(out.contents), worker, ...describeBundle(root, res.metafile.inputs, arrow) };
     },
     dispose: async (): Promise<void> => {

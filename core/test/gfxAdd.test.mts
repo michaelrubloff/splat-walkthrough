@@ -1944,3 +1944,82 @@ require("node:module").syncBuiltinESMExports();
   assert.equal(savedAfter["note1-title"].t0, 2.5, "saved input not rewritten");
   assert.ok(savedAfter["note1-title"].focusTiming, "focusTiming updated as in a normal run");
 });
+
+test("CLI hangs a string of lights between two notes and a lantern from one, and refuses an end in the air", { timeout: 90_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-dressing-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  const at = (id: number, u: number, v: number, y: number) => ({ ...pin, id, point: { u, v, y } });
+  write("review/notes.json", { notes: [at(1, 0, 0, 3), at(2, 6, 0, 3), at(3, 6, 1, 3), { ...pin, id: 4, point: null }, at(5, 2, 2, 3.4)] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  // a wall at the second end only; note 3 is in the air; the ground is at 0.1 m
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const cp = require("node:child_process"), fs = require("node:fs");
+    cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+      const [u, v] = String(args[2]).split(",").map(Number);
+      if (args[1] === "tools/wallat.py") {
+        if (u !== 6) throw Object.assign(Error("no wall"), { stderr: "no wall at " + args[2] });
+        return JSON.stringify({ at: [5.98, v, 3], normal: [-1, 0], along: [0, 1], ground: 0.1, width: 2.4, top: 3.6, rms: 0.012 }) + "\\n";
+      }
+      if (args[1] === "tools/spanclear.py") {
+        fs.appendFileSync("spans.txt", args.slice(2).join(" ") + "\\n");
+        const air = String(args[3]).split(",")[1] === "1";
+        return JSON.stringify({ held: [30, air ? 0.2 : 44], hits: [], floor: Number(process.env.FLOOR || 0.1), unmeasured: 1, samples: 13, sag: Number(args[5]) }) + "\\n";
+      }
+      if (args[1] === "tools/vclear.py") return args.slice(2, 8).reduce((s, _, i, l) => i % 2 ? s : s
+        + "UV (" + l[i] + ", " + l[i + 1] + ") r 0.35: 900 splats; ground +0.100 m; underside overhead 3.40 m; clear 3.30 m; opacity in the gap 0.0 (near 0 = nothing hangs between)\\n"
+        + "   opacity by height above 2 m: 3.4:60\\n", "");
+      throw Error("Unexpected " + args[1]);
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  let FLOOR = "0.1";
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args, "--dry-run"],
+    { cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, PYTHON: "fixture-python", FLOOR } });
+  const string = run("--note", "1", "--kind", "festoon", "--to-note", "2", "--design", "opal");
+  assert.equal(string.status, 0, string.stderr);
+  assert.match(string.stdout, /kind: "festoon"/);
+  assert.match(string.stdout, /from: \{"u":0,"v":0,"y":3\}/);
+  assert.match(string.stdout, /to: \{"u":5\.98,"v":0,"y":3\}/, "on the wall's visible front");
+  assert.match(string.stdout, /walls: \[null,\{"u":-1,"v":0\}\]/);
+  assert.match(string.stdout, /sag: 0\.36/);
+  assert.match(string.stdout, /note1-festoon {2}ends hold on 30 and 44 \(5 is the least\); highest ground 0\.100 m \(12 of 13 samples\)\./);
+  // measured at 6 %, then once more at the sag it keeps when a walker needs the room
+  const spans = () => readFileSync(join(root, "spans.txt"), "utf8").trim().split("\n").map(line => Number(line.split(" ")[3]));
+  assert.deepEqual(spans(), [0.36]);
+  FLOOR = "0.5";
+  const low = run("--note", "1", "--kind", "festoon", "--to-note", "2", "--design", "shaded", "--set", "note1-festoon.on=4");
+  assert.equal(low.status, 0, low.stderr);
+  assert.match(low.stdout, /on: 4/);
+  const sag = Number(/sag: (0\.\d+)/.exec(low.stdout)![1]);
+  assert.ok(sag < 0.36);
+  assert.ok(spans().includes(sag), `${spans()} has ${sag}`);
+  const air = run("--note", "1", "--kind", "festoon", "--to-note", "3");
+  assert.equal(air.status, 1);
+  assert.match(air.stderr, /note 3 holds on nothing here: pin it on the wall, column or beam itself/);
+  assert.doesNotMatch(air.stdout, /kind: "festoon"/);
+  assert.match(run("--note", "1", "--kind", "festoon").stderr, /festoon runs between two notes: add --to-note N/);
+  assert.match(run("--note", "1", "--kind", "festoon", "--to-note", "4").stderr, /Note 4 has no clicked point\. Could you pin the spot/);
+  assert.match(run("--at", "1,1", "--kind", "festoon", "--to-note", "2").stderr, /festoon runs between two notes: start it with --note N, not --at/);
+  const lamp = run("--note", "5", "--kind", "lantern", "--design", "opalGlobe");
+  assert.equal(lamp.status, 0, lamp.stderr);
+  assert.match(lamp.stdout, /mount hang/);
+  assert.match(lamp.stdout, /at: \{"u":2,"v":2,"y":3\.4\}/);
+  assert.match(lamp.stdout, /mount: "hang"/);
+  const bracket = run("--note", "2", "--kind", "lantern");
+  assert.equal(bracket.status, 0, bracket.stderr);
+  assert.match(bracket.stdout, /at: \{"u":5\.98,"v":0,"y":3\},\n {2}mount: "wall",\n {2}normal: \{"u":-1,"v":0\}/);
+  assert.match(run("--note", "4", "--kind", "lantern").stderr, /a lantern needs one\. Pin the note on the wall itself/);
+});

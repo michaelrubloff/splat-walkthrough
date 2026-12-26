@@ -5,6 +5,20 @@ An interactive browser window for checking any `splat-walkthrough` project's wal
 Already connected and working submitted notes? Read [`mcp/instructions.md`](mcp/instructions.md) for that workflow.
 This README is setup and reference; use its matching section when you need a connection or command.
 
+## Compare two looks
+
+Run `node review/review.mts compare <project> [--port <n>] [--no-open]` from the repository root.
+The command opens `/compare` on the project's running review server or starts one.
+Close the review tab if you need to free GPU memory. Each page loads the scan once.
+
+Use a Radix film without portals or morphs. Drag the divider or press Tab to focus it.
+With the divider focused, the arrow keys move it by one percentage point. Home and End move it to the edges.
+The `[` and `]` shortcuts also move the divider. Space plays or pauses.
+Away from the divider and menus, the arrow keys step through frames, and Home and End jump to either end.
+The page starts at 1080p and skips late frames. It omits graphics and uses the film's exposure for both looks.
+Copy a look into `src/looks/` to add a version; an open page picks it up. A look with a mistake is left out, and the page says why. The address remembers the comparison, for example
+`/compare?a=film&b=first-snow&at=0.5&t=12.4`.
+
 ## Install
 
 Install its Node packages once (about 100 MB):
@@ -69,6 +83,46 @@ node <skill>/review/review.mts export [project] [--out <file>]
 The export also carries the window's open effect drafts (see `drafts` in the film reference). `node <skill>/review/review.mts check-draft [project] --cue <json>` prints `{"ok":true}` or `{"ok":false,"reason":"..."}`: whether the project's engine takes that effect cue (the window runs it when an effect is dropped).
 
 Builds the film document from the project's TypeScript modules, writes it to a temporary file beside `<project>/review/out/film.json` (or `--out <file>`) and renames it into place. Prints one summary line with frame count, duration, move mode, timeline row count, output path and elapsed milliseconds.
+
+### Make a folder that shows the film (`pack`)
+
+```
+node <skill>/review/review.mts pack [project] --out <new folder> --credit "<text>" --license "<text>" [--scan <file.spz|.ply>] [--looks a,b] [--title "<text>"]
+```
+
+Writes a folder with a small viewer page: play, scrub, and one button for each look in `src/looks`, with **As scanned** first. Nothing in it can be edited, it calls no AI, and nothing is uploaded. `node serve.mjs` in the folder opens it on this computer. A page opened by double-click cannot read a scan, so it needs that or another web server.
+
+| Option | What it does |
+|---|---|
+| `--out` | A new or empty folder outside the project. A link into the project counts as inside. |
+| `--credit`, `--license` | Required, and shown on the page. The folder holds the scan, so the scan's license applies to it. |
+| `--scan` | Ships another form of the same scan, for example an SPZ, which is about a tenth of the size. Default: `public/scene.ply`. |
+| `--looks` | Only these looks, in the film's order. Default: every look without a problem. |
+| `--title` | The page's heading. The project's own name is never used. |
+
+- **What leaves the project:** the camera's path, the effects, the background, and each look's name and note. The project's name, subjects, notes, drafts, brand and paths stay behind. `pack.json` lists every file with its size and SHA-256.
+- **What is refused:** films with graphics, portals, morphs, fog, a gathered word, several places or a sky that is not a PLY, PlayCanvas and Spark projects, and projects with an older engine.
+- **Address:** `?look=<id>&t=<seconds>` opens a look at a time. Keys: `Space`, the arrows (with `Shift`, one second), and `L` for the next look.
+- The page starts at 720p and offers 1080p. Without WebGPU it uses the slower way and says so.
+
+### Exchange the walk with another program (`exchange`)
+
+```
+node <skill>/review/review.mts exchange export [project] [--out <file>]
+node <skill>/review/review.mts exchange import [project] --file <file> [--apply] [--json]
+```
+
+`export` writes `<project>/review/out/exchange.json`: the scan's transform, the camera of every frame, the stops, the timeline and, in `fields`, every number a person may change (waypoints, points to look at, looks, leans, effect, portal and graphic times). It needs neither the scan nor a GPU. The file is meant for a 3D editor such as Blender. **There is no Blender add-on yet**: this is the file it will use, and any program can read it.
+
+- **Only `fields` comes back**, and only its numbers. To change one, set its `value` and put the value it had in `base`. All else in the file is for display.
+- A field with `"edit": false` cannot be changed here, and `why` says so in one line: a computed number, for example, or one the film does not use.
+- A time tied to a stop is the offset `o` from that stop, so it stays tied. A change of 0.0005 or less is dropped, and a new value is rounded to 0.001 (meters, seconds or m/s).
+- The camera follows from the walk. Move waypoints and points to look at, import, and export again for the new camera.
+- `export` replaces an earlier exchange file, but not one with a change (a field with `base`) that the film does not have yet, nor any other kind of file. Import first, or give another name with `--out`.
+
+`import` is a dry run that lists each change, such as `PATH[1] u 4.3 -> 4.512`, and the film's new length. `--apply` writes. It builds the changed film in a temporary copy first and refuses a change that does not build. It writes nothing if the film has another value than `base`, or if a number the file lists is gone. The earlier files are kept in `review/out/exchange-before/`, and an open window shows the write as an outside change that it can undo. It refuses a ring that would shut before it is open and an effect that would end before it starts, unless the film had that fault already. It does not check the new route against the walls, the way through a portal or what an effect reaches: run the walk checks, `scripts/portalcheck.mts` and `scripts/fxcheck.mts` again.
+
+Exit codes: 0 done or nothing to change, 1 refused, 2 the film has changed since the export. A project folder that is itself named `exchange` is opened with `serve exchange`.
 
 ### Read and update notes (`notes`)
 
@@ -137,7 +191,7 @@ Each choice uses the frame size for the project's `SHAPE` (`core/src/shape.ts`),
 
 ### Estimates and machine check
 
-Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory, system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
+Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory; on Windows without `nvidia-smi`, from the registry, which may name a card that has been removed and cannot tell how much of a card's memory is free, so a size from the registry can mark a render tight but never blocks it; system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
 
 - **Expected time:** total wall-clock time including start-up (scan load plus frames times a fixed per-frame cost and a pixel-scaled cost, scaled by splat count above 8M and concurrency), shown as a readable range from the first source available:
   1. Earlier render of the same choice on the same GPU in `review/out/render-history.json`, calibrated through the shared model (plus or minus 25%).
@@ -156,7 +210,10 @@ When a render finishes, the server appends a record to `review/out/render-histor
 
 ## What is measured and what is not
 
-- **Live playback and paused frames (Radix).** A project whose `src/phone.ts` exports `ENGINE_KIND = "radix"` draws each frame fully sorted. WebGPU sorts on the graphics card. On WebGL2 the window waits for an exact sort before drawing. If the window falls behind, it draws the newest requested frame next. The badge reads `live` during light 4K playback. With full optics it reads `exact` on a hardware GPU and `close` on a software GPU. On a 10 million splat scan with an effect running, a fully sorted frame took about 6 ms on WebGPU, against about 115 ms per sort on Spark. Live playback held the film's frame rate.
+- **Live playback and paused frames (Radix).** A project whose `src/phone.ts` exports `ENGINE_KIND = "radix"` draws each frame fully sorted. WebGPU sorts on the graphics card. On WebGL2 the window waits for an exact sort before drawing. If the window falls behind, it draws the newest requested frame next. The badge reads `live` during light 4K playback, once the scan has loaded in full. With full optics it reads `exact` on a hardware GPU and `close` on a software GPU. On a 10 million splat scan with an effect running, a fully sorted frame took about 6 ms on WebGPU, against about 115 ms per sort on Spark. Live playback held the film's frame rate.
+- **First picture (Radix on WebGPU).** A scan opened from its saved decoded copy is drawn as soon as its base color is loaded. Its view-dependent color follows, and the badge reads `sharpening` until the full picture is on screen. That picture is the same as without this step. Playing, seeking and clicking to pick a spot work meanwhile. Notes, stills for the agent, `canvasPng` and `bench` wait for the full picture. The window waits for the whole scan, as it always did, on a scan's first open, on WebGL2, for a film with fitted graphics, and when the view-dependent color is under 64 MiB. If the rest of the copy cannot be read, the window loads the scan itself once and saves it over the bad copy. `?firstpicture=0` in the address turns this off.
+- **Opening times (`?timing=1`):** The console prints `[timing] open:<step> <ms>` once per step, counted from the start of the page. `base-read` and `base-uploaded` are what the first picture needs, in page memory and on the graphics card. `first-frame` is the first picture, labeled or not. `rest-read` appears only when the view-dependent color came later. `exact-frame` is the first full picture. Without that later step it equals `first-frame`.
+- **Measuring speed:** `node scripts/measure-speed.mts --help` (in `review/`) times drawing and opening in windows that are already running, one JSON line per run. It opens the window with `?measure=1`, which adds `window.__review.measure`. `node scripts/check-first-picture.mts --help` compares both ways of opening pixel by pixel, with a still and a note thumbnail.
 - **Live playback vs paused frame (Spark):** Older projects without `ENGINE_KIND = "radix"` use Spark's CPU sorter. During live playback, the window draws with the last finished splat sort while the next sort runs in the background, so the sort order can lag the camera by about a tenth of a second (the top-right badge reads `live`, and the transport bar shows `fps` and `sorts/s`). When playback pauses or you seek while paused, the window waits for the background sort to go idle and draws with the sort settled (`exact` on a GPU, `close` on a software renderer, or `not settled` if the sort still gave up after one retry).
 - **Bench (`window.__review.bench(from, count, step)`):** Pauses playback and times `count` frames back to back with no playback clock, starting at `from` and stepping by `step` (defaults: `0, 30, 10`). On a Radix project it returns `{ frames, frameMs, backend, adapter }`, where `frames` is the list of frame indices, `frameMs` is the time in milliseconds of each awaited `renderFrame`, and `backend` and `adapter` name the active GPU backend. On a Spark project it returns `{ frames, drawMs, sortMs, exactMs }`, giving the frame count and the median milliseconds for a live draw, a full background sort, and a settled exact frame.
 - **Portals and multi-place films (Spark):** On Spark projects, a film with portals or more than one place does not run the background sort loop; it waits for a sort pass while playing (`sortTries = 1`) and plays slower.
@@ -467,9 +524,10 @@ Edits and stills need the window: without it they fail with `window not running:
 
 ## What it writes into a project
 
-Everything the review window writes lives inside `<project>/review/`, with one explicit exception when you click **Use for this film**:
+Everything the review window writes lives inside `<project>/review/`, except when you click **Use for this film** or run `exchange import --apply`:
 
 - `review/out/film.json`: exported film document (written to a temporary file beside `film.json` and renamed into place).
+- `review/out/exchange.json`, and `review/out/exchange-before/` (only on `exchange export` and `exchange import --apply`): the exchange file, and the film files as they were before each import.
 - `review/out/render-history.json`: timing, size, and measured GPU peak history appended after each finished render.
 - `review/out/window.json`: the running window's port, process id and start time, removed at a clean exit.
 - `review/out/preview_v<N>.mp4`: preview renders started from the Render panel (final and 4K masters are written to `out/` by each engine's render command).
@@ -477,5 +535,6 @@ Everything the review window writes lives inside `<project>/review/`, with one e
 - `review/notes.lock`: temporary lock file created while updating `notes.json` and removed when the write finishes (a lock left by a crashed process is cleared after the 2 s wait).
 - `review/thumbs/<id>.jpg`: JPEG thumbnail saved with each note (320 px wide).
 - `src/blocking.ts` (only on **Use for this film** / `POST /api/background`): replaces only the single `export const BACKGROUND` statement via a temporary file in `src/` and a rename, keeping line endings and every other byte unchanged.
+- `src/blocking.ts` and `src/gfxItems.ts` (on `exchange import --apply`): only the changed numbers.
 
 It does not modify `public/`, `out/`, other files in `src/` or the scan file.

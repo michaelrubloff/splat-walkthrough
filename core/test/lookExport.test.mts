@@ -34,9 +34,10 @@ async function project(t: TestContext) {
 
 test("look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
   const files = [
-    "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts",
+    "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
     "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "tools/render_look.py", "TOOLS.md",
+    "scripts/save-splat.mts", "scripts/splatPlan.mts", "scripts/plyRows.mts", "scripts/fxKernel.mts", "scripts/glslCpu.mts", "scripts/shaderText.mts",
   ];
   for (const f of files) {
     const source = readFileSync(join(import.meta.dirname, "..", f));
@@ -167,6 +168,7 @@ test("external files stay external, hash uses sorted keys, fit and consumed mome
   assert.deepEqual(result.engines, ["remotion", "hyperframes"]);
   assert.equal(result.repaintKey, null);
   assert.match(result.notSaved.join(" "), /[Ss]tars/);
+  assert.doesNotMatch(result.notSaved.join(" "), /pick/, "this night has no pick");
   const { resolveLook } = await load("scripts/lookFiles.mts");
   mkdirSync(file("src/looks"), { recursive: true });
   write("src/looks/blue.json", { background: { color: [0, 0, 1] }, ...blue, effects: [{ stars: { count: 20 }, fall: 2, kind: "night" }] });
@@ -379,6 +381,31 @@ test("a look that starts later keeps the film's own sky until then, and says so 
   write("blue.json", { ...blue, background: { color: [0, 0, 1] } });
   assert.match(pass("export-track", "--look", "blue.json", "--at", "5"), /background is on for the whole film/);
   assert.doesNotMatch(pass("export-track", "--look", "blue.json", "--held"), /whole film, also before/);
+});
+
+test("--out is refused only for the input file itself, not for a file whose number rounds to the same one", { timeout: 60000 }, async t => {
+  const { file, write, read } = await project(t);
+  write("blue.json", blue);
+  write("out.json", "old");
+  // Stands in for a Windows disk with large file numbers: these two are one apart and equal as ordinary numbers.
+  write("numbers.mjs", `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; import { basename } from "node:path";
+    const real = fs.statSync, numbers = { "blue.json": 39687971718915322n, "out.json": BigInt(process.env.OUT_NUMBER) };
+    fs.statSync = (path, options) => {
+      const found = real(path, options), number = numbers[basename(String(path))];
+      if (found && number) found.ino = options?.bigint ? number : Number(number);
+      return found;
+    };
+    syncBuiltinESMExports();`);
+  assert.equal(Number(39687971718915322n), Number(39687971718915323n));
+  const run = (number: string) => spawnSync(process.execPath, ["--import", "./numbers.mjs", "scripts/export-look.mts", "blue.json", "--out", "out.json"],
+    { cwd: file("."), encoding: "utf8", timeout: 30000, env: { ...process.env, OUT_NUMBER: number } });
+  const refused = run("39687971718915322");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Choose --out outside the input file .*blue\.json/);
+  assert.equal(read("out.json"), "old");
+  const other = run("39687971718915323");
+  assert.equal(other.status, 0, other.stderr + other.stdout);
+  assert.equal(JSON.parse(read("out.json")).id, "blue");
 });
 
 test("a film with a fault of its own still takes none, and other looks name the film as the cause", { timeout: 45000 }, async t => {

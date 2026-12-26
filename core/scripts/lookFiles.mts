@@ -131,7 +131,7 @@ function limitation(item: FxItem) {
     if (item.mode === 0) return FX_SAVE.pattern.passthrough.sentence;
   }
   if (item.kind === "night" && !item.sky && !item.stars) return;
-  const rule = FX_SAVE[item.kind];
+  const rule = item.kind === "night" && item.pick ? FX_SAVE.night.pick : FX_SAVE[item.kind];
   if (rule.save !== "yes") return rule.sentence;
 }
 
@@ -183,7 +183,7 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
 
   const items = film.fx?.items ?? [];
   const engines: ResolvedLook["engines"] = ["remotion", "hyperframes"];
-  if (PLACES.length === 1 && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern")) engines.push("playcanvas");
+  if (PLACES.length === 1 && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern" || it.kind === "fog")) engines.push("playcanvas");
   const needs = new Set<ResolvedLook["needs"][number]>();
   for (const e of look?.effects ?? []) {
     if (e.kind === "night" && (e.sky || e.stars)) needs.add("sky");
@@ -198,7 +198,7 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
   const glow = !!film.fx && film.fx.glow > 0 && fxDefGlows(film.fx);
   if (glow) lost.add("Glow is drawn per pixel.");
   if (film.background) lost.add("The background is drawn per pixel.");
-  const perPixel = glow || !!film.background || items.some(it => it.kind === "night" && it.sky);
+  const perPixel = glow || !!film.background || items.some(it => it.kind === "fog" || (it.kind === "night" && it.sky));
   const lookHash = digest(look ? { look, fit, ...used } : { id });
   return {
     ...fitted, ...film, ...(look?.note !== undefined && { note: look.note }), lookHash, repaintKey: null,
@@ -271,11 +271,12 @@ export function lookFromArgs(source: string, args: string[], track = false): Res
 export function writeLookOutput(out: string, value: unknown, source: string) {
   const exposure = resolve(project, "src/generated/exposure.json");
   if (resolve(out) === exposure) throw new Error("Choose --out outside src/generated/exposure.json");
-  const target = statSync(out, { throwIfNoEntry: false });
+  // bigint: on Windows a file's number can be too large for an ordinary one, and two files would look like the same.
+  const target = statSync(out, { bigint: true, throwIfNoEntry: false });
   if (target) {
     for (const file of [exposure, resolve(folder, "looks.json"),
       source.endsWith(".json") ? resolve(source) : resolve(folder, source + ".json")]) {
-      const input = statSync(file, { throwIfNoEntry: false });
+      const input = statSync(file, { bigint: true, throwIfNoEntry: false });
       if (input && input.ino === target.ino && input.dev === target.dev) throw new Error(`Choose --out outside the input file ${file}`);
     }
   }

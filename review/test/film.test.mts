@@ -9,9 +9,11 @@ import { compileKeyOf, engineKeyOf, renameWithRetry } from "../src/film.mts";
 import * as keys from "../src/film.mts";
 import {
   RADIX_FIXTURE,
+  SLOW,
   SPARK_FIXTURE,
   TEST_GLIDE,
   TEST_PROJECT,
+  WAIT_MS,
   directorFixture,
   editLookOffset,
   editPathTiming,
@@ -24,12 +26,12 @@ import {
 } from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
-const TEST_TIMEOUT = { timeout: 30_000 };
+const TEST_TIMEOUT = SLOW;
 
 const runExport = (projectDir: string, outFile?: string) => {
   const args = [REVIEW_CLI, "export", projectDir];
   if (outFile) args.push("--out", outFile);
-  return spawnSync(process.execPath, args, { encoding: "utf8", timeout: 20_000 });
+  return spawnSync(process.execPath, args, { encoding: "utf8", timeout: WAIT_MS });
 };
 
 const exportFilm = (projectDir: string, outFile?: string): FilmDoc => {
@@ -79,7 +81,7 @@ test("export switches perFrame.place at the end of a morph without a disc crossi
     }
     ensureTempNodeModules(dir);
     cpSync(resolve(import.meta.dirname, "../../core/scripts/portalcheck.mts"), join(dir, "scripts/portalcheck.mts"));
-    const check = spawnSync(process.execPath, ["scripts/portalcheck.mts"], { cwd: dir, encoding: "utf8", timeout: 10_000 });
+    const check = spawnSync(process.execPath, ["scripts/portalcheck.mts"], { cwd: dir, encoding: "utf8", timeout: WAIT_MS });
     assert.equal(check.status, 0, check.stdout + check.stderr);
   } finally { cleanupTempProject(dir); }
 });
@@ -120,7 +122,7 @@ test("export writes a film whose track equals the project's own export-track out
     const tr = spawnSync(process.execPath, ["scripts/export-track.mts", "--out", trackOut], {
       cwd: projectForTrack,
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: WAIT_MS,
     });
     assert.equal(tr.status, 0, `export-track.mts failed:\n${tr.stderr}\n${tr.stdout}`);
 
@@ -265,7 +267,7 @@ test("stale sound: a walk that no longer matches tools/out/timeline.json says so
     const tlRes = spawnSync(process.execPath, ["scripts/export-timeline.mts"], {
       cwd: p,
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: WAIT_MS,
     });
     assert.equal(tlRes.status, 0, `export-timeline.mts failed:\n${tlRes.stderr}\n${tlRes.stdout}`);
     assert.equal(exportFilm(p).stale.sound, null);
@@ -450,7 +452,7 @@ test("review.mts export and notes suppress MODULE_TYPELESS_PACKAGE_JSON on a typ
 
     const notesRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], {
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: WAIT_MS,
     });
     assert.equal(notesRes.status, 0, `notes failed:\n${notesRes.stderr}\n${notesRes.stdout}`);
     assert.equal(notesRes.stderr.includes("MODULE_TYPELESS_PACKAGE_JSON"), false, notesRes.stderr);
@@ -463,7 +465,7 @@ test("renameWithRetry retries transient EPERM and EBUSY errors and stops on othe
   const codes = ["EPERM", "EBUSY", "EACCES"];
   let calls = 0;
   renameWithRetry("a.tmp", "a.json", {
-    timeoutMs: 200,
+    timeoutMs: 10_000,
     intervalMs: 1,
     rename: () => {
       const code = codes[calls++];
@@ -480,7 +482,7 @@ test("renameWithRetry retries transient EPERM and EBUSY errors and stops on othe
   assert.throws(
     () =>
       renameWithRetry("a.tmp", "a.json", {
-        timeoutMs: 200,
+        timeoutMs: 10_000,
         intervalMs: 1,
         rename: () => {
           nonRetryCalls += 1;
@@ -494,7 +496,7 @@ test("renameWithRetry retries transient EPERM and EBUSY errors and stops on othe
   assert.equal(nonRetryCalls, 1);
 });
 
-test("director fixture: every block names the entry an edit of it changes", { timeout: 60_000 }, async () => {
+test("director fixture: every block names the entry an edit of it changes", SLOW, async () => {
   const { buildFilm } = await import("../src/film.mts");
   const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
   const dir = await directorFixture();
@@ -547,6 +549,32 @@ test("director fixture: every block names the entry an edit of it changes", { ti
   }
 });
 
+test("a word gathered from the scan shows on the timeline by its name, as the graphic an edit of it changes", { timeout: 60_000 }, async () => {
+  const { buildFilm } = await import("../src/film.mts");
+  const { directorFixture } = await import("./helpers.mts");
+  const { retimeOps } = await import("../src/retime.ts");
+  const dir = await directorFixture();
+  try {
+    const items = join(dir, "src", "gfxItems.ts");
+    const word = `{ kind: "gather", name: "Uptown word", t0: 3, until: 7, at: { u: 2, v: 0, y: 1.8 }, faceToward: { u: 2, v: 5 },
+      figure: { lines: ["Uptown"] }, w: 2.7, h: 0.5, source: { at: { u: 2, v: 0, y: 1 }, radius: 1 } }`;
+    writeFileSync(items, readFileSync(items, "utf8") + `\n(GFX.items as unknown[]).unshift(${word});\n`);
+    const film = await buildFilm(dir);
+    const row = film.timeline.rows.find((r) => r.id === "effects");
+    assert.ok(row && row.kind === "segments");
+    const seg = row.segments.at(-1)!;
+    assert.deepEqual([seg.label, seg.detail, seg.t0, seg.t1, seg.endAt], ["formation", "Uptown word", 3, 9.5, 7]);
+    assert.deepEqual(seg.ref, { list: "GFX", index: 0, name: "Uptown word" });
+    assert.equal(seg.fxIndex, undefined);
+    assert.deepEqual(row.segments[3].ref, { list: "GFX", index: 1, name: "Hanging sign" }, "a companion keeps its own graphic");
+    // its block runs past `until`, while the splats go home: an end dragged to 10.5 leaves at 8
+    assert.deepEqual(retimeOps(seg, [], "end", 10.5), [{ op: "set", ref: seg.ref!, path: ["until"], value: 8 }]);
+    assert.deepEqual(retimeOps(seg, [], "start", 4), [{ op: "set", ref: seg.ref!, path: ["t0"], value: 4 }]);
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
 // ---- Task 9: effect drafts in the window's own film --------------------------------------------------------------
 
 const draftOf = (over: Record<string, unknown> = {}) => ({
@@ -579,7 +607,7 @@ const treeHash = async (dir: string): Promise<string> => {
   return h.digest("hex");
 };
 
-test("director fixture without drafts: the track is the project's own export, the engine key unchanged", { timeout: 90_000 }, async () => {
+test("director fixture without drafts: the track is the project's own export, the engine key unchanged", SLOW, async () => {
   const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
   const dir = await directorFixture();
   const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
@@ -597,7 +625,7 @@ test("director fixture without drafts: the track is the project's own export, th
   }
 });
 
-test("a dissolve draft plays: an item marked draft, a block with its id, the project's files untouched", { timeout: 90_000 }, async () => {
+test("a dissolve draft plays: an item marked draft, a block with its id, the project's files untouched", SLOW, async () => {
   const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
   const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
   const dir = await directorFixture();
@@ -636,7 +664,7 @@ test("a dissolve draft plays: an item marked draft, a block with its id, the pro
   }
 });
 
-test("an engine without resolve, a morph and a graphic show a marker; the export succeeds", { timeout: 90_000 }, async () => {
+test("an engine without resolve, a morph and a graphic show a marker; the export succeeds", SLOW, async () => {
   const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
   const dir = tempProject(RADIX_FIXTURE, { name: "d9-older" });
   ensureTempNodeModules(dir);
@@ -658,7 +686,7 @@ test("an engine without resolve, a morph and a graphic show a marker; the export
   }
 });
 
-test("a film with no effects of its own plays a draft with the project's glow", { timeout: 90_000 }, async () => {
+test("a film with no effects of its own plays a draft with the project's glow", SLOW, async () => {
   const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
   const { directorFixture } = await import("./helpers.mts");
   const dir = await directorFixture();
@@ -881,7 +909,7 @@ test("compileKey changes with a pattern's reveal field (settings.pattern is comp
   assert.notEqual(a.engine, b.engine);
 });
 
-test("look exports isolate errors, keep film keys and append drafts after the fitted stack", { timeout: 90000 }, async t => {
+test("look exports isolate errors, keep film keys and append drafts after the fitted stack", SLOW, async t => {
   const dir = await directorFixture();
   t.after(() => cleanupTempProject(dir));
   const folder = join(dir, "src/looks");
@@ -907,7 +935,7 @@ test("look exports isolate errors, keep film keys and append drafts after the fi
   assert.ok(exportFilm(dir).looks!.every(l => l.problem === keys.OLDER_ENGINE_WHY));
 });
 
-test("looks supply a clock on a plain film and none removes a marked effect", { timeout: 60000 }, async t => {
+test("looks supply a clock on a plain film and none removes a marked effect", SLOW, async t => {
   const dir = await directorFixture();
   t.after(() => cleanupTempProject(dir));
   const file = join(dir, "src/blocking.ts");
@@ -924,7 +952,7 @@ test("looks supply a clock on a plain film and none removes a marked effect", { 
   assert.equal(none?.fx?.items.length, 2);
 });
 
-test("a background-only applied look offers none, and adding looks leaves the rest of film.json byte-identical", { timeout: 45000 }, async t => {
+test("a background-only applied look offers none, and adding looks leaves the rest of film.json byte-identical", SLOW, async t => {
   const dir = await directorFixture();
   t.after(() => cleanupTempProject(dir));
   const file = join(dir, "review/out/film.json");

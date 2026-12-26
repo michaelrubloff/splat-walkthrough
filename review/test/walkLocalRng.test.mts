@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { RADIX_FIXTURE, ensureTempNodeModules, removeTempProject, tempProject } from "./helpers.mts";
+import { RADIX_FIXTURE, SLOW, WAIT_MS, ensureTempNodeModules, removeTempProject, tempProject } from "./helpers.mts";
 
 const CORE_MOTION = resolve(import.meta.dirname, "../../core/src/motion.ts");
-const TEST_TIMEOUT = { timeout: 60_000 };
+const TEST_TIMEOUT = SLOW;
 const PER_EVENT_LINE = '\nexport const RANDOM_DRAWS = "per-event";\n';
 
 // "Unchanged" means within 1e-6 (meters or radians): 0.002 px at 1080p.
@@ -65,7 +65,7 @@ const timeline = (dir: string, blocking: string): Timeline => {
   const res = spawnSync(process.execPath, ["--no-warnings", "scripts/export-timeline.mts"], {
     cwd: dir,
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: WAIT_MS,
   });
   assert.equal(res.status, 0, `export-timeline.mts failed:\n${res.stderr}\n${res.stdout}`);
   return JSON.parse(readFileSync(join(dir, "tools/out/timeline.json"), "utf8")) as Timeline;
@@ -215,7 +215,7 @@ test("per-event draws keep every value in its old range, and the film's steps us
     const res = spawnSync(process.execPath, ["--no-warnings", "scripts/walkrng-draws.mts"], {
       cwd: dir,
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: WAIT_MS,
     });
     assert.equal(res.status, 0, `the draws script failed:\n${res.stderr}\n${res.stdout}`);
     const out = JSON.parse(res.stdout) as {

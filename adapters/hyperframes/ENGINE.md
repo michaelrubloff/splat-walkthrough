@@ -14,7 +14,8 @@ src/hf/app.ts          joins HyperFrames' seek events to the phone camera: time 
 src/hf/track.d.ts      the type of the bundled track
 scripts/hf-build.mts   builds hyperframes/: index.html (size, length and frame rate from the track), assets/app.js
                        (the page, bundled with the track) and assets/scene.ply (a hard link to public/scene.ply; a
-                       film of several places gets a link for every place's file)
+                       film of several places gets a link for every place's file); assets/fonts/ holds the licenses of
+                       the fonts inside app.js: keep it with the folder
 tools/hf_render.py     export the track, build, render, check, tag BT.709: the only way renders are made
 hyperframes/           generated; never edit it, never commit it (it holds a link to the scan and HyperFrames' state)
 ```
@@ -104,3 +105,7 @@ Choose a new `.mp4` for `--out`. The command refuses existing outputs.
 
 The command runs in the foreground until the video is done, prints the engine's own output and returns its exit status
 if a step fails. Start a long render detached from the terminal or agent session, as with the film's own render command.
+From the project folder, with the program and its arguments in place of `<program>` and `<arguments>`:
+
+    Start-Process <program> '<arguments>' -WindowStyle Hidden -RedirectStandardOutput tools/out/render.log -RedirectStandardError tools/out/render.err.log   # Windows, PowerShell
+    nohup <program> <arguments> > tools/out/render.log 2>&1 &                            # macOS and Linux

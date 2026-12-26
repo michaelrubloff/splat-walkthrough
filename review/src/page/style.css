@@ -133,6 +133,7 @@ body {
 }
 
 .badge[data-status="live"],
+.badge[data-status="sharpening"],
 .badge[data-status="drawing"] {
   background: #1c3147;
   color: #8cc4f8;

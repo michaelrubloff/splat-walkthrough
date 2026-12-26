@@ -9,11 +9,15 @@
  *
  * Runs in Node and in the browser: no DOM, no renderer.
  */
+import { WEATHER_FIELDS, validWeatherValue, type WeatherField } from "./weatherFields.ts";
 import { EFFECTS, FX_LOOK } from "./blocking.ts";
 import * as BLOCKING from "./blocking.ts";
 import type { Applied, FittedLook } from "./look.ts";
 import type { Background } from "./room.ts";
+import { GATHER_DESIGN_IDS, checkFigure, formState, isFormation } from "./formation.ts";
+import { itemSeed } from "./gfxDesign.ts";
 import { GFX } from "./gfxItems.ts";
+import type { GatherItem, GfxConfig, GfxItem } from "./gfxPlan.ts";
 import "./kinds/arrowMotion.ts";
 import { companionCues, filmCamFromMotion, resolveGfx } from "./gfxResolve.ts";
 import * as MOTION from "./motion.ts";
@@ -41,6 +45,21 @@ const fail = (i: number, c: FxCue, why: string): never => {
 const styles = { clean: 0, fire: 1, plasma: 2 } as const;
 
 export const resolve = (c: FxCue, i: number): FxItem => {
+  if (c.kind === "fog") {
+    if (c.place !== undefined && !PLACES.some((p, k) => c.place === k || c.place === p.name)) fail(i, c, "unknown place");
+    for (const key of Object.keys(c)) {
+      if (!["kind", "place", "look"].includes(key) && !Object.hasOwn(WEATHER_FIELDS, key)) fail(i, c, "unknown field " + key);
+      if (Reflect.get(c, key) === null) fail(i, c, key + " cannot be null");
+    }
+    const checkCue = (key: string, cue: Cue) => {
+      if (typeof cue === "number") return;
+      if (!cue || !Array.isArray(cue.a) || cue.a.length !== 2 || !["dep", "arr"].includes(cue.a[0]) ||
+          !Number.isInteger(cue.a[1]) || !Number.isFinite(cue.o)) fail(i, c, key + " needs seconds or a walk cue");
+      for (const part of Object.keys(cue)) if (part !== "a" && part !== "o") fail(i, c, "unknown field " + key + "." + part);
+    };
+    checkCue("at", c.at);
+    if (c.clear !== undefined) checkCue("clear", c.clear);
+  }
   const placeNumber = (name: string, k: number) =>
     Number.isInteger(k) && k >= 0 && k < PLACES.length ? k : fail(i, c, `${name} must be an existing place index (got ${k})`);
   const place = c.kind === "morph" || c.kind === "pattern" ? placeNumber("place", c.place ?? 0) : placeIndex(c.place ?? 0);
@@ -138,6 +157,23 @@ export const resolve = (c: FxCue, i: number): FxItem => {
           : null,
       };
     }
+    case "fog": {
+      const field = (key: WeatherField, value: number) => num(key, value, WEATHER_FIELDS[key].min, WEATHER_FIELDS[key].max);
+      const grow = field("grow", c.grow ?? 4);
+      const amount = field("amount", c.amount ?? 1);
+      const low = field("low", c.low ?? 0.5);
+      const tClear = moment("clear", c.clear);
+      if (!amount && !low) fail(i, c, "amount and low cannot both be zero");
+      if (tClear <= t0) fail(i, c, "clear must come after at");
+      if (c.color !== undefined && !validWeatherValue(WEATHER_FIELDS.color, c.color)) fail(i, c, "color needs three RGB channels from 0 to 1");
+      const axis = dir("U", [1, 0]);
+      return {
+        kind: "fog", place, t0, grow, tClear, clearS: field("clearS", c.clearS ?? grow),
+        amount, low, reach: field("reach", c.reach ?? 60), top: field("top", c.top ?? 1.8),
+        drift: field("drift", c.drift ?? 0.25), halo: field("halo", c.halo ?? 0.3),
+        ...(c.color && { color: c.color }), ground: floorY, u: [axis[0], axis[2]],
+      };
+    }
     case "snow":
       return {
         kind: "snow",
@@ -232,6 +268,41 @@ export const resolve = (c: FxCue, i: number): FxItem => {
   }
 };
 
+const MAX_FORMATION = 120_000;
+type FormationItem = Extract<FxItem, { kind: "formation" }>;
+/** The graphics that are made of splats, as effects: each resolved in the first place, where graphics stand. */
+export function formationItems(cfg: GfxConfig): FormationItem[] {
+  return (cfg.items as (GfxItem | GatherItem)[]).flatMap((it, i): FormationItem[] => {
+    if (!isFormation(it)) return [];
+    const stop = (why: string): never => { throw new Error(`graphic "${it.name}": ${why}`); };
+    const positive = (field: string, x: unknown) => typeof x === "number" && Number.isFinite(x) && x > 0 ? x : stop(`${field} must be a number over 0`);
+    const point = (field: string, p: { u: number; v: number; y?: number } | undefined) => {
+      const q = [p?.u, p?.v, p?.y ?? 0];
+      if (!p || !q.every(x => Number.isFinite(x))) return stop(`${field} must be a point in the room`);
+      const { x, y, z } = atPlace(0, p.u, p.v, p.y ?? 0);
+      return [x, y, z];
+    };
+    checkFigure(it.name, it.figure);
+    const design = it.design ?? GATHER_DESIGN_IDS[0];
+    try { formState(design, 0); } catch (error) { stop((error as Error).message); }
+    if (!Number.isFinite(it.t0)) stop("t0 must be a moment of the film, in seconds");
+    if (it.until !== undefined && !(Number.isFinite(it.until) && it.until > it.t0)) stop("until must come after t0");
+    const count = it.count ?? 24_000;
+    if (!Number.isInteger(count) || count < 1 || count > MAX_FORMATION) stop(`count must be a whole number from 1 to ${MAX_FORMATION}`);
+    const center = point("at", it.at), toward = point("faceToward", it.faceToward);
+    const nx = toward[0] - center[0], nz = toward[2] - center[2], len = Math.hypot(nx, nz);
+    if (!(len > 1e-6)) stop("faceToward must be a point away from its own place");
+    return [{
+      kind: "formation", name: it.name, place: 0, t0: it.t0, until: it.until ?? NEVER, design,
+      seed: itemSeed(cfg.project ?? "", it as unknown as GfxItem, i), count, figure: it.figure,
+      center, right: [nz / len, 0, -nx / len], w: positive("w", it.w), h: positive("h", it.h),
+      source: { center: point("source.at", it.source?.at), radius: positive("source.radius", it.source?.radius) },
+      ...(it.keep ? { keep: true as const } : {}),
+    }];
+  });
+}
+const FORMATIONS = formationItems(RESOLVED_GFX);
+
 const windowFor = (it: FxItem) => {
   const [a, b] = fxWindow(it);
   return { kind: it.kind, place: PLACES[it.place].name, t0: it.t0, from: Math.max(0, a), to: Math.min(DURATION_S, b), ends: b < NEVER };
@@ -302,6 +373,9 @@ export function fxFor(look?: FittedLook | "none", applied?: Applied): FxFilm {
   const authored = items.length;
   COMPANION_CUES.forEach((cue, i) => items.push(resolve(cue, authored + i)));
   labels.push(...RESOLVED_GFX.items.flatMap(it => (it.fx ?? []).map((_, i) => `graphic "${it.name}" fx[${i}]`)));
+  // after the companions, so no earlier index moves
+  items.push(...FORMATIONS);
+  labels.push(...FORMATIONS.map(it => `graphic "${it.name}"`));
   const fx = items.length ? { items, glow, glowKey: LOOK.glowKey } : undefined;
   return { fx, background, windows: items.map(windowFor), labels, authored, report };
 }

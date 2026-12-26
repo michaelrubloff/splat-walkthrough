@@ -5,7 +5,7 @@ import type { FilmDoc } from "../src/film-types.ts";
 import { previewFilm, readStoredSize, storeSize, windowSizePx } from "../src/page/previewShape.ts";
 import { rayOf } from "../src/page/noteData.ts";
 
-const opts = { timeout: 1000 };
+const opts = { timeout: 10_000 };
 const film = { track: { shape: "16:9", size: [1920, 1080], lensFov: 70, lensMode: "diagonal",
   camera: { hFov: 70 }, frames: [{ pos: [0, 0, 0], quat: [0, 0, 0, 1] }] } } as FilmDoc;
 

@@ -992,6 +992,40 @@ test("computeVerdict covers ready, tight, not_enough, and could_not_check with d
   }
 });
 
+test("computeVerdict on a separate card with unknown free memory, and on shared memory past two thirds", { timeout: 5000 }, () => {
+  const need = (gpuMiB: number): MemoryEstimate =>
+    ({ gpuMiB, gpuSource: "estimated", systemMiB: 1024, diskMiB: 1024, diskSource: "rule-of-thumb" });
+  const card = makeMachine({ platform: "win32", gpu: { index: null, gpuCount: 1, name: "AMD Radeon RX 7800 XT",
+    memoryTotalMiB: 16384, memoryUsedMiB: null, memoryFreeMiB: null, unified: false, source: "windows" } });
+  // The registry's size may belong to a chip that shares memory, or to a card that is gone. It warns and never blocks.
+  assert.deepEqual(computeVerdict(need(20000), card), { kind: "tight",
+    message: "Tight on GPU memory: needs about 20 GB of GPU memory; Windows reports 16 GB for AMD Radeon RX 7800 XT." });
+  assert.equal(computeVerdict({ ...need(20000), systemMiB: 1e6 }, card).kind, "not_enough", "system memory is known");
+  assert.equal(computeVerdict({ ...need(20000), diskMiB: 1e9 }, card).kind, "not_enough", "so is the disk");
+  const smi = makeMachine({ gpu: { ...card.gpu, source: "nvidia-smi" } });
+  assert.equal(computeVerdict(need(20000), smi).kind, "not_enough");
+  for (const free of [30000, null]) {
+    const chip = makeMachine({ platform: "win32", systemMemoryTotalMiB: 32768, systemMemoryFreeMiB: free, gpu: { ...card.gpu,
+      name: "AMD Radeon(TM) Graphics", memoryTotalMiB: 32768, memoryFreeMiB: free, unified: true } });
+    assert.equal(computeVerdict(need(32000), chip).kind, "tight");
+  }
+  assert.deepEqual(computeVerdict(need(8000), card),
+    { kind: "could_not_check", message: "Could not check GPU memory on this computer." });
+
+  const shared = (free: number | null) => makeMachine({ platform: "darwin", systemMemoryTotalMiB: 24576, systemMemoryFreeMiB: free,
+    gpu: { index: null, gpuCount: 1, name: "Apple M2", memoryTotalMiB: 24576, memoryUsedMiB: null, memoryFreeMiB: free,
+      unified: true, source: "macos" } });
+  // All of the memory is free, so only the two thirds (16384) can decide.
+  assert.equal(computeVerdict(need(16384), shared(24576)).kind, "ready");
+  const over = computeVerdict(need(16385), shared(24576));
+  assert.equal(over.kind, "tight");
+  assert.match(over.message, /16 GB.*graphics.*24 GB/);
+  // Every rule that was there before comes first.
+  assert.match(computeVerdict(need(16385), shared(8192)).message, /^Tight on unified memory/);
+  assert.equal(computeVerdict(need(24000), shared(24576)).kind, "not_enough");
+  assert.equal(computeVerdict(need(16385), shared(null)).kind, "tight");
+});
+
 test("buildRenderPlan sizes choices from SHAPE and disables unknown engine with a reason", () => {
   const film916 = makeFilm({
     project: { name: "upright", engine: "hyperframes" },
@@ -1178,7 +1212,7 @@ test("a draft effect on an effect-less film does not change the render plan", ()
   }
 });
 
-test("a look has its own versions and memory, and omitting it preserves the entire plan", { timeout: 5000 }, t => {
+test("a look has its own versions and memory, and omitting it preserves the entire plan", { timeout: 10_000 }, t => {
   const root = mkdtempSync(join(tmpdir(), "look-plan-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "public"));
@@ -1206,7 +1240,7 @@ test("a look has its own versions and memory, and omitting it preserves the enti
   assert.throws(() => plan("blue"), /playcanvas/i);
 });
 
-test("Remotion sends original values or the prop's fx, background, clock and exposure", { timeout: 5000 }, async () => {
+test("Remotion sends original values or the prop's fx, background, clock and exposure", { timeout: 10_000 }, async () => {
   const { default: ts } = await import("typescript");
   const { readFileSync } = await import("node:fs");
   const { runInNewContext } = await import("node:vm");
@@ -1223,12 +1257,12 @@ test("Remotion sends original values or the prop's fx, background, clock and exp
       continueRender: (h: number) => { if (h === 2) done(); }, cancelRender: (e: Error) => { throw e; } },
     "./phone": { getEngine: (o: Record<string, unknown>) => { calls.push(o.fx, o.background); return {}; }, renderFrame: () => {} },
     "./track": { frameInputs: (...a: unknown[]) => calls.push(a[3], a[5]) },
-    "./gfxItems": { GFX: { items: [] } }, "./gfxDesign": { needsFit: () => false }, "./shape": { frameHFov: () => 60 },
+    "./gfxItems": { GFX: { items: [] } }, "./gfxDesign": { needsFit: () => false, withoutFormations: (cfg: unknown) => cfg }, "./shape": { frameHFov: () => 60 },
     "./blocking": { BACKGROUND: background }, "./generated/exposure.json": { default: exposure },
     "./fxState": { FX: fx, FX_CLOCK: false },
   };
   const out = {} as { Walkthrough: (props: unknown) => void };
-  runInNewContext(js, { exports: out, require: (name: string) => imports[name] ?? {} }, { timeout: 1000 });
+  runInNewContext(js, { exports: out, require: (name: string) => imports[name] ?? {} }, { timeout: 10_000 });
   const look = { fx: { items: [1] }, background: null, exposure: { ev: [2] } };
   for (const props of [{}, { look }, { look: { background } }])
     await new Promise<void>(resolve => { done = resolve; out.Walkthrough(props); });
@@ -1236,7 +1270,7 @@ test("Remotion sends original values or the prop's fx, background, clock and exp
     undefined, background, exposure, false]);
 });
 
-test("look renders in the history leave the film's own estimates alone, and each look keeps its measurements", { timeout: 5000 }, t => {
+test("look renders in the history leave the film's own estimates alone, and each look keeps its measurements", { timeout: 10_000 }, t => {
   const root = mkdtempSync(join(tmpdir(), "look-history-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "public"));

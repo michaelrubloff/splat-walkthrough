@@ -78,6 +78,7 @@ const ready = (async () => {
     // the film's effects, resolved by the track (src/fxState.ts); each frame then carries the film's clock
     fx: track.fx,
     fit: needsFit(GFX),
+    hasGraphics: GFX.items.length > 0,
     fileUrl: (file) => `assets/${file}`,
     onGpu: ({ backend, adapter, software }) => {
       Object.assign(state, { backend, adapter, software });

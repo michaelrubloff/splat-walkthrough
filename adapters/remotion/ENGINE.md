@@ -14,7 +14,8 @@ src/Composition.tsx    compositions: Walkthrough (1080p), Walkthrough4K/6K/8K, M
 src/Walkthrough.tsx    joins Remotion's frame clock to the phone camera: frame number, delayRender holds, the scan's URL;
                        builds the graphics inside the scan (src/gfxItems.ts, TOOLS.md) when the project has any
 src/Survey.tsx         plain scouting stills from src/generated/survey.json
-src/Brand.tsx          the branding layer (title, lower third, end card) with alpha, from src/brand.json
+src/Brand.tsx          the branding layer (title, lower third, end card) with alpha, from src/brand.json; its two fonts
+                       are in src/fonts/, so it renders without a network
 tools/props_noaudio.json   final mode without audio: every review render and master uses it
 tools/youtube4k.py     native 4K/6K/8K render + branding layer + YouTube encodes
 ```
@@ -85,3 +86,7 @@ Choose a new `.mp4` for `--out`. The command refuses existing outputs.
 
 The command runs in the foreground until the video is done, prints the engine's own output and returns its exit status
 if a step fails. Start a long render detached from the terminal or agent session, as with the film's own render command.
+From the project folder, with the program and its arguments in place of `<program>` and `<arguments>`:
+
+    Start-Process <program> '<arguments>' -WindowStyle Hidden -RedirectStandardOutput tools/out/render.log -RedirectStandardError tools/out/render.err.log   # Windows, PowerShell
+    nohup <program> <arguments> > tools/out/render.log 2>&1 &                            # macOS and Linux

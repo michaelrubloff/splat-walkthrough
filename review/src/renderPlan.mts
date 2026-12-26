@@ -945,8 +945,9 @@ export const estimateRenderMemory = (opts: {
 /**
  * Produce a one-sentence verdict for this computer:
  * - "not_enough": needs more than the computer has (GPU or system memory, or unified total),
- *   or more disk than is free.
- * - "tight": needs more than 80% of what is free now.
+ *   or more disk than is free. A GPU size from the Windows registry only makes it "tight": its owner may be a chip that
+ *   shares the system's memory, or a card that was removed.
+ * - "tight": needs more than 80% of what is free now, or more than two thirds of a shared memory for the GPU part.
  * - "could_not_check": a required estimate or machine fact is unknown.
  * - "ready": everything fits with headroom, naming the deciding number.
  */
@@ -965,7 +966,10 @@ export const computeVerdict = (
   const diskFree = machine.diskFreeMiB;
 
   // 1. Check hard limits ("not_enough")
-  if (machine.gpu.unified) {
+  const reported = machine.gpu.source === "windows";
+  if (reported) {
+    // Checked with the tight limits.
+  } else if (machine.gpu.unified) {
     if (gpuNeed !== null && sysNeed !== null && sysTotal !== null) {
       const combined = gpuNeed + sysNeed;
       if (combined > sysTotal) {
@@ -997,6 +1001,12 @@ export const computeVerdict = (
   }
 
   // 2. Check tight limits (> 80% of what is free now)
+  if (reported && !machine.gpu.unified && gpuNeed !== null && gpuTotal !== null && gpuNeed > gpuTotal) {
+    return {
+      kind: "tight",
+      message: `Tight on GPU memory: needs about ${formatMiB(gpuNeed)} of GPU memory; Windows reports ${formatMiB(gpuTotal)} for ${machine.gpu.name}.`,
+    };
+  }
   if (machine.gpu.unified) {
     if (gpuNeed !== null && sysNeed !== null && sysFree !== null) {
       const combined = gpuNeed + sysNeed;
@@ -1025,6 +1035,14 @@ export const computeVerdict = (
     return {
       kind: "tight",
       message: `Tight on disk space: needs about ${formatMiB(diskNeed)} of disk space; ${formatMiB(diskFree)} is free.`,
+    };
+  }
+
+  // A GPU that shares the system's memory may not use all of it. Where the limit is depends on the system.
+  if (machine.gpu.unified && gpuNeed !== null && sysTotal !== null && gpuNeed > (sysTotal * 2) / 3) {
+    return {
+      kind: "tight",
+      message: `Tight on unified memory: needs about ${formatMiB(gpuNeed)} for graphics, over two thirds of this computer's ${formatMiB(sysTotal)}.`,
     };
   }
 
