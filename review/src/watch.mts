@@ -16,6 +16,7 @@ export type ChangeEvent =
     }
   | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly and tells the pages, which refresh only the film's sourceVersions
   | { type: "error"; message: string }
+  | { type: "air" }
   | { type: "notes" }
   | { type: "requests" }
   | { type: "history" }
@@ -592,6 +593,11 @@ export const watchProject = (
   const extraWatchers = new Set<FSWatcher>();
   let closed = false;
   let filmTimer: ReturnType<typeof setTimeout> | null = null;
+  let airTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleAir = () => {
+    clearTimeout(airTimer);
+    airTimer = setTimeout(() => safeEmit({ type: "air" }), DEBOUNCE_MS);
+  };
   let notesTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let scheduledAt: number | undefined;
@@ -882,6 +888,7 @@ export const watchProject = (
     dir: publicDir,
     recursive: false,
     onChange: (filename) => {
+      if (sameName(filename, "air.json")) scheduleAir();
       if (filename && SOUND_FILE_RE.test(basename(filename))) {
         scheduleFilm();
       }
@@ -1073,6 +1080,7 @@ export const watchProject = (
         clearTimeout(filmTimer);
         filmTimer = null;
       }
+      clearTimeout(airTimer);
       if (notesTimer !== null) {
         clearTimeout(notesTimer);
         notesTimer = null;

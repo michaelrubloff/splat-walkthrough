@@ -109,3 +109,43 @@ test("one fit can be read without the others", { timeout: 1000 }, () => {
   assert.equal(readApplied(fits({})), undefined);
   assert.throws(() => readLooks(file), /plcaes/);
 });
+
+test("fog looks scale only reach, respect its limits and reject unknown fields", { timeout: 5000 }, async () => {
+  const { fitLook } = await import("../src/lookFit.ts");
+  const fog = { kind: "fog", reach: 80, top: 2, low: 0.7, color: [1, 0.5, 0] };
+  const read = (extra: object) => readLook({ ...blue, effects: [{ ...fog, ...extra }] }, blue.id);
+  assert.throws(() => read({ crest: 3 }), /crest/);
+  assert.throws(() => read({ reach: 2 }), /reach/);
+  assert.throws(() => read({ color: [1] }), /color/);
+  for (const [view, reach, scaled] of [[1, 80, 20], [50, 80, 320], [1, 4, 3], [50, 1000, 2000]]) {
+    const result = fitLook(read({ reach }), {}, {
+      duration: 2, far: 200, places: [{ name: "first", sky: false, lensOut: 0 }], placeAt: () => 0,
+      lens: () => ({ x: 0, y: 1, z: 0 }), gaze: () => ({ x: 0, y: 0, z: 1 }), focusAt: () => view,
+      atPlace: (_, x, z, y) => ({ x, y, z }), floorIn: () => 0, anchorTime: () => 0,
+      route: { x: 0, z: 0 }, direction: { x: 0, z: 1 },
+    });
+    assert.deepEqual(result.cues, [{ ...fog, reach: scaled, place: 0, at: -8 }]);
+  }
+});
+
+test("fog look export reports the per-pixel limitation and excludes PlayCanvas", { timeout: 20000 }, async t => {
+  const { directorFixture, removeTempProject } = await import("../../review/test/helpers.mts");
+  const { join } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const { readFileSync, writeFileSync } = await import("node:fs");
+  const root = await directorFixture();
+  t.after(() => removeTempProject(root));
+  const file = (p: string) => join(root, p);
+  const { places, portals, ...one } = JSON.parse(readFileSync(file("src/scene.json"), "utf8"));
+  writeFileSync(file("src/scene.json"), JSON.stringify(one));
+  writeFileSync(file("src/gfxItems.ts"), "export const GFX = { items: [] };");
+  const blocking = file("src/blocking.ts");
+  writeFileSync(blocking, readFileSync(blocking, "utf8").replace(/export const EFFECTS:[^]*?\n\];/, "export const EFFECTS = [];"));
+  writeFileSync(file("air.json"), JSON.stringify({ ...blue, id: "air", effects: [{ kind: "fog" }] }));
+  const { resolveLook } = await import(pathToFileURL(file("scripts/lookFiles.mts")).href);
+  const look = resolveLook(file("air.json"));
+  assert.deepEqual(look.engines, ["remotion", "hyperframes"]);
+  assert.equal(look.perPixel, true);
+  assert.equal(look.needsMetering, false);
+  assert.match(look.notSaved.join(" "), /Fog and mist/);
+});

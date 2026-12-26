@@ -1,13 +1,24 @@
 // Live Morph Lab values: the fields the engine reads through uniforms every frame can change in place,
 // without compiling the engine again. Pure, so the page and the tests share it. Types only.
+import { liveWeather, validWeatherValue, WEATHER_FIELDS, type WeatherField } from "../../../core/src/weatherFields.ts";
 import type { FxItem } from "../../../core/src/track.ts";
 import type { Segment } from "../film-types.ts";
+
+export const isLiveValue = (value: unknown): value is number | number[] =>
+  typeof value === "number" ? Number.isFinite(value) : validWeatherValue(WEATHER_FIELDS.color, value);
 
 const MORPH_LIVE = ["radius", "softness", "style"] as const;
 
 /** Set one live value on the item the engine reads. False when the key is not a live one for this kind. */
-export const setItemValue = (item: FxItem | undefined, key: string, value: number): boolean => {
-  if (!item || !Number.isFinite(value)) return false;
+export const setItemValue = (item: FxItem | undefined, key: string, value: number | number[]): boolean => {
+  if (!item) return false;
+  if (item.kind === "fog") {
+    const field = liveWeather.find(f => f.key === key) ??
+      (Object.hasOwn(WEATHER_FIELDS, key) ? WEATHER_FIELDS[key as WeatherField] : undefined);
+    if (!field?.live || !validWeatherValue(field, value)) return false;
+    return Reflect.set(item, field.key, value);
+  }
+  if (!Number.isFinite(value)) return false;
   if (item.kind === "pattern") {
     // only numbers: axis and the reveal field (`pattern`) are not numeric uniforms
     if (typeof (item.settings as Record<string, unknown>)[key] !== "number") return false;
@@ -26,7 +37,14 @@ export const applyItemValues = (target: FxItem[], next: FxItem[]): void => {
   for (const [i, item] of next.entries()) {
     const to = target[i];
     if (!to || to.kind !== item.kind) continue;
-    if (item.kind === "pattern" && to.kind === "pattern") {
+    if (item.kind === "fog" && to.kind === "fog") {
+      for (const { key } of liveWeather) {
+        const value = item[key];
+        if (value === undefined) delete to.color;
+        else setItemValue(to, key, value);
+      }
+    }
+    else if (item.kind === "pattern" && to.kind === "pattern") {
       // settings.pattern is compiled in (it is in the compile key), so it never changes here
       const { pattern: _pattern, ...rest } = item.settings;
       Object.assign(to.settings, rest);

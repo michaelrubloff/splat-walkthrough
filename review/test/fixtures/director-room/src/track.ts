@@ -145,6 +145,8 @@ export type FxItem =
       stars: null | { count: number; radius: number };
       sky: null | { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: true };
     }
+  | { kind: "fog"; place: number; t0: number; grow: number; tClear: number; clearS: number; amount: number;
+      reach: number; low: number; top: number; drift: number; halo: number; color?: number[]; ground: number; u: [number, number] }
   // snow: `flakes` points falling in a box (meters: across, up, across) that travels with the lens, and snow settling
   // on what faces up over `grow` seconds, with a haze of `fog` per meter; it goes from tMelt over `melt` seconds.
   // ground: the world height of that place's floor datum
@@ -185,6 +187,8 @@ export const fxWindow = (it: FxItem): [number, number] => {
       return [it.t0, it.t0 + (it.reach + it.depth + 4) / it.speed + 0.6];
     case "night":
       return [it.t0, it.tDawn >= FX_NEVER ? FX_NEVER : it.tDawn + it.rise];
+    case "fog":
+      return [it.t0, it.tClear >= FX_NEVER ? FX_NEVER : it.tClear + it.clearS];
     case "snow":
       return [it.t0, it.tMelt >= FX_NEVER ? FX_NEVER : it.tMelt + it.melt];
     case "unroll":
