@@ -17,7 +17,7 @@ class Isolated(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()  # a CI temp folder can be a short or linked name; the store refuses those
         self.env = dict(os.environ, SPLAT_CACHE=str(self.root / "cache"), SPLAT_ENGINES=str(self.root / "store"),
                         SPLAT_SEGMENT_WORKER=str(ROOT / "tools/tests/fake_segment_worker.py"))
 
