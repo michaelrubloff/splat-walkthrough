@@ -207,7 +207,8 @@ A save that was killed can leave a large `.scan.part-*.ply` in the output folder
 
 Beside the PLY is `<file>.ply.json`, which records the source scan and what was left out. Keep the two together: with them
 `new_scan.py --name <name> --scan <file>.ply --from <this project>` keeps this film's survey and floor maps. Exposure
-starts fresh, and so does autofocus if splats moved.
+starts fresh, and so does autofocus if splats moved. Until `tools/exposure.py` has run on it, the new film can look
+brighter or darker than this one.
 
 ## A film of several places
 
