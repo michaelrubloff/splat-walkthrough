@@ -34,9 +34,11 @@ usage: python -I new_scan.py --name <scan> --scan <capture> [--lod <n>] [--engin
               shared files must stay identical: [multi-film]); its blocking, script and branding come along to rewrite.
               When --ply is the same scan as the source's public/scene.ply, its room calibration (src/scene.json) and
               src/generated/ files (afdepth.json, floor.json, floors.json, exposure.json, survey.json) are kept; when
-              the scan differs, neutral placeholders are written with a warning. A look saved from that scan
-              (tools/save_splat.py) keeps src/scene.json and the floor maps, and autofocus if no splat moved. Its sky
-              comes along too. The effects that are already in that scan are named: remove them from the copy.
+              the scan differs, neutral placeholders are written with a warning.
+              For the same scan, --from links the sky and further places and copies public/air.json if present.
+              A look saved from that scan (tools/save_splat.py) keeps src/scene.json and the floor maps, and autofocus
+              if no splat moved. Its sky comes along too. The effects that are already in that scan are named:
+              remove them from the copy.
               The copy keeps that project's engine. (For a project's walk in another engine, make a project for that
               engine without --from and give it the walk: node scripts/export-track.mts --from <project>.)
   --tts-venv  a Python venv with kokoro-onnx, soundfile, scipy and faster-whisper, linked as .venv-tts (432 MB; one is

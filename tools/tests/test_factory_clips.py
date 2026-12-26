@@ -29,6 +29,14 @@ class TemplateTests(unittest.TestCase):
                     clips.read_template("plain", Path(temp))
 
 
+class InspectTests(unittest.TestCase):
+    def test_fog_needs_no_people_clearance(self):
+        fog = FITTED | {"id": "fog", "cues": [{"kind": "fog"}]}
+        shot = {"beat": 2.5, "peopleThroughEffects": "unchecked"}
+        with mock.patch.object(freeze, "run_node", return_value=json.dumps({"look": fog})):
+            self.assertEqual(clips.inspect("film", "fog", "beat", shot), [])
+
+
 class MakeTests(FactoryCase):
     def setUp(self):
         super().setUp()

@@ -15,7 +15,7 @@ TEMPLATES = Path(__file__).with_name("templates")
 SLOTS = {"place", "look", "credit"}
 MAX_LOOKS = 50
 # These leave every splat where it is. Any other effect can thin, bend or replace a person.
-KEEP_SHAPES = {"night", "snow"}
+KEEP_SHAPES = {"night", "snow", "fog"}
 
 
 def read_template(name, folder=None):

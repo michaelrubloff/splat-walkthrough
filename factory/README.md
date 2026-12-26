@@ -21,8 +21,8 @@ Run each as `python -I factory/factory.py ...` with the skill's Python.
    separately. The queue refuses every other scan, when a job is added and again before it renders.
 2. `shot add <project> --scan queensboro --id crossing --beat 4 --cover 9.5 --people clear` freezes a copy of a film whose
    walk is finished: current focus, exposure metered for this walk (or none), no effects of its own. `--beat` is when a
-   look arrives. `--people` says whether anybody frozen in the scan is close to the lens. A look with any effect but night
-   and snow also needs `--people-through-effects clear`: nobody is in view. Show the owner the walk first.
+   look arrives. `--people` says whether anybody frozen in the scan is close to the lens. A look with any effect besides
+   night, snow or fog also needs `--people-through-effects clear`: nobody is in view. Show the owner the walk first.
 3. `shot approve queensboro/crossing/9x16 --owner-said "..."`. Each shape is its own approval. The files in a
    shot's folder are what was approved: after any edit there, the queue refuses the shot.
 4. `make --template look-reveal --shot queensboro/crossing --look night --look snow --preset reel --id night-snow` writes a
