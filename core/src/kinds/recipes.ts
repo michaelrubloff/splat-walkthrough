@@ -32,6 +32,8 @@ export type RecipeInput = {
   endWall?: WallFit; // a recipe that measures "ends": the wall fitted at `end`, where wallat finds one
   mount?: "wall" | "hang"; // a board or a screen: where it goes (gfx-add picks it from the measured wall or underside, or --mount)
   src?: string; // a screen: its clip's folder in public/screens/ (gfx-add --src extracts it there, named after the piece)
+  source?: P3; // a gathered figure: where its splats come from, the point of --source-note
+  logo?: string; // a figure's logo in public/logos/ (gfx-add --logo copies it there, named after the piece)
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
   groundUnmeasured?: boolean; // true when an unposted label took the walk floor because the ground was not measured

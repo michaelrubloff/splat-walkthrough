@@ -83,6 +83,18 @@ export const SOUNDS: SoundCue[] = [
   mix aims at one loudness for the whole film, so a loud sound turns the steps and the room down: the tool prints by how much.
 - **Not scored here:** a portal's ring has its sound in the bed already (`tools/audio_places.py`), and an effect that comes with a
   graphic makes none. A look is heard once it is applied to the film, not in a render made with `--look`. Export again after changing the walk, the effects or `SOUNDS`; the mix stops if the walk's length differs.
+## Saving a look as a splat
+
+`python -I tools/save_splat.py --time <film seconds> [--look <id|file>]` writes the effects at one moment into a new
+PLY, or an SPZ with `--format spz` (TOOLS.md, "Save a look as a splat"). Run it with `--dry-run` first and tell the user
+what it lists under "Left out". In a film made from the saved scan (`new_scan.py --from`), remove the effects that are
+already in it from `EFFECTS`: both commands name them, and any that stay are applied twice. Four costs to name before a client gets the file:
+
+- **Detail is lost at each save.** A frozen effect cannot be undone, so always start from the original scan.
+- **The file is large:** as big as the scan, or smaller where an effect hides splats. Copies of the scan
+  (`volumetricKaleidoscope`) would multiply it and are not supported yet.
+- **Reflections cannot be invented.** The scan holds only the shine it was captured with. It can be dimmed or tinted.
+- **Moved splats look slightly different** from the live effect: their shine is seen from where they are now.
 
 ## Choosing a pattern or morph
 

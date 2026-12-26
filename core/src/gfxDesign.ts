@@ -1,3 +1,4 @@
+import { isFormation } from "./formation.ts";
 import type { GfxConfig, GfxItem } from "./gfxPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
@@ -44,8 +45,13 @@ export function rankDesigns(kind: string, place: PlaceSheet, treatments: Treatme
 for (const design of originals as DesignInfo[]) registerDesigns(design.kind, [design]);
 const legacyDefaults = new Map(originals.map(d => [d.kind, d.id]));
 
+/** The graphics that are built and projected as objects: without the figures made of splats, which the reports do not measure. */
+export function withoutFormations(cfg: GfxConfig): GfxConfig {
+  return cfg.items.some(isFormation) ? { ...cfg, items: cfg.items.filter(it => !isFormation(it)) } : cfg;
+}
+
 export function needsFit(cfg: GfxConfig): boolean {
-  return cfg.items.some(it => itemNeedsFit(cfg, it));
+  return cfg.items.some(it => !isFormation(it) && itemNeedsFit(cfg, it));
 }
 
 function usesOriginalDesign(it: GfxItem): boolean {

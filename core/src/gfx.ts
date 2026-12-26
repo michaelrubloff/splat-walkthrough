@@ -34,6 +34,7 @@ import {
   tickerFrame,
   world,
   type DimensionItem,
+  type GatherItem,
   type GfxConfig,
   type GfxItem,
   type PaintItem,
@@ -43,6 +44,8 @@ import {
   type V3,
 } from "./gfxPlan.ts";
 import { loadFont } from "./fonts.ts";
+import { isFormation } from "./formation.ts";
+import { figureRaster } from "./formationRaster.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
   WHITE_ALBEDO, WhiteGainError, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, placeGain, type FitLight, type FitMaterialFactory,
@@ -454,6 +457,12 @@ export function mainFacing(it: GfxItem, center: V3): V3 | undefined {
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const profile = e.debugProfileGfx ? new GfxProfile() : undefined;
+  // A piece made of splats is drawn by the film's effects. Here it only gets its points, once the fonts are in.
+  const authored: (GfxItem | GatherItem)[] = cfg.items, formed = authored.filter(isFormation);
+  if (formed.length) {
+    if (e.gpu.backend === "webgl2") throw new Error(`graphic "${formed[0].name}" (${formed[0].kind}) needs WebGPU; this browser fell back to WebGL2`);
+    cfg = { ...cfg, items: cfg.items.filter(it => !isFormation(it)) };
+  }
   for (const it of cfg.items) {
     designOf(it);
     if (itemNeedsFit(cfg, it)) {
@@ -466,12 +475,13 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   const walk = cfg.items.some(it => it.kind === "arrow") ? await import("./motion.ts") : undefined;
   const F = cfg.fonts;
-  if (cfg.items.some(it => it.kind !== "arrow" && it.kind !== "screen")) { // neither draws lettering
+  if (cfg.items.some(it => it.kind !== "arrow" && it.kind !== "screen") || formed.some(it => "lines" in it.figure)) { // neither draws lettering
     await loadFont("Gfx Head", F.head, F.headWeight);
     await loadFont("Gfx Body", F.body, F.bodyWeight);
   }
   const head = `${F.headWeight} $px "Gfx Head"`;
   const body = `${F.bodyWeight} $px "Gfx Body"`;
+  if (formed.length) e.formations?.fill(await figureRaster(formed, head, e.fileUrl));
   const colors = (look: GfxConfig) => {
     const m = (c: RGB) => matched(c, look.light), C = look.colors;
     return { plate: m(hex(C.plate)), accent: m(hex(C.accent)), ink: m(hex(C.ink)), inkDim: m(hex(C.inkDim)),
@@ -531,7 +541,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const clips = new Map<GfxItem, ScreenFrames>();
   const lampsOff = (it: GfxItem) => e.debugUnlitPiece === true || it.name === e.debugUnlitPiece;
   function buildItem(it: GfxItem, i: number): Built {
-    const seed = itemSeed(cfg.project ?? "", it, i);
+    const seed = itemSeed(cfg.project ?? "", it, authored.indexOf(it));
     const probe = probes[i];
     if (!probe) return build({ ...ctx, seed }, it, walk);
     // Let a fitted label act as a controlled light source in diagnostic stills.
@@ -668,6 +678,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     setVisible: (v) => {
       on = v;
       if (seat) seat.enabled = v;
+      if (e.formations) e.formations.visible = v;
     },
     update: (t) => {
       if (lights.length && !e.effects) updateLights({ time: t, cues: [] });

@@ -21,7 +21,8 @@ export function choices(film: FilmDoc): VersionDef[] {
   const versions: VersionDef[] = [{ id: "film", label: "Film", fx: film.track.fx, background: film.background }];
   // The server's "none" removes only the applied look. Other authored effects can remain.
   const good = (film.looks ?? []).filter(l => !l.problem && isLookId(l.id));
-  if (film.track.fx?.items.length) {
+  // A figure made of the scan's splats (kind formation) is a graphic. compareDraw.ts leaves it out of every version.
+  if (film.track.fx?.items.some(it => it.kind !== "formation")) {
     let id = "none";
     for (let n = 1; good.some(l => l.id === id); n++) id = "without-effects-" + n;
     versions.push({ id, label: "Without effects", background: film.background });

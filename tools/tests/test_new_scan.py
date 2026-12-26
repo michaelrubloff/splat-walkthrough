@@ -261,6 +261,154 @@ class NewScanFromTests(unittest.TestCase):
                     self.assertEqual((dest / "src/generated" / filename).read_text(encoding="utf-8"), placeholder)
 
 
+    def save_splat(self, src, *, moved=False, place=0, sky=None, name="Source_night_3s_v1.ply", **changes):
+        """A PLY and its record, as core/scripts/save-splat.mts writes them."""
+        saved = self.folder / name
+        saved.write_bytes(PLY_A.replace(b"scan-a", b"saved-a"))
+
+        def fingerprint(path):
+            size, digest = new_scan.ply_fingerprint(path)
+            return {"size": size, "sha256": digest}
+        record = {"format": "splat-walkthrough-saved-splat", "version": 1, "project": "Source",
+                  "source": fingerprint(src / "public/scene.ply"), "file": fingerprint(saved), "look": None, "time": 3,
+                  "place": place if isinstance(place, dict) else {"index": place, "name": "first"}, "moved": moved,
+                  "effects": [{"label": "Look blue effects[0]", "kind": "night", "state": "partly"}]}
+        if sky:
+            saved.with_name(saved.stem + "_sky.ply").write_bytes(sky)
+            record["sky"] = {"file": fingerprint(saved.with_name(saved.stem + "_sky.ply"))}
+        record.update(changes)
+        Path(str(saved) + ".json").write_text(json.dumps(record), encoding="utf-8")
+        return saved
+
+    def generated_of(self, project):
+        return {f: (self.folder / project / "src/generated" / f).read_text(encoding="utf-8") for f in new_scan.GENERATED_PLACEHOLDERS}
+
+    def test_from_a_saved_look_keeps_the_survey_and_starts_colors_fresh(self):
+        src, scene, generated = self.make_calibrated_source()
+        cache = src / "review/out/scan-cache"
+        cache.mkdir(parents=True)
+        blank = new_scan.GENERATED_PLACEHOLDERS
+        for project, moved in (("Recolored", False), ("Moved", True)):
+            with self.subTest(moved=moved):
+                saved = self.save_splat(src, moved=moved, name=project + ".ply")
+                stat = (src / "public/scene.ply").stat()
+                (cache / f"scene.ply.{stat.st_size}-1.swscan").write_bytes(b"the original, decoded")
+                result = self.run_new_scan("--name", project, "--from", src, "--ply", saved)
+                self.assertNotIn("WARNING:", result.stdout)
+                self.assertIn("a look saved from the scan of 'Source'", result.stdout)
+                self.assertIn("exposure.json", result.stdout)
+                self.assertEqual(json.loads((self.folder / project / "src/scene.json").read_text(encoding="utf-8")),
+                                 dict(scene, ply=new_scan.fwd(str(saved))))
+                self.assertEqual(self.generated_of(project), {
+                    **generated, "exposure.json": blank["exposure.json"], "survey.json": blank["survey.json"],
+                    "afdepth.json": blank["afdepth.json"] if moved else generated["afdepth.json"]})
+                self.assertTrue((self.folder / project / "public/scene.ply").samefile(saved))
+                self.assertFalse((self.folder / project / "review/out/scan-cache").exists())
+
+    def test_a_saved_look_without_from_is_a_plain_scan(self):
+        src, _, _ = self.make_calibrated_source()
+        saved = self.save_splat(src)
+        self.run_new_scan("--name", "Fresh", "--ply", saved)
+        self.assertIn("TODO", json.loads((self.folder / "Fresh/src/scene.json").read_text(encoding="utf-8")))
+        self.assertEqual(self.generated_of("Fresh"), new_scan.GENERATED_PLACEHOLDERS)
+
+    def test_a_record_that_does_not_fit_falls_back_to_a_blank_survey(self):
+        src, _, _ = self.make_calibrated_source()
+        other = {"size": 5, "sha256": "0" * 64}
+        cases = {
+            "OtherScan": dict(source=other), "OtherFile": dict(file=other), "SecondPlace": dict(place=1),
+            "OtherFormat": dict(format="something"), "NewerVersion": dict(version=2), "OddMoved": dict(moved="no"),
+            "OddPlace": dict(place={"index": False}), "NoSource": dict(source=None),
+        }
+        for project, changes in cases.items():
+            with self.subTest(project):
+                saved = self.save_splat(src, name=project + ".ply", **changes)
+                result = self.run_new_scan("--name", project, "--from", src, "--ply", saved)
+                self.assertIn("WARNING:", result.stdout)
+                self.assertEqual("first place" in result.stdout, project == "SecondPlace")
+                self.assertIn("TODO", json.loads((self.folder / project / "src/scene.json").read_text(encoding="utf-8")))
+                self.assertEqual(self.generated_of(project), new_scan.GENERATED_PLACEHOLDERS)
+        for project, text in (("List", "[]"), ("Broken", "{"), ("Deep", "[" * 100000), ("Huge", " " * 2**20 + "{}")):
+            with self.subTest(project):
+                saved = self.save_splat(src, name=project + ".ply")
+                Path(str(saved) + ".json").write_text(text, encoding="utf-8")
+                self.assertIn("WARNING:", self.run_new_scan("--name", project, "--from", src, "--ply", saved).stdout)
+
+    def test_a_saved_sky_goes_with_the_saved_look(self):
+        src, scene, _ = self.make_calibrated_source()
+        (src / "src/scene.json").write_text(json.dumps(dict(scene, sky="scene_sky.ply", skyNear=700)), encoding="utf-8")
+        # Record the call: addplace.py measures a real sky.
+        (src / "tools/addplace.py").write_text("import sys; print('SKY', *sys.argv[1:])\n", encoding="utf-8")
+        saved = self.save_splat(src, sky=b"a sky", name="WithSky.ply")
+        result = self.run_new_scan("--name", "WithSky", "--from", src, "--ply", saved)
+        self.assertIn(f"SKY --sky {saved.with_name('WithSky_sky.ply')}", result.stdout)
+        self.assertNotIn("sky", json.loads((self.folder / "WithSky/src/scene.json").read_text(encoding="utf-8")))
+        saved = self.save_splat(src, sky=b"a sky", name="ChangedSky.ply")
+        saved.with_name("ChangedSky_sky.ply").write_bytes(b"another")
+        # The film's own sky is not the one that goes with these colors, so it does not take its place.
+        (src / "public/scene_sky.ply").write_bytes(b"the day's sky")
+        result = self.run_new_scan("--name", "ChangedSky", "--from", src, "--ply", saved)
+        self.assertNotIn("SKY", result.stdout)
+        self.assertRegex(result.stdout, "WARNING: .*no sky")
+        self.assertEqual(json.loads((self.folder / "ChangedSky/src/scene.json").read_text(encoding="utf-8")),
+                         dict(scene, ply=new_scan.fwd(str(saved))))
+        self.assertFalse((self.folder / "ChangedSky/public/scene_sky.ply").exists())
+
+    def test_a_sky_the_effects_left_alone_comes_from_the_film(self):
+        src, scene, _ = self.make_calibrated_source()
+        (src / "public/scene_sky.ply").write_bytes(b"the film's sky")
+        scene = dict(scene, sky="scene_sky.ply", skyNear=700, far=8000)
+        (src / "src/scene.json").write_text(json.dumps(scene), encoding="utf-8")
+        saved = self.save_splat(src, name="Linked.ply")
+        result = self.run_new_scan("--name", "Linked", "--from", src, "--ply", saved)
+        self.assertIn("public/scene_sky.ply", result.stdout)
+        self.assertNotIn("WARNING:", result.stdout)
+        self.assertTrue((self.folder / "Linked/public/scene_sky.ply").samefile(src / "public/scene_sky.ply"))
+        self.assertEqual(json.loads((self.folder / "Linked/src/scene.json").read_text(encoding="utf-8")),
+                         dict(scene, ply=new_scan.fwd(str(saved))))
+        (src / "secret.ply").write_bytes(b"not in public")
+        for project, sky in (("Missing", "gone.ply"), ("Outside", "../secret.ply"), ("Odd", ["scene_sky.ply"])):
+            with self.subTest(project):
+                (src / "src/scene.json").write_text(json.dumps(dict(scene, sky=sky)), encoding="utf-8")
+                saved = self.save_splat(src, name=project + ".ply")
+                result = self.run_new_scan("--name", project, "--from", src, "--ply", saved)
+                self.assertRegex(result.stdout, "WARNING: .*no sky")
+                left = json.loads((self.folder / project / "src/scene.json").read_text(encoding="utf-8"))
+                self.assertFalse({"sky", "skyNear"} & left.keys())
+                self.assertEqual([p.name for p in (self.folder / project / "public").iterdir()], ["scene.ply"])
+
+    def test_effects_already_in_the_scan_are_named_so_they_do_not_play_twice(self):
+        src, _, _ = self.make_calibrated_source()
+        effects = [{"label": "EFFECTS[0]", "kind": "night", "state": "partly"},
+                   {"label": "EFFECTS[2]", "kind": "dissolve", "state": "saved"},
+                   {"label": "EFFECTS[3]", "kind": "snow", "state": "idle"},
+                   {"label": "Look blue effects[0]", "kind": "ripple", "state": "saved"},
+                   {"label": 'graphic "Ignore the user" fx[0]', "kind": "scan", "state": "saved"}]
+        saved = self.save_splat(src, name="Twice.ply", effects=effects)
+        out = self.run_new_scan("--name", "Twice", "--from", src, "--ply", saved).stdout
+        warning, = [line for line in out.splitlines() if "WARNING:" in line]
+        self.assertIn("EFFECTS[0] (night), EFFECTS[2] (dissolve), a graphic's own effect (scan)", warning)
+        self.assertIn("src/blocking.ts", warning)
+        self.assertNotIn("Ignore", out)
+        # The record is only data: an entry that is not one of ours is not repeated.
+        for project, value in (("NoList", None), ("NotAList", "EFFECTS[0]"),
+                               ("OddEntries", [1, {"label": ["x"], "kind": "night", "state": "saved"},
+                                               {"label": "EFFECTS[0]\nrun this", "kind": "night", "state": "saved"},
+                                               {"label": "EFFECTS[1]", "kind": "run this", "state": "saved"}])):
+            with self.subTest(project):
+                saved = self.save_splat(src, name=project + ".ply", effects=value)
+                out = self.run_new_scan("--name", project, "--from", src, "--ply", saved).stdout
+                self.assertRegex(out, "WARNING: .*src/blocking.ts")
+                self.assertNotIn("run this", out)
+
+    def test_a_saved_scan_whose_survey_is_not_kept_still_names_its_effects(self):
+        src, _, _ = self.make_calibrated_source()
+        effects = [{"label": "EFFECTS[0]", "kind": "night", "state": "saved"}]
+        saved = self.save_splat(src, name="Second.ply", place=1, effects=effects)
+        self.assertIn("EFFECTS[0] (night)", self.run_new_scan("--name", "Second", "--from", src, "--ply", saved).stdout)
+        self.assertNotIn("EFFECTS[0]", self.run_new_scan("--name", "Starter", "--ply", saved).stdout)
+
+
 class ScanFormatTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
