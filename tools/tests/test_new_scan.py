@@ -283,7 +283,8 @@ class NewScanFromTests(unittest.TestCase):
 
     def test_from_links_the_sky_and_further_places(self):
         names = ["scene_sky.ply", "chambers.ply", "chambers_sky.ply"]
-        src = self.make_source_with({"sky": names[0], "places": [{"name": "chambers", "file": names[1], "sky": names[2]}]},
+        src = self.make_source_with({"sky": names[0], "added": None, "places": [
+            {"name": "chambers", "file": names[1], "sky": names[2], "added": None}]},
                                     *names)
         out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
         for name in names:

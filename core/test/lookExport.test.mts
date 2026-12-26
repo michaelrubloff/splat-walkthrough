@@ -18,7 +18,9 @@ async function project(t: TestContext) {
   for (const script of ["fxcheck.mts", "snowPaint.mts"]) {
     copyFileSync(join(import.meta.dirname, "../scripts", script), file("scripts/" + script));
   }
-  copyFileSync(join(import.meta.dirname, "../src/snowDepth.ts"), file("src/snowDepth.ts"));
+  for (const source of ["snowDepth.ts", "places.ts"]) {
+    copyFileSync(join(import.meta.dirname, "../src", source), file("src/" + source));
+  }
   const read = (f: string) => readFileSync(file(f), "utf8");
   const json = (f: string) => JSON.parse(read(f));
   const write = (f: string, value: unknown) => writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
@@ -45,6 +47,10 @@ test("shared look engine files in director-room match core byte for byte", { tim
   ];
   for (const f of files) {
     let source = readFileSync(join(import.meta.dirname, "..", f));
+    // The frozen fixture predates null as an empty added list.
+    if (f === "src/places.ts") source = Buffer.from(source.toString()
+      .replace("added?: string[] | null;", "added?: string[];")
+      .replace("if (d.added != null)", "if (d.added !== undefined)"));
     // Only core checks paint under snow. Compare every other byte of the original checker.
     if (f === "scripts/fxcheck.mts") source = Buffer.from(source.toString().replace(
       `{
@@ -158,6 +164,8 @@ test("added is optional, follows the sky per place and is required for builtSnow
   for (const p of old.film.places) assert.deepEqual(Object.keys(p), ["name", "files", "matrix"]);
   write("src/scene.json", { ...scene, added: [] });
   assert.deepEqual(track(), old);
+  write("src/scene.json", { ...scene, added: null, places: scene.places.map((p: object) => ({ ...p, added: null })) });
+  assert.deepEqual(track(), old);
   write("src/scene.json", { ...scene, sky: "sky.ply", added: ["snow.ply"],
     places: [{ ...scene.places[0], added: ["extra.ply"] }] });
   assert.deepEqual(track().film.places.map((p: { files: string[] }) => p.files),
@@ -211,9 +219,19 @@ test("fxcheck warns only for paint shown under installed snow, with or without a
   assert.deepEqual(warnings(), [warning]);
   const current = head.toSpliced(2, 0, "comment snow_mm " + "0 ".repeat(100) + "1");
   writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), [warning], "half opacity despite valid rise bins");
+  row.writeFloatLE(Math.log(19), 24);
+  row.writeFloatLE(.12, 4);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
   assert.deepEqual(warnings(), []);
-  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
+  row.writeFloatLE(.195, 4);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), [warning], "older drift above the separate-object guard");
+  row.writeFloatLE(.1, 4);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
   effects('{ kind: "builtSnow", at: 1, grow: 2 }');
+  assert.deepEqual(warnings(), [warning], "the cue includes transparent snow");
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
   assert.deepEqual(warnings(), [warning]);
   write("src/gfxItems.ts", `export const GFX = ${JSON.stringify({ items: [{ ...paint, until: 1 }] })};`);
   assert.deepEqual(warnings(), []);

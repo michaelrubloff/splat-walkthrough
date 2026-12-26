@@ -42,7 +42,7 @@ type PlaceJson = {
   name?: string;
   file?: string;
   sky?: string | null;
-  added?: string[];
+  added?: string[] | null;
   scale: number;
   flipX: boolean;
   rot: number[];
@@ -175,7 +175,7 @@ export const PLACES: Place[] = defs.map((d, k) => {
   const file = k === 0 ? "scene.ply" : d.file;
   if (!file) throw new Error(`src/scene.json: place ${names[k]} has no "file" (its capture in public/)`);
   const files = [file, ...(d.sky ? [d.sky] : [])];
-  if (d.added !== undefined) {
+  if (d.added != null) {
     if (!Array.isArray(d.added)) throw new Error("src/scene.json: added must be a list of PLY filenames");
     for (const name of d.added) {
       if (typeof name !== "string" || !/^[\w-][\w.-]*\.ply$/i.test(name) ||

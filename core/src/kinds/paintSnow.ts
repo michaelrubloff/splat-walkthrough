@@ -1,10 +1,10 @@
 import { Splats } from "@sparkjsdev/radix/core";
 import { Vector3, type BufferGeometry, type Mesh } from "three/webgpu";
 import type { PlaceObject } from "../phone.ts";
-import { snowBins } from "../snowDepth.ts";
+import { paintBurialWeight, snowBins } from "../snowDepth.ts";
 
 type Snow = Extract<PlaceObject, { kind: "added" }>;
-type Sample = { x: number; y: number; z: number; rise: number };
+type Sample = { x: number; y: number; z: number; rise: number; opacity: number };
 
 // snowbuild's 5 cm grid starts on whole world meters. Both the jittered
 // coarse splats and the finer track samples stay in their owning cells.
@@ -16,6 +16,7 @@ function burialWeights(geometry: BufferGeometry, snow: Snow, bins: number[]) {
   const key = (x: number, z: number) => (cell(z) - z0) * (x1 - x0 + 1) + cell(x) - x0;
   const cells = new Map<number, Sample[]>();
   const { bundle } = Splats.get(snow.data);
+  const splat = Splats.makeExtSplat();
   const p = new Vector3();
   let row = 0;
   for (const [mm, count] of bins.entries()) {
@@ -25,7 +26,8 @@ function burialWeights(geometry: BufferGeometry, snow: Snow, bins: number[]) {
       p.applyMatrix4(snow.matrix);
       if (cell(p.x) < x0 || cell(p.x) > x1 || cell(p.z) < z0 || cell(p.z) > z1) continue;
       const k = key(p.x, p.z), list = cells.get(k) ?? [];
-      list.push({ x: p.x, y: p.y, z: p.z, rise: mm / 1000 });
+      const { opacity } = Splats.load(bundle, row, splat);
+      list.push({ x: p.x, y: p.y, z: p.z, rise: mm / 1000, opacity });
       cells.set(k, list);
     }
   }
@@ -41,14 +43,12 @@ function burialWeights(geometry: BufferGeometry, snow: Snow, bins: number[]) {
     if (!samples) continue; // Includes --dry and indoor holes, even in the middle of a glyph.
     let nearest = Infinity;
     for (const s of samples) {
-      // A cap resting on an object above the road cannot bury the road.
-      if (s.y - s.rise > p.y + .08) continue;
+      const threshold = paintBurialWeight(s.y - p.y, s.rise, s.opacity, (i / 3 * .618033989) % 1);
+      if (threshold === undefined) continue;
       const distance = (s.x - p.x) ** 2 + (s.z - p.z) ** 2;
       if (distance >= nearest) continue;
       nearest = distance;
-      // The added layer draws at y - rise * (1 - weight).
-      const gap = s.y - p.y;
-      weights[i / 3] = gap <= 0 ? Infinity : gap >= s.rise ? 0 : 1 - gap / s.rise;
+      weights[i / 3] = threshold;
     }
   }
   return weights;
@@ -63,12 +63,13 @@ export function coverPaint(mesh: Mesh, layer?: PlaceObject[]) {
   if (!bins) return;
   const geometry = mesh.geometry, index = geometry.index!;
   const weights = burialWeights(geometry, snow, bins);
-  if (!weights) return;
+  if (!weights?.length) return;
   const original = index.array.slice();
-  let last = -1;
-  mesh.onBeforeRender = () => {
+  let last = -1, shown = original.length;
+  // Piece lights are sampled before the mesh callback. Both need the current frame.
+  const visibility = () => {
     const weight = snow.visible ? (snow.snowWeight ?? 1) : 0;
-    if (weight === last) return;
+    if (weight === last) return shown / original.length;
     last = weight;
     let count = 0;
     for (let i = 0; i < weights.length; i++) {
@@ -76,6 +77,11 @@ export function coverPaint(mesh: Mesh, layer?: PlaceObject[]) {
       for (let j = 0; j < 3; j++) index.array[count++] = original[3 * i + j];
     }
     geometry.setDrawRange(0, count);
-    index.needsUpdate = true;
+    // Visibility is monotone in weight. Equal counts mean the same triangles.
+    if (count !== shown) index.needsUpdate = true;
+    shown = count;
+    return shown / original.length;
   };
+  mesh.onBeforeRender = visibility;
+  return visibility;
 }

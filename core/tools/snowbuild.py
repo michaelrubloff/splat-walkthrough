@@ -521,17 +521,34 @@ def edge_opacity(share, under):
     return smooth(share / min(.4, under or 1))
 
 
-def drift_ground(g):
-    """Support for the snow only. Keep the sharp measured g.h for shelter and standing objects."""
+def _banks(g):
     # The gap fill already joins the two banks, but its rim can itself be a bad
     # measurement. Take the median over 70 cm on a half-resolution grid to
     # reject clusters of bad votes without losing a sloping road.
     h = g.h.reshape(g.shape[0] // 2, 2, g.shape[1] // 2, 2).mean((1, 3))
-    h = ndimage.median_filter(h, 7, mode="nearest")
-    # Carry the high side out over the road before rounding the lip. A
-    # symmetric blur alone cuts half the step off the top of the curb.
+    return ndimage.median_filter(h, 7, mode="nearest")
+
+
+def _broken_curb(g, h):
+    """Look for returns above BOTH banks at a sudden step. A ramp or clean riser alone is insufficient."""
+    high = ndimage.maximum_filter(h, 7)
+    relief = high - ndimage.minimum_filter(h, 7)
+    upper = upsample(high, 2)
+    jump = np.maximum(ndimage.maximum_filter(g.h, 3) - g.h, g.h - ndimage.minimum_filter(g.h, 3))
+    broken = (g.have & (g.raw > upper + .025) & (jump > .07)
+              & (relief.repeat(2, 0).repeat(2, 1) > .08))
+    # Keep the anomalous height within 25 cm so a real object's own top cannot
+    # be the evidence for discarding its cap.
+    return upper, ndimage.minimum_filter(np.where(broken, g.raw, np.inf), 11)
+
+
+def drift_ground(g, h=None):
+    """Only drift uphill from the measured floor. The median guides the drift, never replaces a narrow top."""
+    if h is None:
+        h = _banks(g)
     bank = np.maximum(h, blur(h, .21, 2 * RES))
-    return upsample(blur(bank, .13, 2 * RES), 2)
+    drift = upsample(blur(bank, .13, 2 * RES), 2)
+    return np.clip(drift, g.h, g.h + .02)
 
 
 def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=.12, seed=1):
@@ -561,7 +578,13 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     prints = print_line(steps) if steps is not None else np.zeros((0, 4))
     at = np.floor((prints[:, :2] - [g.x0, g.z0]) / RES).astype(int)
     at = at[((at >= 0) & (at < g.shape[::-1])).all(1)]
-    sf = SimpleNamespace(ground=drift_ground(g), depth=d, keep=keep, fade=fade, feather=feather,
+    h = _banks(g)
+    # At most a fifth of the local snow (2 cm on a 10 cm sheet). The drift grows from g.h too.
+    support = np.minimum(drift_ground(g, h), g.h + .2 * d)
+    upper, fragments = _broken_curb(g, h)
+    # Absorb isolated high returns in the thickness, leaving at least half the snow over them.
+    d = np.where(np.isfinite(fragments), np.clip(upper + d - support, .5 * d, d), d)
+    sf = SimpleNamespace(ground=support, depth=d, keep=keep, fade=fade, feather=feather, fragments=fragments,
                          prints=prints, zone=np.zeros(g.shape, bool), fine=None,
                          pressed=int(keep[at[:, 1], at[:, 0]].sum()))  # Prints on bare ground leave no mark.
 
@@ -584,7 +607,9 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     x = f.x0 + (np.arange(round((cols[-1] + 1 - cols[0]) * RES / FINE)) + .5) * FINE
     z = f.z0 + (np.arange(round((rows[-1] + 1 - rows[0]) * RES / FINE)) + .5) * FINE
     X, Z = np.meshgrid(x, z)
-    f.ground = sample(g, sf.ground, X, Z)
+    # Interpolate thickness, never a riser. Each fine sample belongs to one measured square.
+    owner = ((Z - g.z0) / RES).astype(int), ((X - g.x0) / RES).astype(int)
+    f.ground = sf.ground[owner]
     f.flat = sample(g, d, X, Z)  # The depth before anything was pressed in.
     foot, rim, f.tire, tread = _stamp(x, z, prints, tires)
     thick = f.flat * (1 - PRESS * foot + .12 * rim)
@@ -592,7 +617,7 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     thick = np.minimum(thick, thick + (packed - thick) * f.tire)
     f.top = f.ground + np.clip(thick, 0, 1.5 * depth)
     # The mask is the 5 cm one, so no square is filled twice or missed where the two grids meet.
-    f.keep = (keep & sf.zone)[((Z - g.z0) / RES).astype(int), ((X - g.x0) / RES).astype(int)]
+    f.keep = (keep & sf.zone)[owner]
     sf.fine = f
     return sf
 
@@ -640,7 +665,9 @@ def daylight(g):
 
 def _normals(top, res, soften):
     dz, dx = np.gradient(ndimage.gaussian_filter(top, soften, mode="nearest"), res)
-    n = np.stack([-dx, np.ones_like(dx), -dz], -1)
+    # At a cliff the centers must follow the treads. Limit tilt to keep at least
+    # a third of each splat's width projected onto the ground at the lip.
+    n = np.stack([-dx, np.maximum(1., np.hypot(dx, dz) / 2.8), -dz], -1)
     return n / np.linalg.norm(n, axis=-1, keepdims=True)
 
 
@@ -658,27 +685,39 @@ def floor_splats(g, sf, light, seed=2):
     normal = _normals(top, RES, .7)
     shade = light * _slope(normal) * _hollow(top, RES, 5, .4)
 
-    def lay(x0, z0, res, mask, heights, base, normals, tone, op, wide, thin):
+    def lay(x0, z0, res, mask, heights, normals, tone, op, wide, thin):
         jitter = rng.uniform(-.3 * res, .3 * res, (2, *mask.shape))
         iz, ix = np.nonzero(mask)
-        # A steep side is longer than the square it stands on, so it takes up to four splats down the slope.
+        # A steep side is longer than the square it stands on, so it takes up to three splats down the slope.
         n = normals[iz, ix]
-        copies = np.ceil(np.clip(1 / n[:, 1], 1, 4) - .1).astype(int)
+        copies = np.ceil(1 / n[:, 1] - .1).astype(int)
         row = np.repeat(np.arange(len(iz)), copies)
         part = (np.arange(len(row)) - np.repeat(np.cumsum(copies) - copies, copies) + .5) / copies[row] - .5
         iz, ix, n = iz[row], ix[row], n[row]
         down = n[:, [0, 2]] / np.maximum(np.hypot(n[:, 0], n[:, 2]), 1e-9)[:, None]
         single = copies[row] == 1
         dx, dz = np.where(single, jitter[:, iz, ix], down.T * part * res)
-        slope = n / n[:, 1:2]
-        y = heights[iz, ix] - slope[:, 0] * dx - slope[:, 2] * dz - thin / 2
-        pos = np.column_stack([x0 + (ix + .5) * res + dx, y, z0 + (iz + .5) * res + dz])
+        x, z = x0 + (ix + .5) * res, z0 + (iz + .5) * res
+        col, line = ix, iz
+        if res == FINE:
+            # Fine centers can land exactly on a coarse boundary. Keep their jitter on the same tread.
+            col, line = ((x - g.x0) / RES).astype(int), ((z - g.z0) / RES).astype(int)
+            left, near = g.x0 + col * RES, g.z0 + line * RES
+            dx = np.clip(x + dx, left + .0001, left + RES - .0001) - x
+            dz = np.clip(z + dz, near + .0001, near + RES - .0001) - z
+        base = g.h[line, col]
+        # Limit the tangent-plane correction at a cliff, especially in a pressed track.
+        thick = heights[iz, ix] - base
+        tilt = -(n[:, 0] * dx + n[:, 2] * dz) / n[:, 1]
+        limit = np.minimum(.01, .2 * thick)
+        y = base + np.maximum(.5 * thick, thick + np.clip(tilt, -limit, limit) - thin / 2)
+        pos = np.column_stack([x + dx, y, z + dz])
         return Splats(pos, n, np.full(len(pos), wide), np.full(len(pos), thin),
                       np.clip(WHITE * np.clip(tone[iz, ix], 0, 1.08)[:, None], 0, 1), op[iz, ix],
-                      np.clip(y - base[iz, ix], 0, .6))
+                      np.clip(y - base, 0, .6))
 
     op = .95 * smooth(sf.fade * 3) * sf.feather
-    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, sf.ground, normal, shade, op, .033, .006)
+    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, normal, shade, op, .033, .006)
     if sf.fine is None:
         return floor
     f = sf.fine
@@ -696,10 +735,10 @@ def floor_splats(g, sf, light, seed=2):
     change += (1 - change) * .38 * smooth(rut * 3)
     tone = sample(g, shade, X, Z) * change * (1 - .24 * f.tire)
     op = sample(g, op, X, Z)
-    return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, f.ground, normal, tone, op, .013, .004))
+    return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, normal, tone, op, .013, .004))
 
 
-def caps(s, g, c, light, depth=.10, under=None):
+def caps(s, g, c, light, depth=.10, under=None, fragments=None):
     """Snow on low flat tops. The topmost surface of a column decides which side is up: a splat's normal has no sign."""
     k = 2
     shape = (g.shape[0] // k, g.shape[1] // k)
@@ -728,9 +767,10 @@ def caps(s, g, c, light, depth=.10, under=None):
     # a second layer on isolated, step-height fragments beside a rise.
     low = ok & (top.reshape(shape) < round((CLIMB - CAP[0]) / .05)) & (size[label] < .25)
     if low.any():
-        road = g.h[::k, ::k]
-        relief = ndimage.maximum_filter(road, 7) - ndimage.minimum_filter(road, 7)
-        ok &= ~(low & (relief > .08))
+        if fragments is None:
+            _, fragments = _broken_curb(g, _banks(g))
+        below = fragments.reshape(shape[0], k, shape[1], k).min((1, 3))
+        ok &= ~(low & (height > below + .05))
     if not ok.any():
         e = np.zeros((0, 3))
         return Splats(e, e, np.zeros(0), np.zeros(0), e, np.zeros(0), np.zeros(0))
@@ -815,7 +855,7 @@ def installation(folder, original):
     if path.read_bytes() != original:
         raise ValueError("src/scene.json changed while building snow. Run again.")
     cfg = json.loads(original)
-    added = cfg.get("added", [])
+    added = cfg["added"] if cfg.get("added") is not None else []
     if not isinstance(added, list) or not all(isinstance(name, str) for name in added):
         raise ValueError("src/scene.json: added must list filenames.")
     name = "snow.ply"
@@ -1177,15 +1217,15 @@ def build(args):
               f"thinner than {HIDES * 100:.0f} cm.", file=sys.stderr)
     light = daylight(g)
     floor = floor_splats(g, sf, light)
-    top = caps(s, g, c, light, args.depth, args.under)
+    top = caps(s, g, c, light, args.depth, args.under, sf.fragments)
     snow = merge(floor, top)
     snow.rgb = np.minimum(snow.rgb, white_of(ROOT))
     if len(snow.pos) > args.limit:
         raise ValueError(f"{len(snow.pos)} splats, over the limit of {args.limit}. "
                          "Lower --range or give fewer --tires.")
-    # Stable groups of equal rise keep all 14 PLY fields available to ordinary readers. A
-    # histogram in the header lets the renderer recover each row's depth to half a millimeter.
-    mm = np.rint(snow.rise * 1000).astype(int)
+    # Stable groups of equal rise keep all 14 PLY fields available to ordinary readers.
+    # Round down so even the first fraction of growth cannot start below the support.
+    mm = np.floor(snow.rise * 1000).astype(int)
     counts = " ".join(map(str, np.bincount(mm, minlength=1)))
     if not len(mm) and args.install:
         raise ValueError("No snow to install. Check the areas above. Remove any previous snow.ply from added and its cue.")

@@ -1052,23 +1052,23 @@ test("buried arrow triangles leave the solid pass and return on thaw or seek", {
   const it = { ...sample, ground: { ...sample.ground, hTop: sample.ground.hTop.map(() => .025),
     hMed: sample.ground.hMed.map(() => 0) } };
   const scene = new THREE.Scene(), probe = new THREE.CubeTexture();
-  const x = { e: { scene, layers: [[]] }, cfg: {}, c: { ink: [1,1,1], accent: [1,1,1] }, seed: 3,
+  const x = { e: { scene, layers: [[]] }, cfg: {}, c: { ink: [1,1,1], accent: [1,1,1], steel: [1,1,1] }, seed: 3,
     fitted: (o: import("../src/fitLight.ts").FitMaterialOptions) => fittedMaterial(o, probe).material } as unknown as import("../src/gfx.ts").Ctx;
   const arrow = () => makePaint(x, it).objects[0] as InstanceType<typeof THREE.Mesh>;
   const plain = arrow(), original = plain.geometry.index!.array;
   assert.equal(plain.onBeforeRender, THREE.Mesh.prototype.onBeforeRender);
   const matrix = new THREE.Matrix4().makeScale(.5, .5, .5).setPosition(1, -2, 3);
   const inverse = matrix.clone().invert(), lens = new THREE.Vector3();
-  function install(partial: boolean) {
+  function install(partial: boolean, edge = .95, drift = 0) {
     const bins = Array(101).fill(0);
     bins[40] = bins[100] = 800;
     const data = Splats.make(40 * 40, { meta: { comments: ["snow_mm " + bins.join(" ")] } });
     const encode = Splats.encoder(data.bundles.extSplats), row = Splats.makeExtSplat();
-    row.opacity = .95;
     for (let i = 0; i < data.count; i++) {
       const x = (i % 40 - 19.5) / 20, z = (Math.floor(i / 40) - 19.5) / 20;
+      row.opacity = x < 0 ? edge : .95;
       // A dry strip, snow beneath the paint, and a cap on a raised object.
-      const y = partial && x < 0 ? (x < -.5 ? .01 : .4) : (z < 0 ? .04 : .10);
+      const y = partial && x < 0 ? (x < -.5 ? .01 : .4) : (z < 0 ? .04 : .10) + drift;
       const p = new THREE.Vector3(partial && x < -.65 ? 10 : x, y, z).applyMatrix4(inverse);
       Object.assign(row.center, p);
       encode(i, row);
@@ -1090,8 +1090,42 @@ test("buried arrow triangles leave the solid pass and return on thaw or seek", {
       exposed.push(original[i], original[i + 1], original[i + 2]);
   }
   assert.deepEqual([...visible], exposed);
-  const full = install(false);
+  for (const opacity of [.12, .65, .89]) {
+    assert.deepEqual([...draw(install(false, opacity))], exposed, "dry and range fades retain paint");
+  }
+  const full = install(false, .95, .02);
+  const index = full.geometry.index!, initial = index.version;
   assert.equal(draw(full).length, 0, "settled without a cue");
+  assert.ok(index.version > initial);
+  const settled = index.version;
+  const snow = x.e.layers[0][0];
+  assert.ok(snow.kind === "added");
+  snow.visible = false;
+  assert.deepEqual(draw(full), original, "hidden layer without a cue");
+  assert.ok(index.version > settled);
+  snow.visible = true;
+  for (const weight of [.02, .05, .07, .08, .25, .5, .9]) {
+    snow.snowWeight = weight;
+    assert.deepEqual(draw(full), original);
+  }
+  snow.snowWeight = .97;
+  const partial = draw(full), changed = index.version;
+  assert.ok(partial.length > 0 && partial.length < original.length);
+  assert.deepEqual(draw(full), partial);
+  assert.equal(index.version, changed);
+  const strip = makePaint(x, { ...it, design: "lightStrip" });
+  const mesh = strip.objects[0] as typeof plain, light = strip.lights![0];
+  snow.snowWeight = 0;
+  const power = light.power(5);
+  assert.ok(power > 0);
+  for (const weight of [1, .97, .08, 1, 0]) {
+    snow.snowWeight = weight;
+    const ratio = light.power(5) / power; // The light updates before onBeforeRender.
+    const fraction = draw(mesh).length / mesh.geometry.index!.count;
+    assert.ok(Math.abs(ratio - fraction) < 1e-6);
+    if (weight === .97) assert.ok(ratio > 0 && ratio < 1);
+    else assert.equal(ratio, weight === 1 ? 0 : 1);
+  }
   const fx = createFx({ glow: 0, glowKey: 1, items: [
     { kind: "builtSnow", place: 0, t0: 1, grow: 2, tMelt: 5, melt: 2 },
   ] }, 1);
@@ -1099,13 +1133,7 @@ test("buried arrow triangles leave the solid pass and return on thaw or seek", {
   fx.install(x.e.layers);
   for (const time of [0, 1.5, 2, 4, 6, 6.5, 7, 2, 0]) {
     fx.update(time, lens);
-    if (time === 2 || time === 6) {
-      // Half grown. The arrow at 2.5-3.3 cm is above the pressed 2 cm and below the full 5 cm.
-      const shown = draw(full);
-      assert.ok(shown.length > 0 && shown.length < original.length);
-      for (let i = 0; i < shown.length; i += 3)
-        assert.ok(pos.getZ(shown[i]) + pos.getZ(shown[i + 1]) + pos.getZ(shown[i + 2]) < 0);
-    } else if (time === 4) assert.equal(draw(full).length, 0);
+    if (time === 4) assert.equal(draw(full).length, 0);
     else assert.deepEqual(draw(full), original);
   }
   fx.uninstall(x.e.layers);

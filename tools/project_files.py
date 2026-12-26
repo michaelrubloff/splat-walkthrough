@@ -41,7 +41,7 @@ def scene_scans(scene):
         for key in ("file", "sky") if index else ("sky",):
             if place.get(key):
                 yield index, key, place[key]
-        for name in place.get("added", []):
+        for name in place.get("added") or ():
             yield index, "added", name
 
 

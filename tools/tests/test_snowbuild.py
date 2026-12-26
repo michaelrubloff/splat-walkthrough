@@ -532,6 +532,59 @@ class Cover(Timed):
 
 
 class Surface(Timed):
+    def test_clearance_on_both_grids_and_through_growth_and_melt(self):
+        # Prescribe the measured cells directly so even a 1 m edge has known ground on both sides.
+        g, c, blocked, _ = built(patch(-4, 4, -3, 3), reach=3)
+        x = g.x0 + (np.indices(g.shape)[1] + .5) * g.res
+        cases = {f"step {cm}": np.where(x >= 0, cm / 100, 0.) for cm in (15, 20, 30, 40, 50, 100)}
+        cases.update({f"stone {cm}": np.where((x >= 0) & (x < cm / 100), .15, 0.) for cm in (25, 30)})
+        cases["stairs"] = np.clip(np.floor(x / .30) + 4, 0, 8) * .16
+        for name, heights in cases.items():
+            g.h = g.raw = heights
+            for depth in (.05, .10, .20):
+                with self.subTest(name=name, depth=depth):
+                    sf = snow.surface(g, c, blocked, depth=depth, vary=0, steps=feet(-2.5, 3, .6),
+                                      tires=[((-3, -.75), (3, -.75))])
+                    rise = sf.ground - g.h
+                    self.assertGreaterEqual(rise[sf.keep].min(), 0)
+                    self.assertLessEqual(rise.max(), min(.02, depth * .2) + 1e-9)
+                    if name == "step 15" and depth == .10:
+                        # The rise extends onto the road beyond the final rounding blur.
+                        self.assertGreater(at(g, rise, -.325, 0), .012)
+                    f = sf.fine
+                    iz, ix = np.nonzero(f.keep)
+                    ground = at(g, g.h, f.x0 + (ix + .5) * snow.FINE, f.z0 + (iz + .5) * snow.FINE)
+                    self.assertTrue((f.ground[f.keep] >= ground).all())
+                    self.assertTrue((f.top[f.keep] > ground).all())
+                    out = snow.floor_splats(g, sf, np.ones(g.shape))
+                    self.assertGreaterEqual(out.normal[:, 1].min(), 1 / 3)
+                    px, y, pz = out.pos.T
+                    floor = at(g, g.h, px, pz)
+                    self.assertTrue((y > floor).all())
+                    np.testing.assert_allclose(y - out.rise, floor, atol=1e-9)
+                    for w in (.05, .1, .25, .5, 1):
+                        self.assertTrue((y - (1 - w) * out.rise > floor).all())
+
+    def test_an_isolated_bad_vote_does_not_raise_a_drift_on_flat_road(self):
+        g, _, _, _ = built(patch(-4, 4, -3, 3), reach=3)
+        g.h[70:74, 130:134] = .18
+        support = snow.drift_ground(g)
+        np.testing.assert_allclose(support, g.h, atol=1e-9)
+
+    def test_low_object_keeps_its_cap_on_a_plane_ramp_clean_step_and_stairs(self):
+        for height in (lambda x, z: 0 * x, lambda x, z: .22 * x, lambda x, z: np.where(x > 0, .15, 0.),
+                       lambda x, z: np.floor(x / .30) * .16):
+            route = walk()
+            route[:, 1] += height(route[:, 0], 0)
+            road = patch(-5, 5, -4, 4, height, step=.03)
+            y = height(-.2, 0) + .24
+            obj = patch(-.3, -.1, 1, 1.3, y, step=.02)
+            scan = join(road, obj)
+            g, c, _, sf = built(scan, route, reach=4)
+            caps = snow.caps(scan, g, c, np.ones(g.shape), fragments=sf.fragments)
+            x, top, z = caps.pos.T
+            self.assertTrue(((x > -.3) & (x < -.1) & (z > 1) & (z < 1.3) & (top > y)).any())
+
     def test_snow_bridges_a_broken_curb_without_caps_or_exposed_road(self):
         s = patch(-6, 6, -4, 5, lambda x, z: np.where(z > 1 + .18 * x, .15, 0.), step=.03)
         x, cross = s["x"], s["z"] - 1 - .18 * s["x"]
@@ -550,7 +603,11 @@ class Surface(Timed):
         top = sf.ground + sf.depth
         self.assertLessEqual(top[strip].max(), .255)
         self.assertGreaterEqual(top[strip & (cross > 0)].min(), .18)
-        self.assertLess(np.hypot(*np.gradient(top, g.res))[strip].max(), .4)
+        slope = np.hypot(*np.gradient(top, g.res))
+        # Covering a sharp riser with only 2 cm of drift forces a steeper lip.
+        self.assertLess(slope[strip].max(), 1.7)
+        self.assertLess(slope[strip & (abs(cross) > .25)].max(), .4)
+        self.assertTrue((sf.ground[strip] >= g.h[strip]).all())
         np.testing.assert_allclose(top[strip & (abs(cross) > .7)],
                                    np.where(cross[strip & (abs(cross) > .7)] > 0, .25, .10), atol=.01)
 
@@ -563,6 +620,11 @@ class Surface(Timed):
         inside = at(g, strip, x, z)
         self.assertGreater((y - np.where(z > 1 + .18 * x, .15, 0))[inside].min(), .03)
         self.assertFalse(len(snow.caps(s, g, c, light).pos))
+        # The same bad returns on the opposite side of the walk must trigger the same rule.
+        reverse = dict(s, x=-s["x"], z=-s["z"])
+        g, c, _, sf = built(reverse, vary=0)
+        self.assertLessEqual((sf.ground + sf.depth)[sf.keep].max(), .255)
+        self.assertFalse(len(snow.caps(reverse, g, c, light, fragments=sf.fragments).pos))
 
     def test_drift_preserves_indoor_unsure_and_outdoor_masks(self):
         s = patch(-6, 6, -4, 5, lambda x, z: np.where(z > 1, .15, 0.))
@@ -575,10 +637,10 @@ class Surface(Timed):
         c.closed = c.region > 0
         c.outside = ~c.closed
         before = [a.copy() for a in (g.h, g.known, c.region, c.outside, c.blocked)]
-        with mock_patch.object(snow, "drift_ground", lambda ground: ground.h):
+        with mock_patch.object(snow, "drift_ground", lambda ground, h: ground.h):
             original = snow.surface(g, c, c.blocked, steps=feet())
         sf = snow.surface(g, c, c.blocked, steps=feet())
-        self.assertGreater(np.max(abs(sf.ground - g.h)), .03)
+        self.assertGreater(np.max(abs(sf.ground - g.h)), .015)
         for expected, actual in zip(before, (g.h, g.known, c.region, c.outside, c.blocked)):
             np.testing.assert_array_equal(expected, actual)
         np.testing.assert_array_equal(sf.keep, original.keep)
@@ -613,7 +675,8 @@ class Surface(Timed):
         np.testing.assert_array_equal(held, sf.keep & sf.zone)
         outside = snow.ndimage.distance_transform_edt(sf.zone) * g.res
         rim = at(g, outside, x, z) <= g.res * 1.5
-        step = np.abs(f.top[iz, ix] - snow.sample(g, sf.ground + sf.depth, x, z))[rim]
+        # Both grids sit on the same tread. Only thickness interpolates across a riser.
+        step = np.abs(f.top[iz, ix] - at(g, sf.ground, x, z) - snow.sample(g, sf.depth, x, z))[rim]
         self.assertGreater(len(step), 100)
         self.assertLess(step.max(), 0.003)
 
@@ -1072,6 +1135,12 @@ class Tool(Timed):
         self.assertGreater(after["floorM2"], before["floorM2"] + 30)
         self.assertGreater(after["capSplats"], 0)
 
+    def test_install_treats_null_as_no_added_files(self):
+        root = self.project(dict(added=None))
+        done = self.run_tool(root, "--install")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads((root / "src/scene.json").read_bytes())["added"], ["snow.ply"])
+
     def test_install_links_and_refreshes_only_its_own_snow(self):
         root = self.project(dict(added=["extra.ply"], sky="sky.ply"))
         scene, public = root / "src/scene.json", root / "public"
@@ -1092,6 +1161,7 @@ class Tool(Timed):
             rows = self.rows(target)
             self.assertAlmostEqual(np.median(rises), float(depth), delta=0.02)
             np.testing.assert_allclose(rows[:, 1], rises, atol=0.001)
+            self.assertTrue((rows[:, 1] >= rises - 1e-7).all())
             asset = root / "hyperframes/assets/snow.ply"
             if depth == "0.1":
                 asset.parent.mkdir(parents=True)

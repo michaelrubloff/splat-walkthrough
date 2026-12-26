@@ -341,7 +341,11 @@ export function makePaint(x: Ctx, it: PaintItem): Built {
   material.alphaTest = 0.5;
   const mesh = new THREE.Mesh(geometry, material);
   const place = Math.max(0, x.e.film?.places.findIndex(p => p.name === it.ground.place) ?? 0);
-  coverPaint(mesh, x.e.layers?.[place]);
+  const visibility = coverPaint(mesh, x.e.layers?.[place]);
+  if (visibility && lights.length) {
+    const power = lights[0].power;
+    lights[0].power = t => power(t) * visibility();
+  }
   x.e.scene.add(mesh);
   return { objects: [mesh], lights,
     metrics: `paint "${it.name}" ${design}, ${cap.toFixed(2)} m capitals, ${width.toFixed(2)} m across, ${pour} s pour`,
