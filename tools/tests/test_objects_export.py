@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import test_objects as base  # Its Project class by module name, so its own tests do not run twice.
 import usda_strict as usda
@@ -47,6 +48,9 @@ def entry(number=1, name="bench", place=0, by="user", **changes):
 class Export(base.Project):
     def setUp(self):
         super().setUp()
+        # Give each project its own optional tool, including when a test removes it.
+        shutil.copy2(base.ROOT / "core/tools/objects_export.py", self.root / "tools")
+        self.enterContext(patch.object(base, "MODULES", (*base.MODULES, "objects_export")))
         self.cfg.pop("places")  # Most films have one place.
         self.write("src/scene.json", self.cfg)
 
@@ -61,6 +65,8 @@ import json
 objects = json.loads(open("draft.json", "rb").read())
 for e in objects:
     by = e.pop("_by")
+    shape = o.make_shape(np.array([e["at"]["room"]]), e)
+    o.atomic(o.ROOT / e["shape"]["file"], shape)
     e["confirmed"] = by and dict(by=by, at="2026-12-24", digest=o.confirmation_digest(e))
     if by == "user":
         e["confirmed"]["said"] = "yes"

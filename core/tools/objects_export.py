@@ -41,9 +41,8 @@ def near(value, digits=3):
 def status(module, e):
     if e["state"] == "look":
         return "needs another look"
-    record = e.get("confirmed") or {}
-    if record.get("digest") == module.confirmation_digest(e) and record.get("by") in ("user", "agent"):
-        return f"confirmed by {record['by']}"
+    if module.usable(e, "draft"):
+        return f"confirmed by {e['confirmed']['by']}"
     return "not confirmed"
 
 
@@ -84,7 +83,7 @@ def rows(module, doc, everything):
     entries.sort(key=lambda e: (e["place"], e["number"]))
     shown = [e for e in entries if clean(e.get("kind")).casefold() != "person" or e.get("mayAppear") is True]
     module.require(shown, "only people without mayAppear in the inventory. Nothing to export")
-    chosen = [e for e in shown if everything or module.usable(e, "send")]
+    chosen = [e for e in shown if everything or (module.usable(e, "send") and e["confirmed"]["by"] == "user")]
     module.require(chosen, "no user-confirmed object. Use confirm --by user, or --all for a draft")
     places = {k: place(module, k) for k in sorted({e["place"] for e in chosen})}
     result, keys = [], set()

@@ -1152,8 +1152,11 @@ def main():
     elif args.command == "add":
         add(doc, scene.PLACE, args.batch)
     elif args.command == "export":
+        from types import SimpleNamespace
         import objects_export
-        objects_export.run(sys.modules[__name__], doc, args)
+        inventory = SimpleNamespace(ROOT=ROOT, PLACE_FLAG=PLACE_FLAG, scene=scene, place_record=place_record,
+                                    metadata=metadata, usable=usable, require=require)
+        objects_export.run(inventory, doc, args)
     elif args.command != "check":
         ask(doc, args)
 
