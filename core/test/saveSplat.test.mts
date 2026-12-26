@@ -67,6 +67,22 @@ test("the left-out list names every part of an effect that the file will not hol
   assert.deepEqual(lost({ ...pattern, mode: 0 }), ["a pattern that changes nothing"]);
 });
 
+test("fog stays out of the saved scan and sky without blocking other effects", { timeout: 5000 }, () => {
+  const fog: FxItem = { ...at, kind: "fog", grow: 1, tClear: 6, clearS: 1, amount: 1, reach: 60, low: 0.5,
+    top: 1.8, drift: 0, halo: 0.3, ground: 0, u: [1, 0] };
+  const plan = splatPlan(film([fog, night, { ...fog, place: 1 }, { ...fog, t0: 5 }]), 3, 0);
+  assert.deepEqual(plan.effects.map(e => e.state), ["left out", "saved", "elsewhere", "idle"]);
+  assert.equal(plan.effects[0].sentence, FX_SAVE.fog.sentence);
+  assert.deepEqual([plan.scan, plan.sky, plan.refused, plan.leftOut], [[night], [night], [], ["the fog and mist", CAMERA]]);
+  assert.deepEqual(splatPlan(film([fog]), 8, 0).leftOut, [SKY, CAMERA]);
+  const word: FxItem = { ...at, kind: "formation", name: "word", until: 7, design: "calmLift", seed: 1, count: 40,
+    figure: { lines: ["UPTOWN"] }, center: zero, right: [1, 0, 0], w: 2, h: 1, source: { center: zero, radius: 2 } };
+  const gathered = splatPlan(film([night, fog, word], { graphics: 1 }), 3, 0);
+  assert.deepEqual(gathered.scan, [night]);
+  assert.equal(gathered.effects[2].sentence, FX_SAVE.formation.sentence);
+  assert.ok(gathered.leftOut.includes("the gathered splats"));
+});
+
 test("an effect at rest or in another place is listed and not saved", { timeout: 5000 }, () => {
   const plan = splatPlan(film([night, { ...snow, place: 1 }, { ...night, t0: 5 }]), 3, 0);
   assert.deepEqual(plan.effects.map(e => e.state), ["saved", "elsewhere", "idle"]);
@@ -183,14 +199,16 @@ test("a look is saved beside the film as a new scan with a record, and the scan 
 
 test("the film as it is: moved splats, dropped splats and graphics' neighbors in the list", { timeout: 60000 }, async t => {
   const { pass, saved, file } = await project(t, { effects:
-    `{ kind: "dissolve", at: 0, from: [0, 0, 1], speed: 8, reach: 9 }, { kind: "ripple", at: 9, from: [0, 0, 0], speed: 1, amp: 0.1, wave: 1, life: 2 }, { kind: "snow", at: 0, grow: 1, place: 1 }` });
+    `{ kind: "dissolve", at: 0, from: [0, 0, 1], speed: 8, reach: 9 }, { kind: "ripple", at: 9, from: [0, 0, 0], speed: 1, amp: 0.1, wave: 1, life: 2 }, { kind: "snow", at: 0, grow: 1, place: 1 }, { kind: "fog", at: 0 }` });
   const text = pass("--time", "1");
   assert.match(text, /dissolve \(EFFECTS\[0\]\): saved/);
   assert.match(text, /ripple \(EFFECTS\[1\]\): not playing/);
   assert.match(text, /snow \(EFFECTS\[2\]\): in another place.*annex/);
+  assert.match(text, /fog \(EFFECTS\[3\]\): left out/);
+  assert.match(text, /^Left out: the fog and mist, /m);
   assert.match(text, /portal rings/);
   assert.match(text, /^Next .*EFFECTS\[0\].*src\/blocking\.ts.*twice/m);
-  assert.doesNotMatch(text, /^Next .*EFFECTS\[[12]\]/m, "only what was saved");
+  assert.doesNotMatch(text, /^Next .*EFFECTS\[[123]\]/m, "only what was saved");
   const [name] = saved(), record = JSON.parse(readFileSync(file("out/splats", name + ".json"), "utf8"));
   assert.match(name, /_film_1s_v1\.ply$/);
   assert.equal(record.moved, true);

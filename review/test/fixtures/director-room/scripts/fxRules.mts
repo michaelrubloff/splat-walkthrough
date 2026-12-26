@@ -1,14 +1,37 @@
+import { readFileSync, statSync } from "node:fs";
+import { readAir, type AirStamp } from "../src/air.ts";
+import { needsFit } from "../src/gfxDesign.ts";
 import SCENE from "../src/scene.json" with { type: "json" };
 import { RESOLVED_GFX, type FxFilm } from "../src/fxState.ts";
 import { world, type V3 } from "../src/gfxPlan.ts";
 import { anchorRoom } from "../src/gfxResolve.ts";
 import { FX_NEVER, type FxItem } from "../src/track.ts";
-import { DURATION_S, camPositionAt } from "../src/motion.ts";
+import { DURATION_IN_FRAMES, FPS, DURATION_S, camPositionAt } from "../src/motion.ts";
 import { FAR, PLACES } from "../src/places.ts";
 import { FILM } from "../src/portalState.ts";
 import * as BLOCKING from "../src/blocking.ts";
 import { fullyRisen } from "../src/fxHold.ts";
 import { skyLimits } from "../src/lookWalk.ts";
+
+export function airStamp(): AirStamp {
+  const scan = statSync(new URL("../public/scene.ply", import.meta.url), { bigint: true });
+  let sum = 0;
+  for (let f = 0; f < DURATION_IN_FRAMES; f++) {
+    const p = camPositionAt(f / FPS);
+    sum += p.x + p.y + p.z;
+  }
+  return { bytes: Number(scan.size), modified: Number(scan.mtimeMs), frames: DURATION_IN_FRAMES, checksum: Math.round(sum * 100) / 100 };
+}
+
+function airWarning() {
+  try {
+    const { stamp } = readAir(JSON.parse(readFileSync(new URL("../public/air.json", import.meta.url), "utf8")));
+    const current = airStamp();
+    if (Object.entries(current).some(([k, v]) => Reflect.get(stamp, k) !== v)) return "stale";
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "damaged";
+  }
+}
 
 export type Say = (status: "PASS" | "WARN" | "FAIL" | "INFO", message: string) => void;
 
@@ -104,6 +127,24 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
         say("WARN", `${name}: this place has no sky file and the effect has no "sky": wherever the capture is open, the frame stays black by day and by night`);
       }
       if (hasSky && it.sky) say("WARN", `${name}: this place has a sky file, which covers the "sky" backdrop: leave one of them out`);
+    }
+    if (it.kind === "fog") {
+      if (i === FX.items.findIndex(item => item.kind === "fog")) {
+        const issue = airWarning();
+        if (issue) say("WARN", name + ": " + issue + " public/air.json, run tools/airmap.py");
+      }
+      if (PLACES.length > 1) say("FAIL", name + ": fog cannot span several places");
+      if (RESOLVED_GFX.items.length) {
+        const kind = needsFit(RESOLVED_GFX) ? "fitted graphics" : "graphics";
+        say("FAIL", name + ": this film has " + kind + ". Fog cannot be drawn with graphics. Remove the fog or the graphics.");
+      }
+      for (let j = 0; j < i; j++) {
+        const other = FX_WINDOWS[j];
+        if (FX.items[j].kind === "fog" && w.from < other.to && other.from < w.to) {
+          say("FAIL", name + ": fog overlaps " + FX_LABELS[j]);
+        }
+      }
+      return;
     }
     if (it.kind === "snow" && it.tMelt < 1e9 && it.tMelt <= it.t0) say("FAIL", `${name}: it melts before it starts`);
     // Splat positions are stored as 16-bit floats unless src/scene.json asks for more: fine near the world's origin

@@ -125,8 +125,8 @@ test("a newer drag inherits a queued forced draw even while a draw is in flight"
 const flush = () => new Promise(resolve => setImmediate(resolve));
 let mount = 0;
 async function comparePage(t: import("node:test").TestContext, failure?: { stage: "open" | "draw" | "set"; cause: Error },
-  { search = "", looks = [{ id: "snow", name: "Snow", background: null }] as object[] } = {}) {
-  const doc = { background: null, track: { fps: 30, frames: Array.from({ length: 120 }, (_, frame) => ({ frame })) },
+  { search = "", looks = [{ id: "snow", name: "Snow", background: null }] as object[], fx = undefined as object | undefined, engine = {} } = {}) {
+  const doc = { background: null, track: { fps: 30, frames: Array.from({ length: 120 }, (_, frame) => ({ frame })), fx },
     looks };
   const nodes = new Map<string, HTMLElement>();
   function element(id: string) {
@@ -135,7 +135,7 @@ async function comparePage(t: import("node:test").TestContext, failure?: { stage
   }
   const log: string[] = [];
   let valid = false;
-  const view = { dispose() {}, setFilm() {}, compare: {
+  const view = { ...engine, dispose() {}, setFilm() {}, compare: {
     gpuBytes() { return null; },
     async set() {
       valid = false;
@@ -303,6 +303,42 @@ for (const search of ["", "?a=film&single=1&at=0.5&t=0"]) for (const change of [
     assert.equal(parseAddress(doc as unknown as FilmDoc, page.search).b, "snow");
   });
 }
+
+const foggy = { items: [{ kind: "fog" }] };
+
+test("fog that this browser cannot draw is named, only while a foggy version shows", pageOptions, async t => {
+  const { element, api } = await comparePage(t, undefined, { fx: foggy, engine: { backend: "webgl2" } });
+  assert.match(element("message").textContent!, /Fog needs WebGPU, so it is not drawn here/);
+  await api.only("none");
+  assert.doesNotMatch(element("message").textContent!, /Fog/);
+});
+
+test("fog in a film with graphics says that the film cannot be rendered", pageOptions, async t => {
+  const { element, api } = await comparePage(t, undefined, { fx: foggy, engine: { backend: "webgpu", hasGraphics: true } });
+  const text = element("message").textContent!;
+  assert.match(text, /Graphics are hidden on this page/);
+  assert.match(text, /This film cannot be rendered with both fog and graphics/);
+  await api.only("none");
+  assert.doesNotMatch(element("message").textContent!, /cannot be rendered/);
+});
+
+test("a rebuilt air map reloads the page when a foggy version shows", pageOptions, async t => {
+  const { emit, page, api } = await comparePage(t, undefined, { fx: foggy, engine: { backend: "webgpu" } });
+  await api.seek(30);
+  emit("air");
+  assert.equal(page.reloads, 1);
+  assert.match(page.search, /t=1(&|$)/, "it comes back to the same moment");
+  await api.setVersions("none", "film");
+  await api.only("none");
+  emit("air");
+  assert.equal(page.reloads, 1, "without fog the map is not in use");
+});
+
+test("a damaged air map says how to rebuild it", pageOptions, async t => {
+  const cause = Error("Damaged air.json. Run tools/airmap.py. Error: air.json: invalid top");
+  const { element } = await comparePage(t, { stage: "draw", cause }, { fx: foggy });
+  assert.match(element("message").textContent!, /air\.json.*tools\/airmap\.py/);
+});
 
 test("one version chosen while looks exist stays alone after a film change", pageOptions, async t => {
   const { api, doc, emit, page } = await comparePage(t);

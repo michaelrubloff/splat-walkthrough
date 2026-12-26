@@ -183,7 +183,7 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
 
   const items = film.fx?.items ?? [];
   const engines: ResolvedLook["engines"] = ["remotion", "hyperframes"];
-  if (PLACES.length === 1 && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern")) engines.push("playcanvas");
+  if (PLACES.length === 1 && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern" || it.kind === "fog")) engines.push("playcanvas");
   const needs = new Set<ResolvedLook["needs"][number]>();
   for (const e of look?.effects ?? []) {
     if (e.kind === "night" && (e.sky || e.stars)) needs.add("sky");
@@ -198,7 +198,7 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
   const glow = !!film.fx && film.fx.glow > 0 && fxDefGlows(film.fx);
   if (glow) lost.add("Glow is drawn per pixel.");
   if (film.background) lost.add("The background is drawn per pixel.");
-  const perPixel = glow || !!film.background || items.some(it => it.kind === "night" && it.sky);
+  const perPixel = glow || !!film.background || items.some(it => it.kind === "fog" || (it.kind === "night" && it.sky));
   const lookHash = digest(look ? { look, fit, ...used } : { id });
   return {
     ...fitted, ...film, ...(look?.note !== undefined && { note: look.note }), lookHash, repaintKey: null,

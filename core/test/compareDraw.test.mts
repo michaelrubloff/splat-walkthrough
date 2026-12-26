@@ -9,7 +9,7 @@ import type { FrameInputs, FxDef } from "../src/track.ts";
 const a: VersionDef = { id: "film", label: "Film", background: { color: [1, 0.5, 0] } };
 const b: VersionDef = { id: "night", label: "Night", background: { sky: { top: [1, 1, 1], low: [0, 0, 0] } },
   fx: { glowKey: 2, glow: 0.5, items: [
-    { kind: "night", place: 0, t0: 3, fall: 1, tDawn: 8, rise: 1, pick: null, stars: { count: 5, radius: 20 } },
+    { kind: "night", place: 0, t0: 3, fall: 1, tDawn: 8, rise: 1, pick: null, sky: null, stars: { count: 5, radius: 20 } },
   ] } };
 const input = { frame: 0, t: 5, focus: 1, pos: [0, 0, 0], quat: [0, 0, 0, 1], pupilMm: 2, wb: [1, 1, 1] } as FrameInputs;
 const cut = (at: number) => ({ kind: "swipe" as const, at });
@@ -168,4 +168,51 @@ test("a failed version leaves absent fields absent and can be replaced while pau
   await c.replace(1, { ...a, id: b.id });
   await c.recut(cut(0.5));
   assert.deepEqual(calls, ["compare-night", "cut", "finish"]);
+});
+
+test("comparison draws the fog over the whole scan without the word", { timeout: 30000 }, async t => {
+  const { e, make, draws, entry } = await setup(t);
+  e.layers = [[{ ...e.layers[1][0], place: 0 }]];
+  Object.assign(e.renderer, { getMRT() {}, setMRT() {} });
+  const word = { kind: "formation", name: "Uptown", place: 0 } as FxDef["items"][number];
+  const c = make([{ ...a, fx: { glow: 0, glowKey: 2, items: [
+    { kind: "fog", place: 0, t0: 0, grow: 1, tClear: 9, clearS: 1, amount: 1, reach: 60, low: 0.5, top: 1.8,
+      drift: 0, halo: 0.3, ground: 0, u: [1, 0] }, word,
+  ] } }]);
+  await c.draw(input, "final", cut(1));
+  assert.ok(draws[0].weather);
+  assert.equal(draws[0].layers![0][0].object, entry.captured);
+  assert.equal(draws[0].effects!.extras.length, 0);
+  assert.equal(draws[0].weatherProblem, undefined);
+});
+
+test("a version with fog carries its own problem, and the shared fog targets go with the last foggy version", { timeout: 30000 }, async t => {
+  const { e, make, draws, restored } = await setup(t);
+  const fog: VersionDef = { id: "fog", label: "Fog", background: null, fx: { glowKey: 2, glow: 0, items: [
+    { kind: "fog", place: 0, t0: 0, grow: 1, tClear: 1e9, clearS: 1, amount: 1, reach: 60, low: 0.5, top: 1.8,
+      drift: 0, halo: 0.3, ground: 0, u: [1, 0] } ] } };
+  const c = make([a, fog]);
+  await c.draw(input, "final", cut(0.5));
+  assert.equal(draws[0].weatherProblem, undefined);
+  assert.match(draws[1].weatherProblem!, /EFFECTS\[0\].*places/, "refused fog leaves the plain picture");
+  assert.equal(Object.hasOwn(e, "weatherProblem"), false);
+  restored();
+  const dispose = t.mock.fn();
+  e.weather = { dispose } as unknown as Engine["weather"];
+  e.air = {} as unknown as Engine["air"];
+  await c.replace(0, { ...a, id: "other" });
+  assert.equal(dispose.mock.callCount(), 0);
+  assert.ok(e.air);
+  await c.replace(1, b);
+  assert.equal(dispose.mock.callCount(), 1);
+  assert.equal(e.weather, undefined);
+  assert.equal(e.air, undefined, "the next foggy version reads the map again");
+  // Closing with a foggy version still showing frees them too.
+  await c.replace(1, fog);
+  e.weather = { dispose } as unknown as Engine["weather"];
+  e.air = {} as unknown as Engine["air"];
+  c.dispose();
+  assert.equal(dispose.mock.callCount(), 2);
+  assert.equal(e.weather, undefined);
+  assert.equal(e.air, undefined);
 });

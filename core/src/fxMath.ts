@@ -36,6 +36,7 @@ export const FX_SAVE = {
     save: "partly", sentence: "The night color stays. Stars and the sky cannot be saved.",
     pick: { save: "partly", sentence: "The night color stays, and so does the lit pick. Stars and the sky cannot be saved." },
   },
+  fog: { save: "no", sentence: "Fog and mist are in the air, not on the scan. They cannot be saved." },
   snow: { save: "partly", sentence: "Settled snow uses this lens position. Haze and falling flakes cannot be saved." },
   pattern: {
     save: "yes", sentence: "The pattern freezes at the chosen moment.",

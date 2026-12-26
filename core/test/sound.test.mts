@@ -76,6 +76,13 @@ test("each kind has its own sound, as long as the effect takes, within its limit
 });
 
 test("a kind this engine has no sound for is a note, not an error", timeout, () => {
+  const fog: FxItem = { kind: "fog", place: 0, t0: 1, grow: 1, tClear: FX_NEVER, clearS: 1, amount: 1, reach: 60,
+    low: 0.5, top: 1.8, drift: 0, halo: 0.3, ground: 0, u: [1, 0] };
+  for (const cues of [all, [{ on: "fog" }] satisfies SoundCue[]]) {
+    const result = one(fog, cues);
+    assert.deepEqual(result.doc.cues, []);
+    assert.match(result.notes.join(), /EFFECTS\[0\] \(fog\).*no sound/);
+  }
   const { doc, notes } = one({ kind: "later", place: 0, t0: 1 } as unknown as FxItem);
   assert.deepEqual(doc.cues, []);
   assert.match(notes.join(), /EFFECTS\[0\] \(later\).*no sound/);
@@ -107,7 +114,7 @@ test("a steady sound on an effect that passes once ends with it", timeout, () =>
 });
 
 test("a steady sound lasts as long as a long effect, past the limits of a passing one", timeout, () => {
-  const wind = (it: FxItem) => one(it, [{ on: it.kind, sound: "wind" }]).doc.cues.map(c => [c.t0, c.t1, c.rise, c.fall]);
+  const wind = (it: Exclude<FxItem, { kind: "formation" }>) => one(it, [{ on: it.kind, sound: "wind" }]).doc.cues.map(c => [c.t0, c.t1, c.rise, c.fall]);
   assert.deepEqual(wind({ ...item.ripple, life: 12 }), [[1, 13, 4, 4]]);
   assert.deepEqual(wind(item.scan), [[1, 13.5, 4.1667, 4.1667]]);
   assert.deepEqual(wind({ ...item.unroll, speed: 2 }), [[1, 11, 3.3333, 3.3333]]);
