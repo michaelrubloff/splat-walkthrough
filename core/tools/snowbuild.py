@@ -521,6 +521,19 @@ def edge_opacity(share, under):
     return smooth(share / min(.4, under or 1))
 
 
+def drift_ground(g):
+    """Support for the snow only. Keep the sharp measured g.h for shelter and standing objects."""
+    # The gap fill already joins the two banks, but its rim can itself be a bad
+    # measurement. Take the median over 70 cm on a half-resolution grid to
+    # reject clusters of bad votes without losing a sloping road.
+    h = g.h.reshape(g.shape[0] // 2, 2, g.shape[1] // 2, 2).mean((1, 3))
+    h = ndimage.median_filter(h, 7, mode="nearest")
+    # Carry the high side out over the road before rounding the lip. A
+    # symmetric blur alone cuts half the step off the top of the curb.
+    bank = np.maximum(h, blur(h, .21, 2 * RES))
+    return upsample(blur(bank, .13, 2 * RES), 2)
+
+
 def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=.12, seed=1):
     """Snow depth on the 5 cm squares, and the same surface with prints and tracks on 2 cm squares around them."""
     rng = np.random.default_rng(seed)
@@ -548,7 +561,8 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     prints = print_line(steps) if steps is not None else np.zeros((0, 4))
     at = np.floor((prints[:, :2] - [g.x0, g.z0]) / RES).astype(int)
     at = at[((at >= 0) & (at < g.shape[::-1])).all(1)]
-    sf = SimpleNamespace(depth=d, keep=keep, fade=fade, feather=feather, prints=prints, zone=np.zeros(g.shape, bool), fine=None,
+    sf = SimpleNamespace(ground=drift_ground(g), depth=d, keep=keep, fade=fade, feather=feather,
+                         prints=prints, zone=np.zeros(g.shape, bool), fine=None,
                          pressed=int(keep[at[:, 1], at[:, 0]].sum()))  # Prints on bare ground leave no mark.
 
     seeds = [prints[:, :2] + prints[:, 2:] * a for a in (-SHOE / 2, SHOE / 2)]
@@ -570,7 +584,7 @@ def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=
     x = f.x0 + (np.arange(round((cols[-1] + 1 - cols[0]) * RES / FINE)) + .5) * FINE
     z = f.z0 + (np.arange(round((rows[-1] + 1 - rows[0]) * RES / FINE)) + .5) * FINE
     X, Z = np.meshgrid(x, z)
-    f.ground = sample(g, g.h, X, Z)
+    f.ground = sample(g, sf.ground, X, Z)
     f.flat = sample(g, d, X, Z)  # The depth before anything was pressed in.
     foot, rim, f.tire, tread = _stamp(x, z, prints, tires)
     thick = f.flat * (1 - PRESS * foot + .12 * rim)
@@ -640,7 +654,7 @@ def _hollow(top, res, gain, most):
 
 def floor_splats(g, sf, light, seed=2):
     rng = np.random.default_rng(seed)
-    top = g.h + sf.depth
+    top = sf.ground + sf.depth
     normal = _normals(top, RES, .7)
     shade = light * _slope(normal) * _hollow(top, RES, 5, .4)
 
@@ -664,7 +678,7 @@ def floor_splats(g, sf, light, seed=2):
                       np.clip(y - base[iz, ix], 0, .6))
 
     op = .95 * smooth(sf.fade * 3) * sf.feather
-    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, g.h, normal, shade, op, .033, .006)
+    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, sf.ground, normal, shade, op, .033, .006)
     if sf.fine is None:
         return floor
     f = sf.fine
@@ -710,6 +724,13 @@ def caps(s, g, c, light, depth=.10, under=None):
     label, count = ndimage.label(ok, np.ones((3, 3)))
     size = np.bincount(label.ravel(), minlength=count + 1) * (k * RES) ** 2
     ok &= size[label] >= .02 - 1e-9
+    # Broken curb returns can pass as little flat objects. Don't stack
+    # a second layer on isolated, step-height fragments beside a rise.
+    low = ok & (top.reshape(shape) < round((CLIMB - CAP[0]) / .05)) & (size[label] < .25)
+    if low.any():
+        road = g.h[::k, ::k]
+        relief = ndimage.maximum_filter(road, 7) - ndimage.minimum_filter(road, 7)
+        ok &= ~(low & (relief > .08))
     if not ok.any():
         e = np.zeros((0, 3))
         return Splats(e, e, np.zeros(0), np.zeros(0), e, np.zeros(0), np.zeros(0))

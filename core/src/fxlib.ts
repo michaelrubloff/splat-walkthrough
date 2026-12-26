@@ -9,6 +9,7 @@ import {
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
 } from "./fx.tsl.ts";
 import type { PlaceObject } from "./phone.ts";
+import { snowBins } from "./snowDepth.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
@@ -206,11 +207,8 @@ export const modifiersFor = (def: FxDef, place: number, file: number | PlaceObje
 
 // snowbuild groups rows by millimeter of rise. The PLY stays a plain, fully grown surface.
 export function snowDepths(comments: unknown, count: number) {
-  const tag = "snow_mm ";
-  const line = Array.isArray(comments) && comments.find(c => typeof c === "string" && c.startsWith(tag));
-  const bins: number[] = line ? line.slice(tag.length).split(" ").map(Number) : [];
-  if (!bins.length || bins.length > 601 || bins.some(n => !Number.isSafeInteger(n) || n < 0) ||
-      bins.reduce((a, b) => a + b, 0) !== count) {
+  const bins = snowBins(comments, count);
+  if (!bins) {
     throw new Error("builtSnow needs a depth for each splat. Rebuild public/snow.ply with tools/snowbuild.py --install.");
   }
   const width = 2048, height = Math.max(1, Math.ceil(count / width));
@@ -435,13 +433,14 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
         const isSnow = entry.kind === "added" && entry.source?.name === "snow.ply";
         const cue = isSnow && def.items.find(it => it.kind === "builtSnow" && it.place === entry.place);
         let snow: SnowLayer | undefined;
-        if (cue && cue.kind === "builtSnow") {
+        if (entry.kind === "added" && cue && cue.kind === "builtSnow") {
           const texture = snowDepths(entry.data.meta.comments, entry.data.count);
           (depths ??= []).push(texture);
           const weight = uniform(0);
           snow = { weight, depths: texture };
           draws.push(t => {
             weight.value = builtSnowAt(cue, t, 1).weight;
+            entry.snowWeight = weight.value;
             entry.visible = weight.value > 0;
           });
         } else if (isSnow) snow = { weight: float(1) };
@@ -542,7 +541,10 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
       for (const layer of layers) {
         for (let i = layer.length - 1; i >= 0; i--) {
           const entry = layer[i];
-          if (entry.kind === "added") entry.visible = true;
+          if (entry.kind === "added") {
+            entry.visible = true;
+            delete entry.snowWeight;
+          }
           if (entry.kind !== "effect") entry.object = entry.captured ?? entry.object;
           else if (extras.includes(entry)) layer.splice(i, 1);
         }

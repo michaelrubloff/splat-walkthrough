@@ -43,7 +43,7 @@ const hook = registerHooks({
 });
 
 const THREE = await import("three/webgpu");
-const { GpuSplats, SplatCollection, SplatRenderer, TSL } = await import("@sparkjsdev/radix");
+const { GpuSplats, SplatCollection, SplatRenderer, Splats, TSL } = await import("@sparkjsdev/radix");
 const { shaderBuilder, shaderHarness } = await import("./shaderBuilder.mts");
 const { FACE_GLOW, UNCALIBRATED_BACKLIGHT, backlight, fitSurfaces } = await import("../src/fitLight.ts");
 const { toLinear, shoulder } = await import("../src/camera-sim.tsl.ts");
@@ -1043,6 +1043,73 @@ test("paint and surveyed routes use the same calibrated diffuse response for a s
     const { fragmentShader } = buildShaders("GLSL", mesh);
     assert.match(fragmentShader.replace(/\s/g, ""), /mix\(vec3\(0\.88,0\.9,0\.94\),vRoadLight,0\.56\)/);
   }
+});
+
+test("buried arrow triangles leave the solid pass and return on thaw or seek", { timeout: 10_000 }, async t => {
+  const { makePaint } = await import("../src/kinds/paint.ts");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const sample = samplePaint();
+  const it = { ...sample, ground: { ...sample.ground, hTop: sample.ground.hTop.map(() => .025),
+    hMed: sample.ground.hMed.map(() => 0) } };
+  const scene = new THREE.Scene(), probe = new THREE.CubeTexture();
+  const x = { e: { scene, layers: [[]] }, cfg: {}, c: { ink: [1,1,1], accent: [1,1,1] }, seed: 3,
+    fitted: (o: import("../src/fitLight.ts").FitMaterialOptions) => fittedMaterial(o, probe).material } as unknown as import("../src/gfx.ts").Ctx;
+  const arrow = () => makePaint(x, it).objects[0] as InstanceType<typeof THREE.Mesh>;
+  const plain = arrow(), original = plain.geometry.index!.array;
+  assert.equal(plain.onBeforeRender, THREE.Mesh.prototype.onBeforeRender);
+  const matrix = new THREE.Matrix4().makeScale(.5, .5, .5).setPosition(1, -2, 3);
+  const inverse = matrix.clone().invert(), lens = new THREE.Vector3();
+  function install(partial: boolean) {
+    const bins = Array(101).fill(0);
+    bins[40] = bins[100] = 800;
+    const data = Splats.make(40 * 40, { meta: { comments: ["snow_mm " + bins.join(" ")] } });
+    const encode = Splats.encoder(data.bundles.extSplats), row = Splats.makeExtSplat();
+    row.opacity = .95;
+    for (let i = 0; i < data.count; i++) {
+      const x = (i % 40 - 19.5) / 20, z = (Math.floor(i / 40) - 19.5) / 20;
+      // A dry strip, snow beneath the paint, and a cap on a raised object.
+      const y = partial && x < 0 ? (x < -.5 ? .01 : .4) : (z < 0 ? .04 : .10);
+      const p = new THREE.Vector3(partial && x < -.65 ? 10 : x, y, z).applyMatrix4(inverse);
+      Object.assign(row.center, p);
+      encode(i, row);
+    }
+    const arrays = data as unknown as import("@sparkjsdev/radix").GpuArrays;
+    x.e.layers[0] = [{ kind: "added", place: 0, file: 1, visible: true, data, arrays, matrix,
+      object: SplatCollection.arrays(arrays, { matrixWorld: matrix }), source: { name: "snow.ply", url: "", stamp: "" } }];
+    return arrow();
+  }
+  const draw = (mesh: typeof plain) => {
+    Reflect.apply(mesh.onBeforeRender, mesh, []);
+    return mesh.geometry.index!.array.slice(0, mesh.geometry.drawRange.count);
+  };
+  const half = install(true), visible = draw(half), pos = half.geometry.getAttribute("position");
+  assert.ok(visible.length > 0 && visible.length < original.length);
+  const exposed = [];
+  for (let i = 0; i < original.length; i += 3) {
+    if (pos.getX(original[i]) + pos.getX(original[i + 1]) + pos.getX(original[i + 2]) < 0)
+      exposed.push(original[i], original[i + 1], original[i + 2]);
+  }
+  assert.deepEqual([...visible], exposed);
+  const full = install(false);
+  assert.equal(draw(full).length, 0, "settled without a cue");
+  const fx = createFx({ glow: 0, glowKey: 1, items: [
+    { kind: "builtSnow", place: 0, t0: 1, grow: 2, tMelt: 5, melt: 2 },
+  ] }, 1);
+  t.after(() => fx.dispose());
+  fx.install(x.e.layers);
+  for (const time of [0, 1.5, 2, 4, 6, 6.5, 7, 2, 0]) {
+    fx.update(time, lens);
+    if (time === 2 || time === 6) {
+      // Half grown. The arrow at 2.5-3.3 cm is above the pressed 2 cm and below the full 5 cm.
+      const shown = draw(full);
+      assert.ok(shown.length > 0 && shown.length < original.length);
+      for (let i = 0; i < shown.length; i += 3)
+        assert.ok(pos.getZ(shown[i]) + pos.getZ(shown[i + 1]) + pos.getZ(shown[i + 2]) < 0);
+    } else if (time === 4) assert.equal(draw(full).length, 0);
+    else assert.deepEqual(draw(full), original);
+  }
+  fx.uninstall(x.e.layers);
+  assert.equal(draw(full).length, 0);
 });
 
 test("paint state returns the same pour on a backward seek", { timeout: 10_000 }, async () => {

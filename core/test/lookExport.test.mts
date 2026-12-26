@@ -18,6 +18,7 @@ async function project(t: TestContext) {
   for (const script of ["fxcheck.mts", "snowPaint.mts"]) {
     copyFileSync(join(import.meta.dirname, "../scripts", script), file("scripts/" + script));
   }
+  copyFileSync(join(import.meta.dirname, "../src/snowDepth.ts"), file("src/snowDepth.ts"));
   const read = (f: string) => readFileSync(file(f), "utf8");
   const json = (f: string) => JSON.parse(read(f));
   const write = (f: string, value: unknown) => writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
@@ -208,6 +209,10 @@ test("fxcheck warns only for paint shown under installed snow, with or without a
   writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
   const warning = 'WARN  graphic "crossing": paint under snow shows as a dark patch; keep the area dry';
   assert.deepEqual(warnings(), [warning]);
+  const current = head.toSpliced(2, 0, "comment snow_mm " + "0 ".repeat(100) + "1");
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), []);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
   effects('{ kind: "builtSnow", at: 1, grow: 2 }');
   assert.deepEqual(warnings(), [warning]);
   write("src/gfxItems.ts", `export const GFX = ${JSON.stringify({ items: [{ ...paint, until: 1 }] })};`);

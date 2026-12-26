@@ -5,6 +5,7 @@ import { paintGridSampler, paintLayout } from "../src/gfxPlan.ts";
 import { DURATION_S } from "../src/motion.ts";
 import { PLACES } from "../src/places.ts";
 import { worldToRoom } from "../src/room.ts";
+import { snowBins } from "../src/snowDepth.ts";
 import { readLayout } from "./plyRows.mts";
 
 /** A new trial build can replace the report without changing the installed snow. */
@@ -39,6 +40,8 @@ export async function checkSnowPaint(path: string) {
     return;
   }
   const { at, body, count, stride } = layout;
+  // Only older layers lack the rise information used to omit buried paint from the solid pass.
+  if (snowBins(layout.lines.map(line => line.replace(/^comment /, "")), count)) return;
   const [x, y, z] = ["x", "y", "z"].map(k => at.get(k)! * 4);
   const block = Buffer.alloc(Math.min(count, 16384) * stride), point = new Vector3(), end = body + count * stride;
   const fd = openSync(path, "r");

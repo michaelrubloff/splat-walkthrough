@@ -532,6 +532,59 @@ class Cover(Timed):
 
 
 class Surface(Timed):
+    def test_snow_bridges_a_broken_curb_without_caps_or_exposed_road(self):
+        s = patch(-6, 6, -4, 5, lambda x, z: np.where(z > 1 + .18 * x, .15, 0.), step=.03)
+        x, cross = s["x"], s["z"] - 1 - .18 * s["x"]
+        # Alternate clusters of bad returns on the lip, with holes between them.
+        bad = (abs(cross) < .11) & (abs(x - np.round(x)) < .10)
+        s["h"][bad] += np.where(np.round(x[bad]) % 2 == 0, .19, -.17)
+        hole = np.hypot(x - np.floor(x) - .5, cross) < .21
+        s = {k: v[~hole] for k, v in s.items()}
+        g, c, _, sf = built(s, vary=0)
+        z, x = np.indices(g.shape)
+        x, z = g.x0 + (x + .5) * g.res, g.z0 + (z + .5) * g.res
+        cross = z - 1 - .18 * x
+        strip = (abs(x) < 4) & (abs(cross) < .8)
+        self.assertTrue(g.filled[strip].any())
+        self.assertTrue(sf.keep[strip].all())
+        top = sf.ground + sf.depth
+        self.assertLessEqual(top[strip].max(), .255)
+        self.assertGreaterEqual(top[strip & (cross > 0)].min(), .18)
+        self.assertLess(np.hypot(*np.gradient(top, g.res))[strip].max(), .4)
+        np.testing.assert_allclose(top[strip & (abs(cross) > .7)],
+                                   np.where(cross[strip & (abs(cross) > .7)] > 0, .25, .10), atol=.01)
+
+        light = np.ones(g.shape)
+        floor = snow.floor_splats(g, sf, light)
+        x, y, z = floor.pos.T
+        held = np.zeros(g.shape, bool)
+        held[((z - g.z0) / g.res).astype(int), ((x - g.x0) / g.res).astype(int)] = True
+        self.assertTrue(held[strip].all())
+        inside = at(g, strip, x, z)
+        self.assertGreater((y - np.where(z > 1 + .18 * x, .15, 0))[inside].min(), .03)
+        self.assertFalse(len(snow.caps(s, g, c, light).pos))
+
+    def test_drift_preserves_indoor_unsure_and_outdoor_masks(self):
+        s = patch(-6, 6, -4, 5, lambda x, z: np.where(z > 1, .15, 0.))
+        g = snow.ground(s, walk(), 6)
+        c = snow.cover(s, g)
+        # Put the same step through all three verdicts.
+        x = g.x0 + (np.indices(g.shape)[1] + .5) * g.res
+        c.region = np.where(x < -2, 1, np.where(x > 2, 2, 0))
+        c.regions = [dict(answer="indoors"), dict(answer="unsure")]
+        c.closed = c.region > 0
+        c.outside = ~c.closed
+        before = [a.copy() for a in (g.h, g.known, c.region, c.outside, c.blocked)]
+        with mock_patch.object(snow, "drift_ground", lambda ground: ground.h):
+            original = snow.surface(g, c, c.blocked, steps=feet())
+        sf = snow.surface(g, c, c.blocked, steps=feet())
+        self.assertGreater(np.max(abs(sf.ground - g.h)), .03)
+        for expected, actual in zip(before, (g.h, g.known, c.region, c.outside, c.blocked)):
+            np.testing.assert_array_equal(expected, actual)
+        np.testing.assert_array_equal(sf.keep, original.keep)
+        np.testing.assert_array_equal(sf.fine.keep, original.fine.keep)
+        self.assertFalse(sf.keep[c.region > 0].any())
+
     def test_prints_are_pressed_and_the_depth_stays_within_bounds(self):
         g, c, blocked, sf = built(patch(-8, 8, -7, 7), steps=feet())
         self.assertGreater(len(sf.prints), 4)
@@ -560,7 +613,7 @@ class Surface(Timed):
         np.testing.assert_array_equal(held, sf.keep & sf.zone)
         outside = snow.ndimage.distance_transform_edt(sf.zone) * g.res
         rim = at(g, outside, x, z) <= g.res * 1.5
-        step = np.abs(f.top[iz, ix] - snow.sample(g, g.h + sf.depth, x, z))[rim]
+        step = np.abs(f.top[iz, ix] - snow.sample(g, sf.ground + sf.depth, x, z))[rim]
         self.assertGreater(len(step), 100)
         self.assertLess(step.max(), 0.003)
 
@@ -946,13 +999,13 @@ class Tool(Timed):
         for _ in range(2):
             done = self.run_tool(root)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            results.append(np.round(self.rows(root / "tools/out/snow/snow.ply"), 4))
-        np.testing.assert_array_equal(*results)
+            results.append((root / "tools/out/snow/snow.ply").read_bytes())
+        self.assertTrue(results[0] == results[1], "Repeated builds must produce byte-identical PLYs")
         self.assertEqual(before, (hashlib.sha256(scan.read_bytes()).hexdigest(), scan.stat().st_mtime_ns))
         self.assertEqual(sorted(set(listing()) - set(had)),
                          ["tools/out/snow/map.png", "tools/out/snow/report.json", "tools/out/snow/snow.ply"])
         report = json.loads((root / "tools/out/snow/report.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["splats"], len(results[0]))
+        self.assertEqual(report["splats"], len(self.rows(root / "tools/out/snow/snow.ply")))
         self.assertGreater(report["prints"], 4)
         self.assertGreater(report["rings"][0]["known"], 0.95)
         self.assertIn("digest", report["scan"])
