@@ -21,6 +21,7 @@ export function createFxSwap(o: {
   engine: Engine;
   enqueue: (operation: () => Promise<void>) => Promise<void>;
   replace: typeof replaceEffects;
+  onWeatherProblem?: (reason?: string) => void;
   setLive: (fx: FilmDoc["track"]["fx"]) => void;
   warm: typeof warmEffects;
   redraw: (film: FilmDoc) => Promise<void>;
@@ -35,10 +36,21 @@ export function createFxSwap(o: {
       await o.warm(o.engine, warmTimes(film.fxWindows, film.timeline.durationS));
       timing?.step("warm-done");
       await o.redraw(film);
+      o.onWeatherProblem?.(o.engine.weatherProblem);
     };
     if (o.engine.gpu.backend === "webgl2") await swap();
     else await checkAllocation(o.engine, swap);
   });
+}
+
+// Called in the view queue. The pass embeds the map dimensions and owns its texture.
+export async function refreshAir(engine: Engine, time: number, redraw: () => Promise<void>) {
+  await engine.pending;
+  if (!engine.air) return;
+  engine.weather?.dispose();
+  engine.weather = undefined;
+  engine.air = undefined;
+  if (engine.effects?.weather?.(time) && !engine.weatherProblem) await redraw();
 }
 
 export async function freshMountOptions(

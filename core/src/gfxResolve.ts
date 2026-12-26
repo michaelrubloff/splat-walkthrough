@@ -10,8 +10,11 @@
  */
 import { boardCheck } from "./kinds/boardPlan.ts";
 import { screenCheck } from "./kinds/screenPlan.ts";
+import { festoonCheck } from "./kinds/festoonPlan.ts";
+import { lanternCheck } from "./kinds/lanternPlan.ts";
 import {
   faceOf,
+  festoonPoints,
   paintGroundAt,
   readableFacing,
   routeDefaults,
@@ -119,7 +122,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
     const [u, v] = routeUV(it, s);
     return [u, v, routeGround(it, s)];
   }
-  if (it.kind === "ticker") {
+  if (it.kind === "ticker" || it.kind === "festoon") {
     return [(it.from.u + it.to.u) / 2, (it.from.v + it.to.v) / 2, 0];
   }
   if (it.kind === "dimension" || it.kind === "arrow" || it.kind === "pylon") return [it.at.u, it.at.v, it.ground];
@@ -129,13 +132,13 @@ export const anchorRoom = (it: GfxItem): V3 => {
     if (it.anchor) return [it.anchor.u, it.anchor.v, it.anchor.y];
     return [it.at.u, it.at.v, 0];
   }
-  if (it.kind === "neon" || it.kind === "board" || it.kind === "blade" || it.kind === "marquee" || it.kind === "screen") return [it.at.u, it.at.v, it.at.y];
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "blade" || it.kind === "marquee" || it.kind === "screen" || it.kind === "lantern") return [it.at.u, it.at.v, it.at.y];
   return [it.at.u, it.at.v, 0]; // sign
 };
 
 /**
  * True when the item counts as in frame for this camera pose: all four corners for plates/titles, the middle and far
- * end for a route, and at least a third of a ticker's length. From either side: a view wake (resolveGfx) wakes on it,
+ * end for a route, and at least a third of a ticker's or a festoon's length. From either side: a view wake (resolveGfx) wakes on it,
  * as it did before the front rule. The reports and the reading distance ask inFrameFromFront.
  */
 export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
@@ -143,6 +146,7 @@ export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   const inside = (p: ReturnType<typeof projectPoint>) => !!p && p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
   // A wake tests the hover point before the arrow starts its entrance.
   if (it.kind === "arrow") return inside(projectPoint(world(it.at.u, it.at.v, it.at.y), pose, cam));
+  if (it.kind === "festoon") return festoonPoints(it).filter(p => inside(projectPoint(p, pose, cam))).length >= 3;
   const face = faceOf(it);
   if (it.kind === "ticker") {
     const left = mid(face.corners[0], face.corners[2]);
@@ -213,6 +217,8 @@ export const resolveGfx = (cfg: GfxConfig, cam: FilmCam): GfxConfig => {
   const items = cfg.items.map((it): GfxItem => {
     if (it.kind === "board") boardCheck(it); // a message the board cannot hold stops the film here, naming the board
     if (it.kind === "screen") screenCheck(it); // so does a screen it cannot draw (its size, its clip's folder)
+    if (it.kind === "festoon") festoonCheck(it); // and set dressing with a setting out of its limits
+    if (it.kind === "lantern") lanternCheck(it);
     const { wake, ...rest } = it;
     if (!wake) return rest as GfxItem;
     const finish = (t: number): GfxItem => {

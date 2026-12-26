@@ -1,6 +1,6 @@
 // Run with: node scripts/export-gfx.mts
 // The graphics inside the scan (src/gfxItems.ts; experimental), projected through the film's camera frame by frame,
-// in its finished pose (an arrow follows its animated pose): when it draws itself, when it is wholly in the frame (a route: its middle and far end; a ticker: a
+// in its finished pose (an arrow follows its animated pose): when it draws itself, when it is wholly in the frame (a route: its middle and far end; a ticker or a string of lights: a
 // third of its length; a face that reads one way, from its front: from behind the walker sees its back), and how tall its main text's
 // capitals stand on a 1080p frame (they should not be under about 18 px while it is meant to be read). The capital
 // heights here come from the layout; the render logs the measured ones as `gfx-metrics` lines.
@@ -12,21 +12,26 @@ import { apertureFor, dofRadius } from "../src/dof.ts";
 import { frameRuns, readingFrames, sharpLetters } from "../src/gfxFocus.ts";
 import { contactOf, letterEnds } from "../src/gfxContact.ts";
 import { maxSplatRadius } from "../src/shape.ts";
-import { GFX } from "../src/gfxItems.ts";
+import { GFX as AUTHORED } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
-import { designOf, needsFit } from "../src/gfxDesign.ts";
+import { designOf, needsFit, withoutFormations } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
 import { boardFront, boardGrid, boardSettle, boardSpan } from "../src/kinds/boardPlan.ts";
 import { marqueeFront, marqueeLayout, marqueeChaseRate, type MarqueeDesign } from "../src/kinds/marqueePlan.ts";
 import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
 import { bladeDefaults, bladeLettering, type BladeDesign } from "../src/kinds/bladePlan.ts";
 import { PYLON_RISE, PYLON_SETTLE, pylonLayout, pylonProblems } from "../src/kinds/pylonPlan.ts";
+import { FESTOON, festoonLayout } from "../src/kinds/festoonPlan.ts";
+import { lanternLayout } from "../src/kinds/lanternPlan.ts";
 import { screenOn, screenSpan } from "../src/kinds/screenPlan.ts";
-import { faceOf, lightSpots, paintGroundAt, paintLayout, readableFacing, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
+import { faceOf, festoonPoints, lightSpots, paintGroundAt, paintLayout, readableFacing, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrameFromFront, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
 
+// A word made of the scan's splats (kind gather) is an effect: it has no plate to project.
+const GFX = withoutFormations(AUTHORED), formed = AUTHORED.items.length - GFX.items.length;
+if (formed) console.log(`${formed} graphic(s) made of the scan's own splats: not projected here`);
 const { unknown } = treatmentsFor(GFX.theme);
 if (unknown.length) console.warn(`Warning: unknown theme words: ${unknown.join(", ")}`);
 for (const it of GFX.items) designOf(it);
@@ -222,6 +227,15 @@ for (const it of resolved.items) {
       + (clip ? `, clip "${it.src}" ${many(clip.count)} at ${clip.fps} fps from ${screenOn(it).toFixed(2)} s, ${it.loop ? "looping" : "holding its last frame"}`
         : `; no public/screens/${it.src}/manifest.json yet: add the clip with gfx-add --src`));
   }
+  if (it.kind === "festoon") {
+    const { design, run, sag, bulbs, low } = festoonLayout(it);
+    console.log(`  ${design}, ${run.toFixed(2)} m between its ends, sag ${sag.toFixed(2)} m, ${bulbs.length} bulbs, lowest glass ${low.toFixed(2)} m; `
+      + `the cable is under 1.5 px past ${(2 * FESTOON[design].cable * focalPx / 1.5).toFixed(1)} m`);
+  }
+  if (it.kind === "lantern") {
+    const { design, h, w, bottom } = lanternLayout(it);
+    console.log(`  ${design}, ${w.toFixed(2)} x ${h.toFixed(2)} m, ${it.mount === "wall" ? "on a wall bracket" : "hung"}, lowest point ${bottom.toFixed(2)} m`);
+  }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);
     console.log(`  capitals about ${lo.toFixed(0)}-${Math.max(...px).toFixed(0)} px on a ${W}x${H} (${MOTION.SHAPE}) frame while it can be read${lo < 18 ? "   <-- under 18 px: make it larger or bring it nearer" : ""}`);
@@ -236,6 +250,7 @@ for (const it of resolved.items) {
     done,
     center: face.center,
     corners: face.corners,
+    ...(it.kind === "festoon" ? { coveragePoints: festoonPoints(it) } : {}),
     ...(faceAt ? { coverageFaces } : {}),
     inFrame: inFrameFlags.map((v) => (v ? 1 : 0)),
     dist: dist.map((d) => (Number.isFinite(d) ? +d.toFixed(3) : null)),

@@ -107,6 +107,9 @@ export type FxCue =
       stars?: { count: number; radius: number };
       sky?: { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: boolean };
     })
+  // Distance fog and low mist share one envelope. Reach and top are meters, drift is along U in m/s.
+  | (FxOn & { kind: "fog"; grow?: number; clear?: Cue; clearS?: number; amount?: number; reach?: number;
+      low?: number; top?: number; drift?: number; halo?: number; color?: number[] })
   // Built snow rises from the ground in added snow.ply. meltS defaults to grow.
   | (FxOn & { kind: "builtSnow"; grow: number; melt?: Cue; meltS?: number })
   // Snow: flakes fall round the lens and snow settles on what faces up over `grow` seconds; fog: haze per meter;

@@ -12,7 +12,7 @@ const endTarget = (seg: Segment, ref: EntryRef): EndTarget | null => {
   if (seg.endAt === undefined) return null;
   const kind = seg.label;
   if (ref.list === "GFX") {
-    if (seg.fxIndex === undefined) return { path: ["until"], tail: false };
+    if (seg.fxIndex === undefined) return { path: ["until"], tail: kind === "formation" }; // its splats go home after `until`
     return kind === "dissolve" ? { path: ["fx", seg.fxIndex, "back"], tail: true } : null;
   }
   if (ref.list === "EFFECTS") return kind === "dissolve" || kind === "pattern" ? { path: ["back"], tail: true } : null;

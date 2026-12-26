@@ -3,11 +3,12 @@ import { FX_NEVER, type FxItem } from "./track.ts";
 
 type HoldRule =
   | { type: "steady"; rise: "fall" | "grow" | "ramp"; factor: number; starsFactor?: number;
-      end: "tDawn" | "tMelt" | "tBack"; cueEnd: "dawn" | "melt" | "back" }
+      end: "tClear" | "tDawn" | "tMelt" | "tBack"; cueEnd: "clear" | "dawn" | "melt" | "back" }
   | { type: "passes"; sentence: string };
 
 export const FX_HOLD = {
   night: { type: "steady", rise: "fall", factor: 1, starsFactor: 1 + FX_NIGHT.starsFallDelay, end: "tDawn", cueEnd: "dawn" },
+  fog: { type: "steady", rise: "grow", factor: 1, end: "tClear", cueEnd: "clear" },
   builtSnow: { type: "steady", rise: "grow", factor: 1, end: "tMelt", cueEnd: "melt" },
   snow: { type: "steady", rise: "grow", factor: 1, end: "tMelt", cueEnd: "melt" },
   pattern: { type: "steady", rise: "ramp", factor: 1, end: "tBack", cueEnd: "back" },
@@ -16,6 +17,7 @@ export const FX_HOLD = {
   unroll: { type: "passes", sentence: "The unroll passes once." },
   ripple: { type: "passes", sentence: "The ripple passes once." },
   morph: { type: "passes", sentence: "A morph changes places and cannot be held." },
+  formation: { type: "passes", sentence: "It belongs to a graphic and keeps that graphic's times." },
 } as const satisfies Record<FxItem["kind"], HoldRule>;
 
 export const heldStart = (rise: number) => -2 * rise;

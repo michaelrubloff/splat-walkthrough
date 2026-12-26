@@ -73,6 +73,20 @@ class GraphicsReportTests(unittest.TestCase):
         classic, = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())["items"]
         self.assertNotIn("blurPx", classic)
 
+    def test_export_leaves_out_a_word_made_of_the_scans_splats(self):
+        word = ('{ kind: "gather", name: "Uptown word", t0: 0.5, until: 2, at: { u: 2, v: 0, y: 1.8 }, faceToward: { u: 2, v: 5 }, '
+                'figure: { lines: ["UPTOWN"] }, w: 2, h: 0.5, source: { at: { u: 2, v: 1, y: 0 }, radius: 1 } } as any')
+        said = "1 graphic(s) made of the scan's own splats: not projected here"
+        both = self.export_items(f"[EXAMPLE[0], {word}]")
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertIn(said, both.stdout)
+        film = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())
+        self.assertEqual([item["kind"] for item in film["items"]], ["label"])
+        alone = self.export_items(f"[{word}]")
+        self.assertEqual(alone.returncode, 0, alone.stderr)
+        self.assertIn(said, alone.stdout)
+        self.assertNotIn("splats", self.export_items("[EXAMPLE[0]]").stdout)
+
     def test_export_measures_blur_only_for_letters_drawn_in_the_solid_pass(self):
         blade = '{kind: "blade", name: "%s", design: "%s", t0: 0, at: {u: 2, v: 0, y: 1.6}, normal: {u: 0, v: 1}, text: "West"}'
         run = self.export_items("[" + ", ".join(blade % (d, d) for d in ("lightbox", "edgeLit")) + ", EXAMPLE[0]]")

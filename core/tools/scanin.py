@@ -24,10 +24,15 @@ CLI = Path("node_modules/@playcanvas/splat-transform/bin/cli.mjs")
 HEADER_LIMIT = 64 * 1024
 REQUIRED = "x y z opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3 f_dc_0 f_dc_1 f_dc_2".split()
 LEVELS = ("lcc", "lcc2")
+PREVIEW_MARK = b"comment splat-walkthrough preview copy, not for final renders\n"  # in every copy previewscan.py writes
 ACCEPTED = "Expected PLY (plain or compressed), SPZ, SOG (bundle or meta.json), .splat, .ksplat, LCC or LCC2."
 
 
 class ScanError(Exception):
+    pass
+
+
+class TooFarForSpz(ScanError):
     pass
 
 
@@ -113,10 +118,16 @@ def check_plain(path, *, check_payload=False):
     return count
 
 
+def refuse_preview(path, lines):
+    if PREVIEW_MARK in lines:
+        raise ScanError(f"{path} is a reduced preview copy (tools/previewscan.py), not for a film. Use the whole scan.")
+
+
 def detect(path):
     path = Path(path)
     lines = _header(path)
     if lines:
+        refuse_preview(path, lines)
         if lines[1].split()[:2] == [b"format", b"ascii"]:
             return "ascii-ply"
         if any(line.split()[-1:] == [b"packed_position"] and line.startswith(b"property") for line in lines):
@@ -425,7 +436,7 @@ def _write_record(path, record):
         f.write(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
 
 
-_PART = r"\.scan\.part-[0-9a-f]{32}\.ply"
+_PART = r"\.(?:scan|preview)\.part-[0-9a-f]{32}\.ply"
 _WRITER = r"\.([0-9]+)\.[0-9]+\.[0-9a-f]{12}\.tmp"
 _STALE = re.compile(rf"{_PART}(?:\.json)?|\.{_PART}{_WRITER}")
 _ALIAS = re.compile(r"\.scan\.input-[0-9a-f]{32}\.(?ai:ply|spz|sog|splat|ksplat|lcc2?)")
@@ -637,6 +648,36 @@ def _spz_at_limit(ply, bits):
                     return True
             count -= rows
     return False
+
+
+SPZ_BITS = 12  # the converter always writes positions with this many fractional bits
+
+
+def export_spz(ply, out, store=None):
+    """Write a plain PLY as SPZ. `out` must not exist. The PLY is only read."""
+    ply, out = Path(ply), Path(out)
+    count = check_plain(ply, check_payload=True)
+    if _spz_at_limit(ply, SPZ_BITS):
+        raise TooFarForSpz(f"{ply.name} has splats beyond {2 ** (23 - SPZ_BITS):,} units, farther out than SPZ can store. "
+                           "They would come back in the wrong place.")
+    temp = out.with_name(f".scan.part-{uuid.uuid4().hex}.spz")
+    with tempfile.TemporaryFile() as log:
+        try:
+            command = converter(store)
+            _run([*command, str(ply), str(temp)], log)
+            counts, _ = _inspect(command, temp, log)
+            if counts[0] != count:
+                raise ScanError(f"Wrong splat count: expected {count}, got {counts[0]}")
+            if _spz_fractional_bits(temp) != SPZ_BITS:
+                raise ScanError("The converter wrote SPZ positions at an unexpected scale")
+            try:
+                os.link(temp, out)
+            except FileExistsError:
+                raise ScanError(f"{out} already exists") from None
+        except (ScanError, OSError) as exc:
+            raise ScanError(_diagnostic(exc, log)) from None
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def _convert(path, folder, base, identity, lod, store, say, log, spz_bits):

@@ -1156,6 +1156,25 @@ test("rapid atomic edits from another process give no error event, and the last 
   assert.deepEqual(errors, []);
 });
 
+test("air map changes and removal notify the view without exporting a film", TEST_TIMEOUT, async t => {
+  const dir = tempProject(TEST_PROJECT, { name: "watch-air" });
+  t.after(() => cleanupTempProject(dir));
+  const events: ChangeEvent[] = [];
+  let builds = 0;
+  const watcher = watchProject(dir, {
+    rebuild: async () => { builds++; return emptyBundle("same"); }, dispose: async () => {},
+  }, e => events.push(e), { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+  t.after(() => watcher.close());
+  const file = join(dir, "public", "air.json");
+  for (const v of ["{}", '{"version":1}', null]) {
+    if (v === null) rmSync(file);
+    else writeFileSync(file, v);
+    await eventually("the air map event", () => events.some(e => e.type === "air"));
+    assert.deepEqual(events.splice(0), [{ type: "air" }]);
+  }
+  assert.equal(builds, 0);
+});
+
 test("a folder replaced by one whose number rounds to the same one is watched anew", { timeout: 10_000 }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "watch-number-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

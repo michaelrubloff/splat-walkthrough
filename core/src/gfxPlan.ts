@@ -25,6 +25,8 @@
  *   marquee    bulb letters on a wall (theater channel letters in a box, painted carnival wood, caged industrial steel); the letters come on one by one, then the bulbs chase (src/kinds/marquee.ts)
  *   screen     an LED wall, a display in a bezel or a stack of old CRT monitors playing the user's own clip frame-exact
  *              (src/kinds/screen.ts; its frames: src/kinds/screenFrames.ts)
+ *   festoon    string lights: bulbs on a cable that hangs between two points; it draws out, or is there and comes on (src/kinds/festoon.ts)
+ *   lantern    one lantern under something overhead or on a wall bracket, swinging a little (src/kinds/lantern.ts)
  */
 import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
@@ -35,6 +37,8 @@ import { MARQUEE_CAP_DEFAULT, MARQUEE_DESIGN_IDS, marqueeFront, marqueeLayout, m
 import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_DESIGN_IDS, NEON_SETTLE, NEON_STRIKE } from "./kinds/neonPlan.ts";
 import { screenSpan, SCREEN_LIGHT_OUT, SCREEN_POWER_ON } from "./kinds/screenPlan.ts";
 import { PAINT_CAP_DEFAULT, paintLineWidth, paintSize } from "./kinds/paintPlan.ts";
+import { festoonLayout, festoonSettled, festoonSpan } from "./kinds/festoonPlan.ts";
+import { lanternLayout, lanternSettled } from "./kinds/lanternPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -209,7 +213,45 @@ export type MarqueeItem = Base & OnWall & {
   chase?: number; // bulbs a second the chase moves, after the last letter is on (default 6)
   bulbColor?: string; // #rrggbb, every bulb's glow (default warm white; carnival bulbs default to a palette of colors)
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem | ScreenItem;
+export type FestoonItem = Base & {
+  kind: "festoon";
+  from: P3; // the two points it is fixed at, on the structure
+  to: P3;
+  walls?: [UV | null, UV | null]; // each end's measured wall normal: a plate there, else an eye bolt alone
+  sag?: number; // meters under the straight line at the middle (default 6 % of the run, at least 0.15)
+  every?: number; // meters between bulbs (default by design: 0.6, 0.9 or 0.45)
+  on?: number; // seconds after t0 at which the bulbs start to light (default: just behind the cable as it draws out)
+  wind?: number; // 0 to 1: how much it sways (default 0.3)
+  color?: string; // #rrggbb, every bulb's glow (default warm white by design)
+};
+export type LanternItem = Base & {
+  kind: "lantern";
+  at: P3; // on a wall: the back plate's center on the wall; hung: the point overhead it hangs from
+  drop?: number; // hung: meters from there to the lantern's top (default by design: 0.6, 0.4 or 0.5)
+  size?: number; // the lantern's own height in meters (default by design: 0.45, 0.3 or 0.4)
+  on?: number; // seconds after t0 at which its lamp comes on (default: once it is in place)
+  wind?: number; // 0 to 1: how much it swings (default 0.3)
+  color?: string; // #rrggbb, its lamp's glow (default warm white by design)
+} & ({ mount: "wall"; normal: UV } | { mount: "hang"; faceToward: UV });
+export type FigureShape = "arrow" | "heart" | "star" | "ring";
+/** What a formation forms: lines of words, a built-in shape, or a picture in public/logos/ (never committed). One of them. */
+export type Figure = { lines: string[] } | { shape: FigureShape } | { logo: string };
+/**
+ * A word, a shape or a logo made of the scan's own splats (src/formation.ts). It resolves into an effect
+ * (src/fxState.ts formationItems), not into an object of src/gfx.ts. Not in GfxItem yet: no helper recipe or Library
+ * entry makes one, and the reports do not measure it.
+ */
+export type GatherItem = Base & Facing & {
+  kind: "gather";
+  at: P3; // center of the figure
+  figure: Figure;
+  w: number; // the figure's planned box, meters: it is fitted inside
+  h: number;
+  source: { at: P3; radius: number }; // where in the scan its splats come from
+  count?: number; // splats (default 24000, at most 120000)
+  keep?: boolean; // the scan keeps its splats and copies fly (default: they leave their place and come home at `until`)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem | ScreenItem | FestoonItem | LanternItem;
 export type ScreenItem = Base & {
   kind: "screen";
   at: P3; // on a wall: the back center on the wall plane; hung: the middle of the housing's top edge
@@ -380,6 +422,42 @@ export const screenLightAt = (it: ScreenItem, aspect?: number): V3 => {
   const c = screenCenter(it, aspect), { n } = screenAxes(it);
   return [c[0] + SCREEN_LIGHT_OUT * n[0], c[1], c[2] + SCREEN_LIGHT_OUT * n[2]];
 };
+/** A festoon's frame in the world: `from`, level toward `to`, and square to both (src/kinds/festoonPlan.ts). */
+export const festoonFrame = (it: FestoonItem) => {
+  const o = world(it.from.u, it.from.v, it.from.y), b = world(it.to.u, it.to.v, it.to.y);
+  const len = Math.hypot(b[0] - o[0], b[2] - o[2]) || 1;
+  const along: V3 = [(b[0] - o[0]) / len, 0, (b[2] - o[2]) / len];
+  return { o, along, side: [-along[2], 0, along[0]] as V3 };
+};
+/** A festoon's light: a line from end to end, two thirds of the sag under the straight line between them. */
+export const festoonLightLine = (it: FestoonItem): { at: V3; span: V3 } => {
+  const a = world(it.from.u, it.from.v, it.from.y), b = world(it.to.u, it.to.v, it.to.y);
+  return { at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - festoonLayout(it).sag * 2 / 3, (a[2] + b[2]) / 2],
+    span: [(b[0] - a[0]) / 2, (b[1] - a[1]) / 2, (b[2] - a[2]) / 2] };
+};
+/** Nine points along a festoon's cable in the world, end to end. */
+export const festoonPoints = (it: FestoonItem): V3[] => {
+  const { o, along } = festoonFrame(it), { cable } = festoonLayout(it);
+  return Array.from({ length: 9 }, (_, k) => {
+    const [x, y] = cable[Math.round(k / 8 * (cable.length - 1))];
+    return [o[0] + x * along[0], o[1] + y, o[2] + x * along[2]];
+  });
+};
+/** A lantern's frame in the world: `at`, the way it faces (horizontal) and the viewer's right as they face it. */
+export const lanternFrame = (it: LanternItem) => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [x0, z0] = roomToWorld(0, 0);
+  const [x1, z1] = it.mount === "wall" ? roomToWorld(it.normal.u, it.normal.v) : roomToWorld(it.faceToward.u, it.faceToward.v);
+  const [dx, dz] = it.mount === "wall" ? [x1 - x0, z1 - z0] : [x1 - o[0], z1 - o[2]];
+  const len = Math.hypot(dx, dz);
+  const n: V3 = len > 1e-9 ? [dx / len, 0, dz / len] : [0, 0, 1];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** The middle of a lantern's lamp at rest, where its light is. */
+export const lanternLightAt = (it: LanternItem): V3 => {
+  const { o, n } = lanternFrame(it), { lamp } = lanternLayout(it);
+  return [o[0] + lamp[2] * n[0], o[1] + lamp[1], o[2] + lamp[2] * n[2]];
+};
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
   rod: easeInOutCubic(ramp(s, 0.2, 0.7)),
@@ -511,6 +589,8 @@ export const settled = (it: GfxItem): number =>
   it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
   it.kind === "blade" ? BLADE_SETTLE :
   it.kind === "marquee" ? marqueeSettled(it) :
+  it.kind === "festoon" ? festoonSettled(it) :
+  it.kind === "lantern" ? lanternSettled(it) :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -696,6 +776,17 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
     return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM: it.cap ?? MARQUEE_CAP_DEFAULT };
   }
+  if (it.kind === "festoon") {
+    // no words: its two ends, and the points under them at the lowest glass
+    const { low } = festoonLayout(it), { level } = festoonSpan(it), { o, along } = festoonFrame(it);
+    const p = (k: number, y: number): V3 => [o[0] + k * level * along[0], y, o[2] + k * level * along[2]];
+    return { corners: [p(0, it.from.y), p(1, it.to.y), p(0, low), p(1, low)], center: p(0.5, (festoonPoints(it)[4][1] + low) / 2), capM: 0 };
+  }
+  if (it.kind === "lantern") {
+    const { h, w, top } = lanternLayout(it), { o, n, right } = lanternFrame(it);
+    const p = (x: number, y: number): V3 => [o[0] + right[0] * x + n[0] * top[2], o[1] + y, o[2] + right[2] * x + n[2] * top[2]];
+    return { corners: [p(-w / 2, top[1]), p(w / 2, top[1]), p(-w / 2, top[1] - h), p(w / 2, top[1] - h)], center: p(0, top[1] - h / 2), capM: 0 };
+  }
   // the face's frame: right = to the walker's right as they look at it, up = world up
   const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
   const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
@@ -720,7 +811,7 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
  * The way a piece's one readable face looks (level, unit) when its back is blank: a plate (label, sign, dimension,
  * title), a ticker's and a screen's housing, a board on a wall; seen from behind, it shows that back. Undefined for a
  * piece read from either side (a blade, a pylon, a hung board), one whose lit tubes and bulbs show from behind too (a
- * neon, a marquee), one read from above (paint, a route) or from anywhere (an arrow).
+ * neon, a marquee), one read from above (paint, a route) or from anywhere (an arrow, a festoon, a lantern).
  */
 export function readableFacing(it: GfxItem): V3 | undefined {
   if (it.kind === "board") return it.mount === "wall" ? boardFrame(it).n : undefined;
@@ -748,6 +839,8 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "marquee") return [{ name: it.name, at: marqueeLightAt(it) }];
   if (it.kind === "screen") return [{ name: it.name, at: screenLightAt(it) }]; // every design lights the scan
   if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
+  if (it.kind === "festoon") return [{ name: it.name, at: festoonLightLine(it).at }];
+  if (it.kind === "lantern") return [{ name: it.name, at: lanternLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") return [{ name: it.name, at: paintLightLine(it).at }];
   return [];
 }

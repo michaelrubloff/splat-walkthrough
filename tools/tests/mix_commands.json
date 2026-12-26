@@ -1,0 +1,75 @@
+{
+ "mixbed": {
+  "exit": 0,
+  "stdout": [
+   "sound: bed -36.40 LUFS, true peak -14.20 dBTP; gain 16.4 dB to -20 LUFS",
+   "  the limiter takes up to 3.7 dB off the loudest peak",
+   "  public/mix.wav: -20.02 LUFS integrated, -3.10 dBTP true peak, LRA 4.00 LU   PASS (within 0.7 LU of -20, peak at most -1.5 dBTP)",
+   "picture: 300 frames at 30.000 fps = 10.0000 s = 480000 samples; the bed has 480000 samples",
+   "film_v1.mp4  5.00 MiB  picture 300 frames, sound 10.000 s (picture 10.000 s)",
+   "film_v1_share.mp4  5.00 MiB  picture 300 frames, sound 10.000 s (picture 10.000 s)",
+   "share copy: 5.00 MiB, under 28 MiB   PASS",
+   "mixbed: PASS"
+  ],
+  "calls": [
+   ["probe", "-select_streams", "a:0", "-show_entries", "stream=duration_ts", "-of", "csv=p=0", "public/ambience.wav"],
+   ["loudness", "public/ambience.wav", "loudnorm=print_format=json"],
+   ["ffmpeg", "-i", "public/ambience.wav", "-af", "aresample=48000,aformat=channel_layouts=stereo,volume=16.4dB,aresample=192000,alimiter=limit=0.8128:level=false:attack=5:release=50:latency=1,aresample=48000,apad,atrim=end_sample=480000", "-c:a", "pcm_s24le", "public/mix.wav"],
+   ["loudness", "public/mix.wav", "loudnorm=print_format=json"],
+   ["frames", "out/film_master_v1.mp4", "v:0"],
+   ["fps", "out/film_master_v1.mp4"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "public/mix.wav", "-filter_complex", "[0:v]format=yuv420p[v];[1:a]apad,atrim=end_sample=480000[a]", "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slow", "-b:v", "16M", "-maxrate", "20M", "-bufsize", "32M", "-g", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-frames:v", "300", "-movflags", "+faststart", "out/film_v1.mp4"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-vf", "format=yuv420p", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slower", "-b:v", "16000k", "-maxrate", "25600k", "-bufsize", "32000k", "-g", "60", "-frames:v", "300", "-pass", "1", "-passlogfile", "<tmp>/mixbed_2pass", "-an", "-f", "mp4", "<null>"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "public/mix.wav", "-filter_complex", "[0:v]format=yuv420p[v];[1:a]apad,atrim=end_sample=480000[a]", "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slower", "-b:v", "16000k", "-maxrate", "25600k", "-bufsize", "32000k", "-g", "60", "-frames:v", "300", "-pass", "2", "-passlogfile", "<tmp>/mixbed_2pass", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-movflags", "+faststart", "out/film_v1_share.mp4"],
+   ["frames", "out/film_v1.mp4", "v:0"],
+   ["probe", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", "out/film_v1.mp4"],
+   ["frames", "out/film_v1_share.mp4", "v:0"],
+   ["probe", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", "out/film_v1_share.mp4"]
+  ]
+ },
+ "mixvo": {
+  "exit": 0,
+  "stdout": [
+   "picture: walk 300 frames, film 300 frames (0.00 s end card), sound 480000 samples",
+   "bed: measured -36.40 LUFS, gain 5.4 dB to -31 LUFS",
+   "film_v1.mp4  5.0 MB",
+   "film_v1_subs.mp4  5.0 MB",
+   "film_v1_subs_share.mp4  5.0 MB"
+  ],
+  "calls": [
+   ["frames", "out/film_master_v1.mp4", "v"],
+   ["loudness", "public/vo.wav", "highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=10:release=150:makeup=1,loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json"],
+   ["ffmpeg", "-i", "public/vo.wav", "-af", "highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=10:release=150:makeup=1,loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-36.40:measured_TP=-14.20:measured_LRA=4.00:measured_thresh=-46.50:offset=0.10:linear=true,aresample=48000,apad,atrim=end_sample=480000", "-ac", "2", "-c:a", "pcm_s24le", "public/vo_mix.wav"],
+   ["loudness", "public/ambience.wav", "loudnorm=print_format=json"],
+   ["ffmpeg", "-i", "public/vo_mix.wav", "-i", "public/ambience.wav", "-filter_complex", "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=5.4dB,apad=pad_dur=1[bed];[0:a]asplit[v1][v2];[v2]apad=pad_dur=1[key];[bed][key]sidechaincompress=threshold=0.02:ratio=3:attack=40:release=600:makeup=1,atrim=end_sample=480000[duck];[v1][duck]amix=inputs=2:normalize=0:duration=longest,alimiter=limit=0.84:level=false,apad,atrim=end_sample=480000[out]", "-map", "[out]", "-c:a", "pcm_s24le", "public/mix.wav"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "public/mix.wav", "-filter_complex", "[0:v]format=yuv420p[v]", "-map", "[v]", "-map", "1:a:0", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slow", "-b:v", "16M", "-maxrate", "20M", "-bufsize", "32M", "-g", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-frames:v", "300", "out/film_v1_nosrt.mp4"],
+   ["ffmpeg", "-i", "out/film_v1_nosrt.mp4", "-i", "out/film_vo.srt", "-map", "0", "-map", "1", "-c", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng", "-movflags", "+faststart", "out/film_v1.mp4"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "public/mix.wav", "-filter_complex", "[0:v]format=yuv420p,<subs>[v]", "-map", "[v]", "-map", "1:a:0", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slow", "-b:v", "16M", "-maxrate", "20M", "-bufsize", "32M", "-g", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-frames:v", "300", "-movflags", "+faststart", "out/film_v1_subs.mp4"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-filter_complex", "[0:v]format=yuv420p,<subs>[v]", "-map", "[v]", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slower", "-b:v", "22388k", "-maxrate", "35820k", "-bufsize", "44776k", "-g", "60", "-frames:v", "300", "-pass", "1", "-passlogfile", "<tmp>/mixvo_2pass", "-an", "-f", "mp4", "<null>"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "public/mix.wav", "-filter_complex", "[0:v]format=yuv420p,<subs>[v]", "-map", "[v]", "-map", "1:a:0", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slower", "-b:v", "22388k", "-maxrate", "35820k", "-bufsize", "44776k", "-g", "60", "-frames:v", "300", "-pass", "2", "-passlogfile", "<tmp>/mixvo_2pass", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-movflags", "+faststart", "out/film_v1_subs_share.mp4"]
+  ]
+ },
+ "mixvo with a brand layer": {
+  "exit": 0,
+  "stdout": [
+   "picture: walk 240 frames, film 300 frames (2.00 s end card), sound 480000 samples",
+   "bed: measured -36.40 LUFS, gain 5.4 dB to -31 LUFS",
+   "film_v1.mp4  5.0 MB",
+   "film_v1_subs.mp4  5.0 MB",
+   "film_v1_subs_share.mp4  5.0 MB"
+  ],
+  "calls": [
+   ["frames", "out/film_master_v1.mp4", "v"],
+   ["frames", "out/film_brand_v1.mov", "v"],
+   ["loudness", "public/vo.wav", "highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=10:release=150:makeup=1,loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json"],
+   ["ffmpeg", "-i", "public/vo.wav", "-af", "highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=10:release=150:makeup=1,loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-36.40:measured_TP=-14.20:measured_LRA=4.00:measured_thresh=-46.50:offset=0.10:linear=true,aresample=48000,apad,atrim=end_sample=480000", "-ac", "2", "-c:a", "pcm_s24le", "public/vo_mix.wav"],
+   ["loudness", "public/ambience.wav", "loudnorm=print_format=json"],
+   ["ffmpeg", "-i", "public/vo_mix.wav", "-i", "public/ambience.wav", "-filter_complex", "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=5.4dB,apad=pad_dur=1[bed];[0:a]asplit[v1][v2];[v2]apad=pad_dur=1[key];[bed][key]sidechaincompress=threshold=0.02:ratio=3:attack=40:release=600:makeup=1,atrim=end_sample=480000[duck];[v1][duck]amix=inputs=2:normalize=0:duration=longest,alimiter=limit=0.84:level=false,apad,atrim=end_sample=480000[out]", "-map", "[out]", "-c:a", "pcm_s24le", "public/mix.wav"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "out/film_brand_v1.mov", "-i", "public/mix.wav", "-filter_complex", "[0:v]tpad=stop_mode=clone:stop_duration=2[w];[1:v]format=yuva444p10le[b];[w][b]overlay=format=auto:eof_action=pass,format=yuv420p[v]", "-map", "[v]", "-map", "2:a:0", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slow", "-b:v", "16M", "-maxrate", "20M", "-bufsize", "32M", "-g", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-frames:v", "300", "out/film_v1_nosrt.mp4"],
+   ["ffmpeg", "-i", "out/film_v1_nosrt.mp4", "-i", "out/film_vo.srt", "-map", "0", "-map", "1", "-c", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng", "-movflags", "+faststart", "out/film_v1.mp4"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "out/film_brand_v1.mov", "-i", "public/mix.wav", "-filter_complex", "[0:v]tpad=stop_mode=clone:stop_duration=2[w];[1:v]format=yuva444p10le[b];[w][b]overlay=format=auto:eof_action=pass,format=yuv420p,<subs>[v]", "-map", "[v]", "-map", "2:a:0", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slow", "-b:v", "16M", "-maxrate", "20M", "-bufsize", "32M", "-g", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-frames:v", "300", "-movflags", "+faststart", "out/film_v1_subs.mp4"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "out/film_brand_v1.mov", "-filter_complex", "[0:v]tpad=stop_mode=clone:stop_duration=2[w];[1:v]format=yuva444p10le[b];[w][b]overlay=format=auto:eof_action=pass,format=yuv420p,<subs>[v]", "-map", "[v]", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slower", "-b:v", "22388k", "-maxrate", "35820k", "-bufsize", "44776k", "-g", "60", "-frames:v", "300", "-pass", "1", "-passlogfile", "<tmp>/mixvo_2pass", "-an", "-f", "mp4", "<null>"],
+   ["ffmpeg", "-i", "out/film_master_v1.mp4", "-i", "out/film_brand_v1.mov", "-i", "public/mix.wav", "-filter_complex", "[0:v]tpad=stop_mode=clone:stop_duration=2[w];[1:v]format=yuva444p10le[b];[w][b]overlay=format=auto:eof_action=pass,format=yuv420p,<subs>[v]", "-map", "[v]", "-map", "2:a:0", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-preset", "slower", "-b:v", "22388k", "-maxrate", "35820k", "-bufsize", "44776k", "-g", "60", "-frames:v", "300", "-pass", "2", "-passlogfile", "<tmp>/mixvo_2pass", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-movflags", "+faststart", "out/film_v1_subs_share.mp4"]
+  ]
+ }
+}

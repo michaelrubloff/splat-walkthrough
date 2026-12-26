@@ -34,6 +34,8 @@ const examples = {
   blade: { ...base, name: "blade", kind: "blade", normal, text: "UPTOWN EXPRESS", design: "lightbox" },
   board: { ...base, name: "board", kind: "board", mount: "wall", normal, message: ["HALL"] },
   screen: { ...base, name: "screen", kind: "screen", mount: "wall", normal, w: 1.5, src: "demo" },
+  festoon: { name: "string", kind: "festoon", t0: 0, from: at, to: { ...at, u: 3 } },
+  lantern: { ...base, name: "lamp", kind: "lantern", mount: "hang", faceToward },
 } satisfies { [K in GfxItem["kind"]]: Extract<GfxItem, { kind: K }> };
 
 function project(t: TestContext, items: GfxItem[]) {
@@ -61,8 +63,9 @@ function project(t: TestContext, items: GfxItem[]) {
   return { root, write, read, run };
 }
 
-test("real export preserves every old field and stdout for every kind and adds world contacts", timeout, t => {
-  const p = project(t, Object.values(examples));
+test("real export preserves every old field and stdout for the original kinds and adds world contacts", timeout, t => {
+  const { lantern, festoon, ...originals } = examples;
+  const p = project(t, Object.values(originals));
   const result = p.run("scripts/export-gfx.mts");
   assert.equal(result.status, 0, result.stderr);
   const data = JSON.parse(p.read("tools/out/gfx_projection.json"));
@@ -79,6 +82,19 @@ test("real export preserves every old field and stdout for every kind and adds w
   assert.equal(checksum(), original, "ignore floating-point noise between Node versions");
   assert.equal(contacts.length, 14);
   assert.deepEqual(contacts[12].points[0].at, [0, 1.6, -5]);
+});
+
+test("export checks the cable, both bolts and the lantern fixing, with no lettering", timeout, t => {
+  const p = project(t, [examples.festoon, examples.lantern]);
+  const result = p.run("scripts/export-gfx.mts");
+  assert.equal(result.status, 0, result.stderr);
+  const [string, lamp] = JSON.parse(p.read("tools/out/gfx_projection.json")).items;
+  assert.equal(string.coveragePoints.length, 9);
+  assert.ok(string.coveragePoints[4][1] < at.y);
+  assert.deepEqual(string.contact.points.map((p: { at: V3 }) => p.at), [[0, at.y, -5], [3, at.y, -5]]);
+  assert.ok(string.contact.points[0].dir[0] < 0 && string.contact.points[1].dir[0] > 0);
+  assert.deepEqual(lamp.contact.points, [{ label: "ceiling fixing", at: [0, at.y, -5] }]);
+  for (const item of [string, lamp]) assert.equal(item.endCaps, undefined);
 });
 
 async function modules() {
@@ -102,11 +118,11 @@ async function modules() {
 }
 
 const close = (a: V3, b: V3) => assert.ok(Math.hypot(...a.map((x, i) => x - b[i])) < 1e-8, a + " vs " + b);
-test("all 14 kinds, post priority, pins, free pieces and measured ground in a turned room", timeout, async () => {
+test("all 16 kinds, post priority, pins, free pieces and measured ground in a turned room", timeout, async () => {
   const { contactOf, world } = await modules();
   const modes = { sign: "hang", label: "pin", dimension: "stand", title: "stand", pylon: "stand", route: "lie",
     paint: "lie", arrow: "free", ticker: "free", neon: "wall", marquee: "wall", blade: "wall", board: "wall",
-    screen: "wall" } satisfies Record<GfxItem["kind"], string>;
+    screen: "wall", festoon: "pin", lantern: "hang" } satisfies Record<GfxItem["kind"], string>;
   for (const item of Object.values(examples)) {
     const { mode, dir, points } = contactOf(item);
     assert.equal(mode, modes[item.kind]);
@@ -117,6 +133,11 @@ test("all 14 kinds, post priority, pins, free pieces and measured ground in a tu
       assert.ok(points[0].at[1] < points[14].at[1]);
     }
   }
+  const wall = contactOf({ ...base, name: "lamp", kind: "lantern", mount: "wall", normal });
+  close(wall.points[0].at, world(0, -5, 1.6));
+  close(wall.dir!, [0.5, 0, -Math.sqrt(3)/2]);
+  const string = contactOf({ ...examples.festoon, walls: [null, normal] });
+  close(string.points[1].dir!, wall.dir!);
   const pin = contactOf(examples.label);
   close(pin.points[0].at, world(1, -6, 1.6));
   close(pin.behind!.dir, [0.5, 0, -Math.sqrt(3)/2]);
@@ -222,6 +243,8 @@ test("placement lines distinguish air, sinking, missing samples, ground and plat
 
 test("Touches needs every bearing point measured and within the limit", timeout, async () => {
   const { placementLines } = await modules();
+  assert.deepEqual(placementLines({ mode: "hang", gap: null, points: [{ label: "ceiling fixing", gap: null }] }),
+    ["WARNING - no captured ceiling within 0.5 m above the fixing"]);
   const rods = (left: number | null, middle: number, right: number | null) => ({ mode: "hang" as const, gap: middle, limit: 0.03,
     points: [{ label: "left rod", gap: left }, { label: "middle rod", gap: middle }, { label: "right rod", gap: right }] });
   assert.deepEqual(placementLines(rods(0, 0.01, 0.02)), ["Touches the ceiling: gap 0.01 m"]);
@@ -353,7 +376,12 @@ test("direct board projection bends its top, keeps world pairs, draws rods and c
   const route = pieceOutline({ ...examples.route, from: { u: 0, v: 2 }, s0: 0 }, frame, cam, motion);
   assert.ok(route.outline.length >= 2);
   assert.ok(route.outline.flat().some(([, y]) => Math.abs(y - 1080) < 0.01));
-  for (const shape of [out, route, hung, pieceOutline(examples.arrow, frame, cam, motion)]) {
+  const string = pieceOutline(examples.festoon, frame, cam, motion);
+  const lantern = pieceOutline(examples.lantern, frame, cam, motion);
+  assert.equal(string.contacts.length, 2);
+  assert.ok(string.world.flat().some(p => p[1] < at.y - 0.1));
+  assert.equal(lantern.contacts.length, 1);
+  for (const shape of [out, route, hung, string, lantern, pieceOutline(examples.arrow, frame, cam, motion)]) {
     assert.ok(shape.outline.length);
     shape.outline.forEach((line, i) => line.forEach(([x, y], j) => {
       const q = filmPixel(shape.world[i][j], frame, cam, motion.FRAME_SIZE)!;

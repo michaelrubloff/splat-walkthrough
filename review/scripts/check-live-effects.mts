@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import { shapeSize } from "../../core/src/shape.ts";
 import type { FilmDoc } from "../src/film-types.ts";
 import type { ReviewState } from "../src/page/main.ts";
@@ -13,6 +11,7 @@ import { autoFrames, lookCycle, lookSkip, lookSource, defaultCases, dropTime, ed
 import { closeChrome, headlessChrome, json, launchChrome, type Chrome } from "./cdp.mts";
 import { blockingEdits, closeRequest, draftBackup, makeDraft } from "./edits.mts";
 import { compare, compareCaptures, decode, encode } from "./frames.mts";
+import { gpuMemory, memoryGrowth, readNvidiaMemory, type MemorySample } from "./gpuMemory.mts";
 import { idle, inspect, openPage, published, type Page, type Step, type WindowInfo } from "./liveWindow.mts";
 
 type Result = {
@@ -150,7 +149,7 @@ async function checkLook(ctx: Context, film: FilmDoc, source: string, id: string
 
 async function memory(ctx: Context) {
   const { page, job: { info }, result, signal, options } = ctx;
-  const samples: { swap: number; gpuMiB: number[]; heapBytes: number }[] = [];
+  const samples: MemorySample[] = [];
   result.numbers = { samples, limitsMiB };
   let id = "";
   let addedKey: string | undefined;
@@ -175,20 +174,16 @@ async function memory(ctx: Context) {
     ctx.limit("memory sample " + swap);
     await page.send("HeapProfiler.collectGarbage");
     const heapBytes = await page.evaluate<number>("performance.memory.usedJSHeapSize");
-    const { stdout } = await promisify(execFile)("nvidia-smi",
-      ["--query-gpu=memory.used", "--format=csv,noheader,nounits"], { windowsHide: true, signal, timeout: options.timeout });
-    const lines = stdout.trim().split(/\r?\n/);
-    if (!lines.every(s => /^\d+$/.test(s.trim())) || !Number.isFinite(heapBytes)) throw Error("Invalid memory reading");
-    samples.push({ swap, gpuMiB: lines.map(Number), heapBytes });
+    const gpuMiB = await gpuMemory(readNvidiaMemory(signal, options.timeout));
+    if (!Number.isFinite(heapBytes)) throw Error("Invalid memory reading");
+    if (!gpuMiB && !samples.length) console.log("GPU memory: not measured (no nvidia-smi)");
+    samples.push({ swap, gpuMiB, heapBytes });
   }
-  const first = samples[0], last = samples.at(-1)!;
-  if (samples.some(s => s.gpuMiB.length !== first.gpuMiB.length)) throw Error("GPU count changed");
-  const deltas = samples.map(s => ({ swap: s.swap, heap: (s.heapBytes - first.heapBytes) / 2 ** 20,
-    gpu: s.gpuMiB.map((n, i) => n - first.gpuMiB[i]) }));
+  const deltas = memoryGrowth(samples);
   result.numbers.deltasMiB = deltas;
   const growth = deltas.at(-1)!;
-  if (growth.heap > limitsMiB.heap || growth.gpu.some(n => n > limitsMiB.gpu)) {
-    throw Error("Memory growth from swap 10 to " + last.swap + " exceeded threshold");
+  if (growth.heap > limitsMiB.heap || growth.gpu?.some(n => n > limitsMiB.gpu)) {
+    throw Error("Memory growth from swap 10 to " + growth.swap + " exceeded threshold");
   }
 }
 

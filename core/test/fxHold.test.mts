@@ -8,12 +8,13 @@ import { PATTERN_DEFAULTS } from "../src/morphlab/defaults.ts";
 import { FX_NEVER, PHONE, type FxItem } from "../src/track.ts";
 
 test("every kind has hold, field and save rules", { timeout: 1000 }, () => {
-  for (const table of [FX_HOLD, FIELD_CLASS, FX_SAVE]) {
+  // a formation belongs to a graphic: no look has fields for one
+  for (const [table, others] of [[FX_HOLD, 10], [FIELD_CLASS, 9], [FX_SAVE, 10]] as const) {
     const { morph, ...rest } = table;
     assert.ok(morph);
     // @ts-expect-error Omitting a kind must not compile.
     const incomplete: Record<FxItem["kind"], unknown> = rest;
-    assert.equal(Object.keys(incomplete).length, 8);
+    assert.equal(Object.keys(incomplete).length, others);
   }
   assert.equal(FIELD_CLASS.night["pick.reach"], "sized");
   assert.equal(FX_SAVE.snow.save, "partly");
@@ -60,7 +61,16 @@ test("held weather, stars, sky, flakes and pattern are fully up at both frame cl
 });
 
 test("passing kinds and morph refuse a hold by name", { timeout: 1000 }, () => {
-  for (const kind of ["dissolve", "scan", "ripple", "unroll", "morph"]) {
+  for (const kind of ["dissolve", "scan", "ripple", "unroll", "morph", "formation"]) {
     assert.throws(() => holdItem({ kind } as FxItem), new RegExp(kind));
   }
+});
+
+test("held fog has full weight at zero and cannot be saved", { timeout: 5000 }, async () => {
+  const { weatherAt } = await import("../src/weatherMath.ts");
+  const item = holdItem({ kind: "fog", t0: 1, place: 0, grow: 4, tClear: 5, clearS: 2, amount: 1, low: 0.5,
+    reach: 60, top: 1.8, halo: 0.3, drift: 0, ground: 0, u: [1, 0] });
+  assert.equal(weatherAt({ items: [item], glow: 0, glowKey: 2 }, 0)?.weight, 1);
+  assert.equal(FX_SAVE.fog.save, "no");
+  assert.equal(FIELD_CLASS.fog.reach, "sized");
 });
