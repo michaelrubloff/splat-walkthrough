@@ -1,0 +1,167 @@
+{
+  "prompts": [
+    [
+      "bench",
+      "chair",
+      "table",
+      "trash can"
+    ],
+    [
+      "fire hydrant",
+      "bollard",
+      "mailbox",
+      "planter"
+    ],
+    [
+      "statue",
+      "column",
+      "pillar",
+      "pole"
+    ],
+    [
+      "lamp post",
+      "traffic light",
+      "pedestrian signal",
+      "utility box"
+    ],
+    [
+      "street sign",
+      "sign",
+      "information sign",
+      "banner"
+    ],
+    [
+      "poster",
+      "notice",
+      "wall plaque",
+      "clock"
+    ],
+    [
+      "tree",
+      "bush",
+      "tall grass",
+      "potted plant"
+    ],
+    [
+      "rock",
+      "car",
+      "truck",
+      "van"
+    ],
+    [
+      "bicycle",
+      "motorcycle",
+      "bus",
+      "bike rack"
+    ],
+    [
+      "person",
+      "food cart",
+      "kiosk",
+      "ticket machine"
+    ],
+    [
+      "vending machine",
+      "turnstile",
+      "intercom",
+      "digital screen"
+    ],
+    [
+      "door",
+      "gate",
+      "metal gate",
+      "fence"
+    ],
+    [
+      "handrail",
+      "railing",
+      "guard rail",
+      "ladder"
+    ],
+    [
+      "security camera",
+      "ceiling light",
+      "light fixture",
+      "ventilation grille"
+    ],
+    [
+      "pipe",
+      "electrical box",
+      "speaker",
+      "manhole cover"
+    ],
+    [
+      "concrete barrier",
+      "traffic cone",
+      "awning",
+      "staircase"
+    ]
+  ],
+  "groups": [
+    [
+      "bench",
+      "chair",
+      "table"
+    ],
+    [
+      "column",
+      "pillar",
+      "pole",
+      "lamp post",
+      "traffic light",
+      "pedestrian signal"
+    ],
+    [
+      "utility box",
+      "electrical box",
+      "speaker",
+      "intercom"
+    ],
+    [
+      "street sign",
+      "sign",
+      "information sign",
+      "banner",
+      "poster",
+      "notice",
+      "wall plaque",
+      "digital screen"
+    ],
+    [
+      "tree",
+      "bush",
+      "tall grass",
+      "potted plant"
+    ],
+    [
+      "food cart",
+      "kiosk",
+      "van",
+      "truck",
+      "car",
+      "bus"
+    ],
+    [
+      "ticket machine",
+      "vending machine",
+      "kiosk"
+    ],
+    [
+      "door",
+      "gate",
+      "metal gate",
+      "fence",
+      "handrail",
+      "railing",
+      "guard rail",
+      "turnstile",
+      "ladder"
+    ],
+    [
+      "security camera",
+      "ceiling light",
+      "light fixture",
+      "lamp post"
+    ]
+  ]
+}

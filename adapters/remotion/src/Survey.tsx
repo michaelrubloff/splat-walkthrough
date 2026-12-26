@@ -15,9 +15,9 @@ export type SurveyView = { x: number; z: number; h: number; yaw: number; pitch: 
 export const SURVEY: SurveyView[] = surveyViews as SurveyView[];
 const DEG = Math.PI / 180;
 
-export type SurveyProps = { allowSoftwareGpu?: boolean; debug?: { allowSoftwareGpu?: boolean } };
+export type SurveyProps = { views?: SurveyView[]; allowSoftwareGpu?: boolean; debug?: { allowSoftwareGpu?: boolean } };
 
-export const Survey: React.FC<SurveyProps> = ({ allowSoftwareGpu, debug }) => {
+export const Survey: React.FC<SurveyProps> = ({ views = SURVEY, allowSoftwareGpu, debug }) => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -33,7 +33,7 @@ export const Survey: React.FC<SurveyProps> = ({ allowSoftwareGpu, debug }) => {
         initDone.current = true;
         continueRender(initHandle);
       }
-      const v = SURVEY[Math.min(frame, SURVEY.length - 1)];
+      const v = views[Math.min(frame, views.length - 1)];
       const tx = Math.tan((v.hfov / 2) * DEG);
       const cam = new THREE.PerspectiveCamera((2 * Math.atan((tx * height) / width)) / DEG, width / height, 0.05, FAR);
       const place = v.place ?? 0;
@@ -53,7 +53,7 @@ export const Survey: React.FC<SurveyProps> = ({ allowSoftwareGpu, debug }) => {
       continueRender(handle);
     })().catch((err) => cancelRender(err));
     return () => continueRender(handle);
-  }, [frame, width, height, initHandle, allowSoftwareGpu]);
+  }, [frame, width, height, initHandle, allowSoftwareGpu, views]);
 
   return (
     <AbsoluteFill style={{ backgroundColor: "black" }}>

@@ -1264,3 +1264,244 @@ else:
         AddTests.batch(self, dict(SIGN, name=name))
         self.assertEqual(self.read()["objects"][0]["name"], name)
         self.assertIn(name, self.cli("find", name))
+
+
+class ModelTests(Survey):
+    # The model CLI and its worker need the project's modules on disk.
+    run_tool = Project.process
+
+    def cli(self, *args, fail=False):
+        return self.run_tool("tools/objects.py", *args, fail=fail)
+
+    def script(self, body):
+        self.run_tool("-c", "import sys; sys.path.insert(0,'tools'); import objects as o, numpy as np\n" + body)
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(SPLAT_ENGINES=str(self.root/"store"),
+                        SPLAT_SEGMENT_WORKER=str(ROOT/"tools/tests/fake_segment_worker.py"))
+        shutil.copytree(ROOT/"core/tools/segment", self.root/"tools/segment")
+        for name in ("objects_model.py", "objects_lift.py", "scanin.py"):
+            shutil.copy2(ROOT/"core/tools"/name, self.root/"tools")
+        self.views(dict(x=0, z=0, h=1, yaw=0, pitch=0, hfov=84))
+        self.model = self.root/"tools/out/objects/model.json"
+        ply(self.scan, np.vstack([rectangle([2, v, 1], [0, .3, .3], 0, BLUE) for v in (-.5, .5)]))
+
+    def run_model(self):
+        return self.run_tool("tools/objects_model.py", "run", "--words", "chair, green sign")
+
+    def test_offline_default(self):
+        for name in ("Survey.tsx", "Composition.tsx"):
+            shutil.copyfile(ROOT/"adapters/remotion/src"/name, self.root/"src"/name)
+        self.script("""
+import objects_model as m
+from unittest.mock import patch
+assert m.drawing(o.ROOT, 'auto') == 'renderer'
+with patch.object(m, 'render', side_effect=AssertionError('unexpected render')):
+    m.main(['run'])
+assert o.json.loads((o.ROOT/'tools/out/objects/model/job.json').read_bytes())['draw'] == 'cpu'
+""")
+        self.assertIn("network", self.run_tool("tools/objects_model.py", "run", "--help"))
+        self.assertIn("renderer", self.run_tool("tools/objects_model.py", "run", "--help"))
+
+    def test_cards_follow_saved_cells(self):
+        self.run_model()
+        self.script("""
+import objects_model as m
+from PIL import Image
+folder = o.ROOT/'tools/out/objects/model'
+data = o.json.loads(folder.with_suffix('.json').read_bytes())
+c, other = data['candidates']
+cameras = m.room_views(o.json.loads((folder/'views.json').read_bytes()), data['frame'])
+def tile():
+    m.cards(folder, [c], o, cameras)
+    with Image.open(folder/'card-1.jpg') as picture:
+        return np.array(picture)[:190,:500]
+original = tile()
+c['masks'] = other['masks']
+assert np.array_equal(original, tile())
+picture = np.full((810,1440,3), 30, 'u1')
+picture[:,:720,2] = 220
+Image.fromarray(picture).save(folder/'view-00.png')
+left = tile()
+c['shape'] = other['shape']
+right = tile()
+assert left[:,:,2].mean() > right[:,:,2].mean() + 15
+assert ((left[:,:,0] > 130) & (left[:,:,1] > 100)).sum() > 100
+""")
+
+    def test_shared_card_depth(self):
+        self.run_model()
+        self.script("""
+import objects_model as m
+from unittest.mock import patch
+folder = o.ROOT/'tools/out/objects/model'
+candidates = o.json.loads(folder.with_suffix('.json').read_bytes())['candidates']
+cameras = o.json.loads((folder/'job.json').read_bytes())['views']
+with patch.object(m,'depth',wraps=m.depth) as read:
+    m.cards(folder, candidates, o, cameras)
+    assert read.call_count == 1, read.call_count
+""")
+
+    def test_model_view_confidence(self):
+        self.run_model()
+        self.script("""
+path = o.ROOT/'tools/out/objects/model.json'
+data = o.json.loads(path.read_bytes())
+c = data['candidates'][0]
+mask, = c['masks']
+c['masks'] += [dict(mask, view=i, camera=dict(mask['camera'], x=i/100)) for i in range(1,10)]
+c['views'] = 10
+o.atomic(path, data)
+o.atomic(path.with_suffix('.stamp'), dict(scan=o.place_record(0)['scan'], digest=o.digest(data)))
+""")
+        text = self.batch(dict(m=1, name="panel"))
+        entry, = self.read()["objects"]
+        self.assertEqual(entry["model"]["views"], 10)
+        self.assertGreater(entry["confidence"]["score"], .6)
+        for output in (text, self.cli("list")):
+            self.assertIn("10 views", output)
+            self.assertIn(f"{entry['confidence']['score']:.2f}", output)
+            self.assertNotIn("seen once", output)
+        self.batch(dict(id="panel", replace=dict(m=2)))
+        self.assertIn("seen once", self.cli("list"))
+        self.batch(dict(id="panel", grow=dict(m=1)))
+        self.assertNotIn("seen once", self.cli("list"))
+
+    def test_run_sweeps_abandoned_work_only(self):
+        folder = self.model.with_suffix("")
+        old = folder/"tmp12345678"
+        old.mkdir(parents=True)
+        self.write(old/"job.json", dict(mode="run", weights=str(self.root/"store/segment-1/weights"),
+                                        views=[{}], draw="cpu", low=False, prompts=[], place=0))
+        self.write(old/"views.json", [{}])
+        fresh = folder/"run.part-a_b12345"
+        fresh.mkdir()
+        unrelated = folder/"tmpabcdefgh"
+        unrelated.mkdir()
+        (unrelated/"note").touch()
+        (folder/"run.part-almost").mkdir()
+        self.run_model()
+        self.assertFalse(old.exists() or fresh.exists())
+        self.assertTrue((unrelated/"note").exists() and (folder/"run.part-almost").is_dir())
+
+    def batch(self, *items, fail=False):
+        self.write("batch.json", items)
+        return self.cli("add", "--batch", "batch.json", fail=fail)
+
+    def test_unmodified_without_model(self):
+        # Output and bytes from the reviewed inventory on main, without the model hooks.
+        import hashlib
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1], [.4, .2, .5], 0, BLUE))
+        self.propose()
+        self.assertEqual(self.output, "1  0.40x0.20x0.50m 0.00,0.00,1.00 #2642d1\n"
+                         "Suggestions only. This misses most objects (found 14 of 52 in trials): mark the rest.\n"
+                         "? marks a shape warning, not how likely a group is to be an object.\n"
+                         "dropped 0 faint splats, 0 tiny groups, 0 over cap\n1 total\n")
+        self.assertEqual(self.batch(dict(n=1, name="bench")), "1 bench  score 0.60 seen once\n"
+                         "Confidence is position, coverage and warnings, not the odds it is an object. ? review.\n")
+        files = self.path, self.file, self.root/"src/objects/bench.json"
+        self.assertEqual([hashlib.sha256(p.read_bytes()).hexdigest() for p in files],
+                         ["a4d91cd07d6c63efc5148b5ac8c4afb260c6aab1576e2034f253d978e85bfd37",
+                          "e409445ae324d1c4ee37db24a0dec85859a03002051599e186866bf995b5f01a",
+                          "e1bad818b8c524dea9b1a20ad07da825d8e78bae923424f984b235b435670708"])
+
+    def test_private_run_cards_and_labels(self):
+        from PIL import Image
+        for name in ["survey-review.json", "survey_views.json"]:
+            self.write("tools/out/"+name, [])
+        files = [self.scan, self.root/"src/generated/survey.json", self.root/"tools/out/survey-review.json",
+                 self.root/"tools/out/survey_views.json"]
+        before = [f.read_bytes() for f in files]
+        output = self.run_model()
+        self.assertEqual(before, [f.read_bytes() for f in files])
+        self.assertFalse(self.file.exists())
+        self.assertIn('m1 "sign"', output)
+        self.assertNotIn("../x", output)
+        candidates = self.read(self.model)["candidates"]
+        self.assertEqual([c["suggested"] for c in candidates], ["sign", "person"])
+        self.assertEqual(candidates[1]["kind"], "person")
+        sheets = list((self.model.parent/"model").glob("card-*.jpg"))
+        self.assertEqual(len(sheets), 2)
+        for sheet in sheets:
+            with Image.open(sheet) as image:
+                self.assertEqual(image.size, (1500, 1200))
+        self.assertIn("word", self.run_tool("tools/objects_model.py", "run", "--words", "../x", fail=True))
+
+    def test_accept_join_and_moved_scale(self):
+        self.run_model()
+        self.assertIn("name", self.batch(dict(m=1), fail=True))
+        self.batch(dict(m=[1, 2], name="pair", words=["panel"]))
+        entry, = self.read()["objects"]
+        self.assertEqual(entry["from"], "agent+model+scan")
+        self.assertGreater(entry["size"][0], 1)
+        self.assertEqual(entry["confidence"]["position"], .6)
+        path = self.root/entry["model"]["masks"]["file"]
+        masks = self.read(path)
+        self.assertEqual(len(masks["masks"]), 2)
+        self.cfg["scale"] = 2
+        self.write("src/scene.json", self.cfg)
+        self.assertIn("1 moved", self.cli("check"))
+        self.assertEqual(self.read(path), masks)
+        self.assertAlmostEqual(self.read()["objects"][0]["at"]["room"][0], 4)
+        path.unlink()
+        self.cli("check")
+
+    def test_grow_replace_confirm_stale(self):
+        self.run_model()
+        self.batch(dict(m=1, name="gate"))
+        first, = self.read()["objects"]
+        self.assertIn("listed as gate", self.run_model())
+        for action in ("grow", "replace"):
+            self.cli("confirm", "gate", "--by", "user", "--said", "yes")
+            change = {"id":"gate", action:{"m":2}}
+            self.assertIn("said", self.batch(change, fail=True))
+            self.batch(dict(change, said="please change it"))
+            e, = self.read()["objects"]
+            self.assertEqual((e["key"], e["number"]), (first["key"], first["number"]))
+            self.assertIsNone(e["confirmed"])
+            self.assertEqual(e["size"][0] > 1, action == "grow")
+        self.cfg["scale"] = 2
+        self.write("src/scene.json", self.cfg)
+        self.cli("check")
+        self.assertIn("objects_model.py run", self.batch(dict(m=1, name="gate"), fail=True))
+
+    def test_failed_model_write(self):
+        self.run_model()
+        self.batch(dict(m=1, name="gate"))
+        files = self.file, self.root/"src/objects/gate.json", self.root/"src/objects/gate.masks.json"
+        before = [f.read_bytes() for f in files]
+        self.write("batch.json", [dict(id="gate", replace=dict(m=2))])
+        self.script("""
+from unittest.mock import patch
+original = o.atomic
+def fail(path, data):
+    if path == o.FILE:
+        raise OSError('full')
+    original(path,data)
+with patch.object(o,'atomic',fail):
+    try:
+        o.add(o.load(),0,'batch.json')
+    except OSError:
+        pass
+    else:
+        assert False
+""")
+        self.assertEqual(before, [f.read_bytes() for f in files])
+
+    def test_overlap_rows(self):
+        self.script("""
+import objects_model as m
+def shape(start, end):
+    p = np.array([[i*.04, 0, 1] for i in range(start,end)])
+    return o.make_shape(p,dict(id='test',place=0))
+c = dict(shape=shape(0,10),m=1,masks=[])
+listed = [('gate',shape(0,9)),('pole',shape(8,20))]
+groups = [dict(n=i+1,shape=shape(*bounds),standsOn='floor',flags=[])
+          for i,bounds in enumerate([(0,4),(9,20),(30,40)])]
+rest = m.overlaps(o,[c],listed,groups)
+assert c['listed']==['gate'] and c['overlaps']==['pole']
+assert c['covered']==[1] and c['partial']==[2]
+assert [g['n'] for g in rest]==[2,3] and rest[0]['partial']==[1] and not rest[1]['partial']
+""")

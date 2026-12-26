@@ -87,6 +87,9 @@ export const MyComposition = () => {
         width={960}
         height={540}
         defaultProps={{} satisfies SurveyProps}
+        calculateMetadata={({ props }: { props: SurveyProps }) =>
+          props.views?.length ? { durationInFrames: props.views.length, width: 1440, height: 810 } : {}
+        }
       />
     </>
   );

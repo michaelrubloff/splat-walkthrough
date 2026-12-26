@@ -192,7 +192,7 @@ def metadata(doc):
 
 
 @one_writer()
-def save(doc, shapes):
+def save(doc, shapes, masks=None):
     require(getattr(doc, "stamp", None) == file_stamp(),
             "src/objects.json changed meanwhile, nothing saved. Run the command again.")
     metadata(doc)
@@ -216,6 +216,9 @@ def save(doc, shapes):
                 atomic(backup, read_shape(old[key]))
                 backups[path] = backup
             atomic(path, shape)
+            if masks and key in masks:
+                import objects_model
+                objects_model.save_masks(sys.modules[__name__], e, masks[key], backups)
         atomic(FILE, doc)
         doc.stamp = file_stamp()
     except Exception:
@@ -436,6 +439,11 @@ def extent(p, center, size, yaw):
 def score(e):
     conf = e["confidence"]
     flags = e.setdefault("flags", [])
+    if "model" in e and conf["name"] in ("once", "seen"):
+        # Count distinct cameras, including on entries saved before multi-view scoring.
+        conf["name"] = "once" if e["model"]["views"] == 1 else "seen"
+        if conf["name"] == "seen" and "seen once" in flags:
+            flags.remove("seen once")
     if any(c["kind"] == "floor" for c in e.get("cuts", [])):
         e["cuts"] = [c for c in e["cuts"] if c["kind"] != "floor"]
         if not e["cuts"] and "clipped" in flags:
@@ -818,6 +826,7 @@ def batch_jobs(doc, k, items):
     orphans = {e["id"]: e for e in doc["objects"] if e["place"] >= len(scene.DEFS)}
     rec.setdefault("nextNumber", max((e["number"] for e in entries.values()), default=0) + 1)
     cameras, proposals = survey(k), None
+    candidates = None
     jobs = []
 
     def pixels(spec):
@@ -837,7 +846,13 @@ def batch_jobs(doc, k, items):
     for line, item in enumerate(items, 1):
         try:
             require(isinstance(item, dict), "expected object")
-            if set(item) == {"drop"}:
+            if "m" in item or any(isinstance(item.get(a), dict) and "m" in item[a] for a in ("grow", "replace")):
+                import objects_model
+                module = sys.modules[__name__]
+                if candidates is None:
+                    candidates = objects_model.candidates_for(module, k, rec)
+                jobs.append((line, *objects_model.model_job(module, doc, k, entries, item, candidates)))
+            elif set(item) == {"drop"}:
                 key = item["drop"]
                 require(key in entries or key in orphans, "unknown object")
                 e = entries.pop(key, None) or orphans.pop(key)
@@ -884,6 +899,7 @@ def add(doc, k, batch):
     jobs = batch_jobs(doc, k, items)
     cloud = Cloud(k) if any(job[2] != "drop" for job in jobs) else None
     shapes, measured, lines, before = {}, {}, {}, {}
+    masks = {}
     for line, e, action, spec in jobs:
         key = e["id"]
         old = None
@@ -893,10 +909,14 @@ def add(doc, k, batch):
                 shapes.pop(key, None)
                 lines[key] = f"dropped {key}"
                 continue
-            if action in ("cut", "grow", "extend"):
+            if action in ("cut", "grow", "extend", "model-grow", "model-replace"):
                 before.setdefault(key, (e["shape"], e["size"]))
                 old = shapes.get(key) or read_shape(e)
-            if action in ("cut", "grow"):
+            if action.startswith("model-"):
+                import objects_model
+                idx = objects_model.selection(sys.modules[__name__], cloud, e, action, spec, old, masks,
+                                              doc["places"][str(k)]["frame"])
+            elif action in ("cut", "grow"):
                 picked = views.pick(cloud, spec, VOXEL)
                 idx = members(cloud.points, old)
                 if action == "cut":
@@ -929,20 +949,29 @@ def add(doc, k, batch):
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             raise ValueError(f"batch line {line}: {exc}") from exc
     views.best_views(cloud, list(measured.values()))
-    save(doc, shapes)
+    save(doc, shapes, masks)
     limited([line if isinstance(line, str) else description(line, before.get(key))
              for key, line in lines.items()], CONFIDENCE)
 
 
+def model_views(e):
+    if "model" not in e:
+        return ""
+    count = e["model"]["views"]
+    return f" {count} view" + ("" if count == 1 else "s")
+
+
 def description(e, before=None):
+    c = e["confidence"]
+    seen = model_views(e)
     if before:
         shape, size = before
         delta = e["shape"]["cells"] - shape["cells"]
+        detail = f" score {c['score']:.2f}{seen}" if seen else ""
         if shape["digest"] == e["shape"]["digest"]:
-            return f"{e['id']} unchanged"
+            return f"{e['id']} unchanged{detail}"
         change = ",".join(f"{x:+.2f}" for x in np.subtract(e["size"], size))
-        return f"{e['id']} {delta:+d} cells, size change {change}m"
-    c = e["confidence"]
+        return f"{e['id']} {delta:+d} cells, size change {change}m{detail}"
     reasons = ["position"] if c["position"] < DOUBTFUL else []
     if c["score"] < DOUBTFUL and not reasons and not e.get("flags"):
         reasons.append("coverage")
@@ -950,7 +979,7 @@ def description(e, before=None):
         reasons.append("name")
     reasons.extend(e.get("flags", []))
     warning = (" ? " if c["score"] < DOUBTFUL else " ") + ", ".join(reasons)
-    return f"{e['number']} {e['id']}  score {c['score']:.2f}{warning} {cut_text(e)}".rstrip()
+    return f"{e['number']} {e['id']}  score {c['score']:.2f}{seen}{warning} {cut_text(e)}".rstrip()
 
 
 def color_words(rgb):
@@ -1034,7 +1063,7 @@ def ask(doc, args):
         identity = f"{e['id']} {e['name']}"
         if len(identity) > 80:
             identity = f"{e['name']} p{e['place']}#{e['number']}"
-        label = f"{identity} {e['confidence']['score']:.2f}{state}{mark} {warning}".rstrip()
+        label = f"{identity} {e['confidence']['score']:.2f}{model_views(e)}{state}{mark} {warning}".rstrip()
         detail = f" p{e['place']} {pos} {e['colors'][0]['hex']}"
         lines.append(label + detail if len(label + detail) <= 90 else label)
     if args.command == "find":
