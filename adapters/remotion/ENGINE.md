@@ -86,3 +86,7 @@ Choose a new `.mp4` for `--out`. The command refuses existing outputs.
 
 The command runs in the foreground until the video is done, prints the engine's own output and returns its exit status
 if a step fails. Start a long render detached from the terminal or agent session, as with the film's own render command.
+From the project folder, with the program and its arguments in place of `<program>` and `<arguments>`:
+
+    Start-Process <program> '<arguments>' -WindowStyle Hidden -RedirectStandardOutput tools/out/render.log -RedirectStandardError tools/out/render.err.log   # Windows, PowerShell
+    nohup <program> <arguments> > tools/out/render.log 2>&1 &                            # macOS and Linux

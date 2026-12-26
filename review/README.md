@@ -84,6 +84,27 @@ The export also carries the window's open effect drafts (see `drafts` in the fil
 
 Builds the film document from the project's TypeScript modules, writes it to a temporary file beside `<project>/review/out/film.json` (or `--out <file>`) and renames it into place. Prints one summary line with frame count, duration, move mode, timeline row count, output path and elapsed milliseconds.
 
+### Make a folder that shows the film (`pack`)
+
+```
+node <skill>/review/review.mts pack [project] --out <new folder> --credit "<text>" --license "<text>" [--scan <file.spz|.ply>] [--looks a,b] [--title "<text>"]
+```
+
+Writes a folder with a small viewer page: play, scrub, and one button for each look in `src/looks`, with **As scanned** first. Nothing in it can be edited, it calls no AI, and nothing is uploaded. `node serve.mjs` in the folder opens it on this computer. A page opened by double-click cannot read a scan, so it needs that or another web server.
+
+| Option | What it does |
+|---|---|
+| `--out` | A new or empty folder outside the project. A link into the project counts as inside. |
+| `--credit`, `--license` | Required, and shown on the page. The folder holds the scan, so the scan's license applies to it. |
+| `--scan` | Ships another form of the same scan, for example an SPZ, which is about a tenth of the size. Default: `public/scene.ply`. |
+| `--looks` | Only these looks, in the film's order. Default: every look without a problem. |
+| `--title` | The page's heading. The project's own name is never used. |
+
+- **What leaves the project:** the camera's path, the effects, the background, and each look's name and note. The project's name, subjects, notes, drafts, brand and paths stay behind. `pack.json` lists every file with its size and SHA-256.
+- **What is refused:** films with graphics, portals, morphs, fog, a gathered word, several places or a sky that is not a PLY, PlayCanvas and Spark projects, and projects with an older engine.
+- **Address:** `?look=<id>&t=<seconds>` opens a look at a time. Keys: `Space`, the arrows (with `Shift`, one second), and `L` for the next look.
+- The page starts at 720p and offers 1080p. Without WebGPU it uses the slower way and says so.
+
 ### Exchange the walk with another program (`exchange`)
 
 ```
@@ -170,7 +191,7 @@ Each choice uses the frame size for the project's `SHAPE` (`core/src/shape.ts`),
 
 ### Estimates and machine check
 
-Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory, system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
+Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory; on Windows without `nvidia-smi`, from the registry, which may name a card that has been removed and cannot tell how much of a card's memory is free, so a size from the registry can mark a render tight but never blocks it; system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
 
 - **Expected time:** total wall-clock time including start-up (scan load plus frames times a fixed per-frame cost and a pixel-scaled cost, scaled by splat count above 8M and concurrency), shown as a readable range from the first source available:
   1. Earlier render of the same choice on the same GPU in `review/out/render-history.json`, calibrated through the shared model (plus or minus 25%).

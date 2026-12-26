@@ -272,6 +272,9 @@ tools/scanin.py                     used by new_scan.py and addplace.py, not run
                                     compressed PLY, SPZ, SOG, .splat, .ksplat, LCC and LCC2 to a standard PLY beside the
                                     project. First use downloads splat-transform (about 250 MB, in ~/splat-engines).
                                     .ksplat, LCC and LCC2 are untested on real captures
+tools/previewscan.py [--splats n]   a reduced copy of a big scan (at most 3,000,000 splats) in review/out/preview-scans/, for
+                                    a small computer. A preview only: nothing renders or measures from it, and the review
+                                    window cannot open it yet. --check says whether it is current
 tools/scene.py                      scene access and one decoded splat array per capture in ~/splat-cache
 tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
@@ -354,7 +357,8 @@ tools/bandcmp.py a b lo hi t ...    a frequency band's level in two soundtracks 
 ```
 tools/share.py <master> <out>       picture-only share copy under 30 MiB
 tools/prio.py -- <command>          runs a render with its processes at above-normal priority on Windows ([win-prio]);
-                                    the render scripts use it themselves, a hand-typed Remotion render is prefixed with it
+                                    the render scripts use it themselves, a hand-typed Remotion render is prefixed with it.
+                                    The computer does not sleep by itself while it runs (Windows and macOS)
 tools/ff.py                         shared by the scripts that run ffmpeg and the engines (share, mixvo, mixbed, the
                                     render scripts): no shell in between, so they run on Windows, macOS and Linux.
                                     Which ffmpeg: SPLAT_FFMPEG, else the skill's projects.local.md `ffmpeg:` line,
