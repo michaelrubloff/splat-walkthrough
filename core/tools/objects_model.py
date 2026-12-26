@@ -588,7 +588,7 @@ def render(root, folder, views):
 
 
 def pictures(root, folder, views, draw):
-    notice = " Requires the renderer's own network access." if draw == "renderer" else ""
+    notice = " In a project with older engine files the renderer fetches fonts from the network." if draw == "renderer" else ""
     print(f"{len(views)} model views, drawing with {draw}.{notice}", flush=True)
     (folder/"views.json").write_bytes((json.dumps(views, allow_nan=False)+"\n").encode())
     if draw == "renderer":
@@ -1079,8 +1079,8 @@ def main(argv=None):
             cmd.add_argument("--at", action="append", default=[])
             cmd.add_argument("--words")
             cmd.add_argument("--draw", choices=("cpu", "renderer", "auto"), default="cpu",
-                             help="CPU draws offline (default, also auto). The renderer requires "
-                                  "its own network access for fonts.")
+                             help="CPU draws offline (default, also auto). The renderer needs the "
+                                  "network only in a project with older engine files.")
     argv = list(sys.argv[1:] if argv is None else argv)
     for i in reversed(range(len(argv)-1)):
         if argv[i] == "--at" and argv[i+1].startswith("-"):

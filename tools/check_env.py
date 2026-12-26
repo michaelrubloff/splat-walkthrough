@@ -85,6 +85,7 @@ def check_packages(voice, project):
     for f in files:
         imps = imports_of(f)
         local = {p.stem for p in f.parent.glob("*.py")}
+        local.update(p.parent.name for p in f.parent.glob("*/__init__.py"))  # a package beside the tool, like paritylib
         if f.parent == SKILL / "tools":
             local.update(core)  # new_scan imports the skill's scanin, even when checking an older project.
         if any(top in VOICE_MODULES for _, top in imps) != voice:

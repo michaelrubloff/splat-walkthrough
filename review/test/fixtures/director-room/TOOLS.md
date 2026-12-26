@@ -322,7 +322,7 @@ tools/objects_model.py install [--store folder]  optional NVIDIA trial, about 4 
 tools/objects_model.py status | remove [--apply]  inspect or remove the optional environment
 tools/objects_model.py run [--place name] [--at U,V,h] [--words "kiosk, cart"] [--draw renderer]
 CPU drawing is the default. It runs offline and scored about the same on both test scans. Inference still needs NVIDIA.
-Only --draw renderer opts into Remotion and requires its own network access for fonts. Legacy --draw auto uses CPU.
+Only --draw renderer opts into Remotion. It needs the network only in a project with older engine files. Legacy --draw auto uses CPU.
 Review tools/out/objects/model/card-1.jpg and card-2.jpg. Pink shows the saved cells visible in that view.
 The cell count shows visible versus total saved cells. Names are hints.
 Accept with [{"m":1,"name":"gate"}].
