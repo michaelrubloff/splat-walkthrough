@@ -3,7 +3,7 @@ import { constants, copyFileSync, linkSync, mkdirSync, readFileSync, realpathSyn
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type * as TS from "typescript";
-import type { EditOp, EntryRef, FilmFile, FilmSources, JsonValue } from "./filmEdit-types.ts";
+import type { EditOp, EntryRef, FilmFile, FilmSources, JsonValue, WalkOp, WalkRef } from "./filmEdit-types.ts";
 
 const ts: typeof TS = createRequire(import.meta.url)("typescript");
 const blocking = "src/blocking.ts";
@@ -234,7 +234,7 @@ function literal(expr: TS.Expression): JsonValue {
   return refuse("The entry contains a nonliteral value.");
 }
 
-function listEntry(file: TS.SourceFile, ref: Exclude<EntryRef, { list: "SCENE" }>) {
+function listEntry(file: TS.SourceFile, ref: Exclude<EntryRef, { list: "SCENE" }> | Extract<WalkRef, { list: "PATH" }>) {
   let array = exportedConst(file, ref.list).value;
   if (ref.list === "GFX") {
     const items = fields(array).get("items");
@@ -245,7 +245,7 @@ function listEntry(file: TS.SourceFile, ref: Exclude<EntryRef, { list: "SCENE" }
   return { array, item: element(array, ref.index) };
 }
 
-export function filesFor(sources: FilmSources, ref: EntryRef): FilmFile[] {
+export function filesFor(sources: FilmSources, ref: EntryRef | WalkRef): FilmFile[] {
   if (ref.list === "SCENE") return [scene];
   if (ref.list !== "GFX") return [blocking];
   const { item } = listEntry(parse(sources, gfx), ref);
@@ -394,17 +394,51 @@ function checkUses(file: TS.SourceFile, names: string[], allowed: TS.Node[]) {
   visit(file);
 }
 
-function editSources(sources: FilmSources, op: EditOp): { sources: FilmSources; label: string } {
-  const ref = op.ref;
-  if (ref.list === "SCENE") {
-    const file = parse(sources, scene);
-    const stmt = file.statements[0];
-    if (ref.key !== "theme" || !stmt || !ts.isExpressionStatement(stmt)) refuse("Cannot locate the film theme.");
-    const change: Exclude<EditOp, { op: "delete" }> = op.op === "delete" ? { op: "unset", ref, path: [] } : op;
-    const result = editValue(file, stmt.expression, [ref.key, ...change.path], change, "scene");
-    return { sources: { ...sources, [scene]: result.text }, label: result.label };
-  }
+const isWalk = (ref: EntryRef | WalkRef): ref is WalkRef => ref.list === "PATH" || ref.list === "SUBJ";
+const isWalkOp = (op: EditOp | WalkOp): op is WalkOp => isWalk(op.ref);
 
+/** The node that holds a number of PATH or SUBJ, or the waypoint a missing `speed` can be added to. */
+function walkNumber(file: TS.SourceFile, ref: WalkRef, key: unknown): { node: TS.Expression } | { addTo: TS.ObjectLiteralExpression } {
+  if (ref.list === "PATH") {
+    if (key !== "u" && key !== "v" && key !== "dwell" && key !== "speed") refuse("A waypoint has no such number.");
+    const entry = unwrap(listEntry(file, ref).item);
+    const prop = fields(entry).get(key);
+    if (prop) return { node: unwrap(prop.initializer) };
+    if (key === "speed") return { addTo: entry as TS.ObjectLiteralExpression };
+    refuse(key === "dwell" ? "A dwell here would be a new stop and renumber the others." : `The waypoint has no ${key}.`);
+  }
+  const arg = key === "u" ? 0 : key === "v" ? 1 : key === "y" ? 2 : refuse("A subject has no such number.");
+  const prop = fields(exportedConst(file, "SUBJ").value).get(ref.name);
+  if (!prop) refuse("Cannot locate this subject.");
+  const call = unwrap(prop.initializer);
+  // `at` must be the room's own: a function of the film's with that name may order its numbers differently.
+  const roomAt = file.statements.some(s => ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "./room.ts" &&
+    s.importClause?.namedBindings && ts.isNamedImports(s.importClause.namedBindings) &&
+    s.importClause.namedBindings.elements.some(e => e.name.text === "at" && !e.propertyName));
+  if (!roomAt || !ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || call.expression.text !== "at" ||
+      call.arguments.length !== 3 || call.arguments.some(ts.isSpreadElement)) refuse("The subject is not written as at(u, v, y).");
+  return { node: unwrap(call.arguments[arg]) };
+}
+
+function plainNumber(node: TS.Expression): number {
+  const value = literal(node);
+  return typeof value === "number" ? value : refuse("The entry contains a value that is not a number.");
+}
+
+function editWalk(sources: FilmSources, op: WalkOp): { sources: FilmSources; label: string } {
+  if (op.op !== "set" || op.path.length !== 1 || typeof op.value !== "number" || !Number.isFinite(op.value)) refuse("Set one number of the walk at a time.");
+  const file = parse(sources, blocking);
+  const key = op.path[0];
+  const target = walkNumber(file, op.ref, key);
+  const next = JSON.stringify(op.value);
+  const old = "node" in target ? String(plainNumber(target.node)) : "unset";
+  const changes = "node" in target ? [replace(target.node.getStart(file), target.node.end, next)] : insertField(file, target.addTo, key, next);
+  const subject = op.ref.list === "PATH" ? `PATH[${op.ref.index}]` : op.ref.name;
+  return { sources: { ...sources, [blocking]: splice(file, changes) }, label: `${subject} ${key} ${old} \u2192 ${next}` };
+}
+
+/** The entry an edit of `ref` changes, checked as the edit checks it: all of it written out, and a graphic still under its name. */
+function locate(sources: FilmSources, ref: Exclude<EntryRef, { list: "SCENE" }>) {
   const listFile = parse(sources, ref.list === "GFX" ? gfx : blocking);
   const { array, item } = listEntry(listFile, ref);
   let file = listFile;
@@ -421,6 +455,38 @@ function editSources(sources: FilmSources, op: EditOp): { sources: FilmSources; 
   const record = value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
   if (ref.list === "GFX" && (typeof record?.name !== "string" || record.name !== ref.name)) refuse("The graphic name has changed.");
   const subject = ref.list === "GFX" ? ref.name : typeof record?.kind === "string" ? record.kind : `${ref.list}[${ref.index}]`;
+  return { listFile, array, item, file, entry, named, value, subject };
+}
+
+/** The number an edit of `path` would replace, null when nothing is written there, or why the edit would be refused. */
+export function readLiteral(sources: FilmSources, ref: Exclude<EntryRef, { list: "SCENE" }> | WalkRef, path: (string | number)[]): { value: number | null } | { why: string } {
+  try {
+    if (isWalk(ref)) {
+      const target = walkNumber(parse(sources, blocking), ref, path[0]);
+      return { value: "node" in target ? plainNumber(target.node) : null };
+    }
+    let value: JsonValue | undefined = locate(sources, ref).value;
+    for (const key of path) value = value && typeof value === "object" && Object.hasOwn(value, key) ? Reflect.get(value, key) as JsonValue : undefined;
+    return { value: value === undefined ? null : typeof value === "number" ? value : refuse("The entry contains a value that is not a number.") };
+  } catch (err) {
+    if (err instanceof EditRefusedError) return { why: err.message };
+    throw err;
+  }
+}
+
+function editSources(sources: FilmSources, op: EditOp | WalkOp): { sources: FilmSources; label: string } {
+  if (isWalkOp(op)) return editWalk(sources, op);
+  const ref = op.ref;
+  if (ref.list === "SCENE") {
+    const file = parse(sources, scene);
+    const stmt = file.statements[0];
+    if (ref.key !== "theme" || !stmt || !ts.isExpressionStatement(stmt)) refuse("Cannot locate the film theme.");
+    const change: Exclude<EditOp, { op: "delete" }> = op.op === "delete" ? { op: "unset", ref, path: [] } : op;
+    const result = editValue(file, stmt.expression, [ref.key, ...change.path], change, "scene");
+    return { sources: { ...sources, [scene]: result.text }, label: result.label };
+  }
+
+  const { listFile, array, item, file, entry, named, subject } = locate(sources, ref);
   if (op.op !== "delete") {
     const result = editValue(file, entry, op.path, op, subject);
     return { sources: { ...sources, [file.fileName]: result.text }, label: result.label };
@@ -447,7 +513,7 @@ function editSources(sources: FilmSources, op: EditOp): { sources: FilmSources; 
   return { sources: next, label: `delete ${subject}` };
 }
 
-export function applyToSources(sources: FilmSources, op: EditOp): { sources: FilmSources; label: string } {
+export function applyToSources(sources: FilmSources, op: EditOp | WalkOp): { sources: FilmSources; label: string } {
   const result = editSources(sources, op);
   for (const file of filmFiles) {
     if (result.sources[file] !== sources[file]) parse(result.sources, file);
@@ -456,7 +522,7 @@ export function applyToSources(sources: FilmSources, op: EditOp): { sources: Fil
 }
 
 /** One edit, or several applied together: all on the in-memory sources, one write per file, one compare-and-swap. */
-export function applyEdit(projectDir: string, edit: EditOp | EditOp[], base: Partial<Record<FilmFile, string>>): {
+export function applyEdit(projectDir: string, edit: EditOp | WalkOp | (EditOp | WalkOp)[], base: Partial<Record<FilmFile, string>>): {
   versions: Record<FilmFile, string>; label: string; files: FilmFile[];
 } {
   const ops = Array.isArray(edit) ? edit : [edit];

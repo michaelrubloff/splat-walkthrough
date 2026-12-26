@@ -1,0 +1,10 @@
+{
+  "format": "splat-walkthrough-template",
+  "version": 1,
+  "id": "look-reveal",
+  "name": "The look arrives on camera, at the shot's beat",
+  "look": "required",
+  "when": "beat",
+  "seconds": { "min": 8, "max": 20 },
+  "caption": "{place}: {look}. An altered view of a real scan. {credit}"
+}

@@ -1,11 +1,14 @@
-import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
+import type { BladeItem, BoardItem, FestoonItem, LanternItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_DEFAULTS, BOARD_DIMS, BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_STANDOFF, boardCap, boardCheck, boardGrid, boardSpan } from "./boardPlan.ts";
 import { BLADE_CLEAR, BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
+import { DRESSING_HEADROOM } from "./dressing.ts";
+import { FESTOON_DESIGN_IDS, FESTOON_SAG, festoonCheck, festoonLayout, festoonSag, festoonSpan } from "./festoonPlan.ts";
+import { LANTERN_DESIGN_IDS, LANTERN_DROP, LANTERN_SIZE, lanternCheck, lanternDefaults, lanternLayout } from "./lanternPlan.ts";
 import { labelCapShare, labelMaxW, labelSize } from "./labelSize.ts";
 import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { paintSize } from "./paintPlan.ts";
-import { PYLON_ARROWS, PYLON_CAP_DEFAULT, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
+import { PYLON_ARROWS, PYLON_CAP_DEFAULT, PYLON_CAP_MIN_FIT, PYLON_MAX_LINES, pylonMaxFitCap, pylonProblems } from "./pylonPlan.ts";
 import { screenCheck, screenDesign, screenSpan, SCREEN_DESIGN_IDS, SCREEN_HANG_DROP, SCREEN_LIMITS, SCREEN_STANDOFF, SCREEN_W } from "./screenPlan.ts";
 import { readingCap, readWarning, SIGN_CAP_SHARE, SIGN_MAX_CAP, signCapHeight, signSize, type Reading } from "./signSize.ts";
 import { tickerCorner, TICKER_CLEAR, tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
@@ -19,7 +22,12 @@ export function noHangAt({ u, v }: UV, wallOption: boolean) {
 /** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
  * NOT_FROM_NOTE). */
 export type FromNoteKind = "arrow" | "route" | "paint" | "dimension" | "title"
-  | "sign" | "label" | "ticker" | "neon" | "board" | "blade" | "pylon" | "marquee" | "screen";
+  | "sign" | "label" | "ticker" | "neon" | "board" | "blade" | "pylon" | "marquee" | "screen" | "festoon" | "lantern";
+/** What tools/spanclear.py measured between a festoon's two ends: see its docstring. */
+export type SpanFit = {
+  held: [number, number]; hits: { what: "cable" | "bulbs"; from: number; to: number }[];
+  floor: number | null; unmeasured: number; samples: number; sag: number;
+};
 export type RecipeInput = {
   name: string;
   t0: number;
@@ -30,10 +38,15 @@ export type RecipeInput = {
   viewer?: { u: number; v: number; hFov: number; read?: number; width?: number };
   wall?: WallFit; // the wall fitted at `at` (tools/wallat.py), for a recipe that measures "wall" (or "ends")
   endWall?: WallFit; // a recipe that measures "ends": the wall fitted at `end`, where wallat finds one
-  mount?: "wall" | "hang"; // a board or a screen: where it goes (gfx-add picks it from the measured wall or underside, or --mount)
+  walls?: [UV | null, UV | null]; // a festoon: the measured wall normal at each end, where it can take a plate
+  span?: SpanFit; // a festoon: what was measured between its ends
+  mount?: "wall" | "hang"; // a board, a screen or a lantern: where it goes (gfx-add picks it from the measured wall or underside, or --mount)
   src?: string; // a screen: its clip's folder in public/screens/ (gfx-add --src extracts it there, named after the piece)
+  source?: P3; // a gathered figure: where its splats come from, the point of --source-note
+  logo?: string; // a figure's logo in public/logos/ (gfx-add --logo copies it there, named after the piece)
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
+  groundUnmeasured?: boolean; // true when an unposted label took the walk floor because the ground was not measured
   underside?: number;
   // A rebuild keeps the fitted fields in sized. A board changing designs needs a new grid and scale.
   rebuild?: boolean;
@@ -176,6 +189,8 @@ function signWanted(input: RecipeInput, at: UV) {
   const reading = readingOf(input, at);
   return reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : SIGN_DEFAULT_H * SIGN_CAP_SHARE;
 }
+/** The level surface spanclear found is at the string's own height: a floor it lies on, or a ceiling it is pinned to. */
+const liesOn = ({ from, to }: Pick<FestoonItem, "from" | "to">, floor: number) => Math.min(from.y, to.y) - floor < 0.3;
 /** A hung sign's tallest plate that keeps its bottom 2.1 m over the floor (to the mm); Infinity unmeasured. */
 function signRoom(input: RecipeInput | undefined) {
   if (!input || !Number.isFinite(input.underside) || !Number.isFinite(input.ground)) return Infinity;
@@ -200,7 +215,7 @@ function saveDimensions(defaults: Record<string, number | undefined>) {
 const savePlate = saveDimensions({ w: undefined, h: undefined });
 
 /** Offer the current reading's fit only for dimensions that are still under the recipe's control. */
-function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, unknown>) {
+function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, unknown>, reason?: string) {
   const edits: string[] = [];
   let significant = false;
   for (const [field, value] of Object.entries(fit)) {
@@ -212,7 +227,7 @@ function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fi
   }
   if (!significant) return [];
   if (input.appliedFocusTiming) return ["The current reading would choose a different size. Kept the geometry used to verify the suggested focus window."];
-  return [`Warning - kept the saved size. The current reading would choose a different size. To apply it, use ${edits.join(" ")}`];
+  return [`Warning - kept the saved size. ${reason ?? "The current reading would choose a different size."} To apply it, use ${edits.join(" ")}`];
 }
 
 /** Run the same recipe at the new reading to get its suggested dimensions, including any unwritten defaults. */
@@ -227,7 +242,9 @@ function freshReadingWarning(recipe: Recipe, item: Record<string, unknown>, inpu
     if (typeof w === "number" && typeof fit.out === "number") fit.out = Math.max(fit.out, w + BLADE_CLEAR);
     if (typeof out === "number" && typeof fit.w === "number") fit.w = Math.min(fit.w, out - BLADE_CLEAR);
   }
-  return readingFitWarning(input, item, fit);
+  const reason = recipe.kind === "pylon" && (input.set?.lines !== undefined || input.set?.arrows !== undefined) && typeof fit.cap === "number"
+    ? `The words now fit at ${fit.cap} m capitals.` : undefined;
+  return readingFitWarning(input, item, fit, reason);
 }
 
 const hungOver = (item: BoardItem, input: RecipeInput | undefined) =>
@@ -246,8 +263,15 @@ function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), headroom: room < most };
 }
 
-function boardFitScale(reach: ReturnType<typeof boardReach>, reading: Reading) {
-  return reach.cap > 0 ? Math.max(1, Math.min(reach.most, upCm(needed(reading) / reach.cap))) : 1;
+function boardFitScale(item: BoardItem, input: RecipeInput | undefined, reading: Reading, shrinkHung: boolean) {
+  const reach = boardReach(item, input);
+  const grown = reach.cap > 0 ? Math.max(1, Math.min(reach.most, upCm(needed(reading) / reach.cap))) : 1;
+  if (!shrinkHung || item.mount !== "hang" || !(reach.cap > 0)) return grown;
+  const unitW = boardSpan(item, 1).w;
+  if (unitW * grown <= BOARD_HUNG_W + 1e-9) return grown;
+  const narrow = downCm(BOARD_HUNG_W / unitW);
+  if (narrow >= BOARD_SCALE_RANGE[0] && reach.cap * narrow >= needed(reading) - 1e-9) return narrow;
+  return grown;
 }
 
 /** m: a hung board wider than this warns (it stays as built): over a walk, it reads as a bar across the frame. */
@@ -547,6 +571,10 @@ const recipes = {
       if (text.length > 2) throw new Error(`${input.name} takes one or two lines of text, not ${text.length}`);
       const design = input.set?.design ?? input.design;
       const post = input.post === true || design === "placard";
+      const wantsPost = post || (input.set?.post !== undefined && input.set.post !== false);
+      if (input.groundUnmeasured && wantsPost) {
+        throw new Error(`${input.name} has no measured ground (it was saved without a post): rerun its note with --design placard or --post, or pass --ground <m>`);
+      }
       // The plate sits 0.5 m from the pin toward where the walker stands, and a quarter meter above it.
       const du = faceToward.u - at.u, dv = faceToward.v - at.v, away = Math.hypot(du, dv) || 1;
       const [first, second] = text;
@@ -700,10 +728,35 @@ const recipes = {
       // A blank line is dropped with its arrow.
       const kept = text.map((line, i) => ({ line: line.trim(), arrow: arrows[i] })).filter(row => row.line);
       const reading = readingOf(input, input.anchor);
-      const cap = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : undefined;
+      const lines = kept.map(row => row.line);
+      const keptArrows = arrows.length ? kept.flatMap(row => row.arrow === undefined ? [] : [row.arrow]) : undefined;
+      let cap = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : undefined;
+      // On the first write, if the words do not fit at 0.18 m capitals, shrink down to 24 px where read (never under 0.10 m).
+      if (reading && cap !== undefined && !input.rebuild && input.sized?.cap === undefined && input.set?.cap === undefined) {
+        const draftLines = Array.isArray(input.set?.lines) && input.set.lines.length > 0
+          && input.set.lines.every((l): l is string => typeof l === "string" && l.trim().length > 0)
+          ? input.set.lines : lines;
+        const hasSetArrows = input.set !== undefined && "arrows" in input.set;
+        const draftArrows = !hasSetArrows ? keptArrows
+          : Array.isArray(input.set?.arrows) && input.set.arrows.every(a => (PYLON_ARROWS as readonly unknown[]).includes(a))
+            ? (input.set.arrows as PylonItem["arrows"]) : undefined;
+        const draft = {
+          kind: "pylon" as const, name: input.name, t0: input.t0,
+          design: (input.set?.design ?? input.design) as PylonItem["design"],
+          h: typeof input.set?.h === "number" ? input.set.h : undefined,
+          at: input.anchor, ground: input.ground, faceToward, lines: draftLines,
+          ...(draftArrows ? { arrows: draftArrows as PylonItem["arrows"] } : {}),
+          cap,
+        };
+        if (pylonProblems(draft).length) {
+          const fit = Math.floor(Math.min(cap, pylonMaxFitCap(draft)) * 1000 + 1e-9) / 1000;
+          const minCap = Math.max(PYLON_CAP_MIN_FIT, needed(reading));
+          if (fit >= minCap - 1e-9 && pylonProblems({ ...draft, cap: fit }).length === 0) cap = fit;
+        }
+      }
       return buildItem("pylon", input, {
-        at: input.anchor, ground: input.ground, faceToward, lines: kept.map(row => row.line),
-        ...(arrows.length ? { arrows: kept.flatMap(row => row.arrow === undefined ? [] : [row.arrow]) } : {}),
+        at: input.anchor, ground: input.ground, faceToward, lines,
+        ...(keptArrows ? { arrows: keptArrows } : {}),
         ...(cap === undefined ? {} : { cap }),
       });
     },
@@ -863,7 +916,7 @@ const recipes = {
         ? [`hung here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${BOARD_HEADROOM} m a walker passes beneath: `
           + "pin it under something higher, or use --mount wall"] : [];
       const fit = input?.rebuild && input.sized?.scale !== undefined && reading
-        ? readingFitWarning(input, item, { scale: boardFitScale(reach, reading) }) : [];
+        ? readingFitWarning(input, item, { scale: boardFitScale(it, input, reading, true) }) : [];
       const warnings = [...flipsAtT0, ...low, ...hungWidthLine(it)];
       if (fit.length) return [...warnings, ...fit];
       return [...warnings, ...listed(readWarning(boardCap(it), reading, reach.headroom
@@ -909,11 +962,11 @@ const recipes = {
       }
       boardCheck(built.item as unknown as BoardItem); // a message too long for the columns stops here, naming the board and the limit
       // Cells large enough to read (24 px at 1080p) from where it is read: capitals of 0.35 m at most, and hung, its bottom
-      // 2.1 m over the floor.
+      // 2.1 m over the floor (and on the first write, at most 3 m wide when capitals there still reach 24 px).
       const reading = readingOf(input, built.item.at as UV);
       if (reading && built.item.scale === undefined) {
-        const scale = boardFitScale(boardReach(built.item as unknown as BoardItem, input), reading);
-        if (scale > 1) built.item.scale = scale;
+        const scale = boardFitScale(built.item as unknown as BoardItem, input, reading, !input.rebuild && input.sized?.scale === undefined);
+        if (scale !== 1) built.item.scale = scale;
       }
       return built;
     },
@@ -1008,6 +1061,144 @@ const recipes = {
             + "use --mount wall, a smaller w (--set <name>.w=<m>) or a higher spot");
         }
       }
+      return built;
+    },
+  },
+  festoon: {
+    kind: "festoon",
+    fields: {
+      from: "Sets one end: the first note's point on the structure, in room coordinates u and v and world height y.",
+      to: "Sets the other end: the second note's point.",
+      walls: "Sets the direction out of the wall at each end as a room vector, or null. A wall end gets a round plate, any other an eye bolt alone. A note takes them from wallat where it finds a wall the cable meets squarely enough.",
+      sag: "Sets how far the cable hangs under a straight line at its middle, in meters. A note gives 6 % of the run, less (to 2 %) where that keeps the lowest glass 2.1 m over the ground.",
+      every: "Sets the distance between bulbs in meters. Defaults to 0.6, 0.9 or 0.45 by design.",
+      on: "Sets how many seconds after t0 the bulbs start to light, one after another. With t0 0 the string hangs dark from the first frame until then. Without it they light behind the cable as it draws out.",
+      wind: "Sets how much the string sways, from 0 (still) to 1. Defaults to 0.3.",
+      color: "Sets every bulb's glow as #rrggbb. Defaults to warm white by design.",
+    },
+    measures: [], // gfx-add measures the span itself (tools/spanclear.py) and each end's wall
+    needsText: false,
+    usesLine: false,
+    usesEnd: true,
+    selfLit: design => design === undefined || (FESTOON_DESIGN_IDS as readonly string[]).includes(design),
+    sized: (item, input) => input.set?.sag === undefined ? { sag: item.sag } : undefined,
+    warn(item, input) {
+      const it = item as unknown as FestoonItem, span = input?.span;
+      if (!span) return [];
+      const { low, sag, run } = festoonLayout(it), warnings: string[] = [];
+      const things = { cable: "the cable", bulbs: "the bulbs" };
+      for (const { what, from, to } of span.hits) {
+        warnings.push(`something in the scan is in the way of ${things[what]} ${from.toFixed(1)} to ${to.toFixed(1)} m from the first end: `
+          + "look at the stills there, or pin an end elsewhere");
+      }
+      if (span.floor === null) warnings.push("the ground under it is not captured: check in the stills that a walker clears the bulbs");
+      else if (liesOn(it, span.floor)) {
+        warnings.push(`it hangs at the height of a level surface (${span.floor.toFixed(2)} m) with no ground captured under that: if that is the floor, `
+          + "pin both ends 3 m up or more; if it is a ceiling, check in the stills that a walker clears the bulbs");
+      } else {
+        const measured = span.samples - span.unmeasured;
+        if (measured < span.samples / 2) {
+          warnings.push(`the ground under it was captured at only ${measured} of ${span.samples} places: check in the stills that a walker clears the bulbs`);
+        }
+        const short = span.floor + DRESSING_HEADROOM - low;
+        if (short > 0.005) {
+          const least = Math.max(FESTOON_SAG.least, FESTOON_SAG.floor * run), flatter = downCm(sag - short);
+          const [a, b] = [it.from.y - span.floor, it.to.y - span.floor], glass = `its lowest glass is ${(low - span.floor).toFixed(2)} m over`;
+          const what = Math.min(a, b) < DRESSING_HEADROOM
+            ? `its ends are pinned ${a.toFixed(2)} and ${b.toFixed(2)} m over the ground and ${glass} it` : `${glass} the ground`;
+          warnings.push(`${what}, under the ${DRESSING_HEADROOM} m a walker passes beneath: `
+            + (flatter >= least ? `--set ${it.name}.sag=${flatter} clears it, or pin both ends ${upCm(short).toFixed(2)} m higher` : `pin both ends ${upCm(short).toFixed(2)} m higher`));
+        }
+      }
+      return warnings;
+    },
+    build(input) {
+      const { at, end } = input;
+      for (const [p, which] of [[at, "the first"], [end, "the second"]] as const) {
+        if (!p || ![p.u, p.v, p.y].every(Number.isFinite)) throw new Error(`${input.name} needs ${which} note's clicked point: pin it on the structure the string is fixed to`);
+      }
+      const ends = { from: at!, to: end! };
+      const built = buildItem("festoon", input, { ...ends, ...(input.walls?.some(Boolean) && { walls: input.walls }), sag: 0 });
+      const it = built.item as unknown as FestoonItem;
+      if (input.set?.sag === undefined && input.sized?.sag === undefined) {
+        const { run } = festoonSpan(it), known = input.span?.floor ?? undefined;
+        const floor = known === undefined || liesOn(it, known) ? undefined : known;
+        it.sag = Math.max(FESTOON_SAG.least, Math.round(festoonSag(run) * 100) / 100);
+        festoonCheck(it);
+        // flatter by the cm until the lowest glass clears a walker's head; where even the flattest does not, warn says so
+        const least = Math.max(FESTOON_SAG.least, FESTOON_SAG.floor * run);
+        const at = (cm: number) => ({ ...it, sag: cm / 100 });
+        for (let cm = Math.round(it.sag * 100); floor !== undefined && cm / 100 >= least - 1e-9; cm--) {
+          it.sag = cm / 100;
+          if (festoonLayout(at(cm)).low >= floor + DRESSING_HEADROOM) break;
+        }
+      }
+      festoonCheck({ ...it });
+      return built;
+    },
+  },
+  lantern: {
+    kind: "lantern",
+    fields: {
+      at: "Places the center of a wall lantern's back plate on the wall, or the point overhead a hung one hangs from, at room coordinates u and v and world height y. A note measures it.",
+      mount: "Chooses wall or hang. A note puts the lantern on the wall when wallat accepts the click as one, and otherwise hangs it from the click overhead or an underside within 6 m above the ground.",
+      normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+      faceToward: "Turns a hung lantern's front to this room point, where the walker stands.",
+      drop: "Sets a hung lantern's distance from what it hangs from to its top, in meters. Defaults to 0.6, 0.4 or 0.5 by design; a note shortens it to keep the bottom 2.1 m over the floor.",
+      size: "Sets the lantern's own height in meters, 0.2 to 1.5. Defaults to 0.45, 0.3 or 0.4 by design.",
+      on: "Sets how many seconds after t0 its lamp comes on. With t0 0 it is there, dark, from the first frame until then. Without it the lamp comes on once it is in place.",
+      wind: "Sets how much it swings, from 0 (still) to 1. Defaults to 0.3. A globe on a wall is stiff.",
+      color: "Sets the lamp's glow as #rrggbb. Defaults to warm white by design.",
+    },
+    measures: ["wall", "underside"], // gfx-add measures one or the other, by the mount
+    needsText: false,
+    usesLine: false,
+    selfLit: design => design === undefined || (LANTERN_DESIGN_IDS as readonly string[]).includes(design),
+    sized: (item, input) => item.mount === "hang" && input.set?.drop === undefined && item.drop !== undefined ? { drop: item.drop } : undefined,
+    wallSpan(item) {
+      const it = item as unknown as LanternItem, { w, h } = lanternLayout(it);
+      return { w, top: it.at.y + 0.4 * h }; // the back plate's top
+    },
+    warn(item, input) {
+      const it = item as unknown as LanternItem;
+      if (!input || !Number.isFinite(input.ground)) return [];
+      const bottom = lanternLayout(it).bottom - input.ground;
+      if (it.mount === "wall") {
+        // its bracket holds it out over the way, so a walker meets it as he does a hung one
+        const smaller = lanternLayout({ ...it, size: LANTERN_SIZE[0] }).bottom - input.ground >= DRESSING_HEADROOM;
+        return bottom < DRESSING_HEADROOM - 1e-3 ? [`on the wall here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${DRESSING_HEADROOM} m a walker passes beneath: `
+          + `pin it ${upCm(DRESSING_HEADROOM - bottom).toFixed(2)} m higher${smaller ? `, or make it smaller with --set ${it.name}.size=<m>` : ""}`] : [];
+      }
+      return bottom < DRESSING_HEADROOM - 1e-3 ? [lowLine(bottom, "pin it under something higher, make it smaller with --set <name>.size=<m>, or use --mount wall").replace("<name>", it.name)] : [];
+    },
+    build(input) {
+      // --set <name>.mount= takes "wall" or "hang", but a saved lantern has only its own mount's measurement, so the
+      // other stops below on the one it lacks: rerun its note with --mount to change it.
+      const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang");
+      let built: Built;
+      if (mount === "wall") {
+        const { wall } = input;
+        if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
+        built = buildItem("lantern", input, { at: wall.at, mount, normal: wall.normal });
+      } else {
+        const u = measuredNumber(input.anchor?.u, input.name, "anchor.u"), v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
+        if (typeof input.underside !== "number" || !Number.isFinite(input.underside)) throw new Error(noHangAt({ u, v }, true));
+        if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
+        built = buildItem("lantern", input, { at: { u, v, y: input.underside }, mount, faceToward: input.faceToward });
+        const it = built.item as unknown as LanternItem & { drop?: number };
+        if (input.set?.drop === undefined && input.sized?.drop === undefined && !input.rebuild) {
+          const least = Math.ceil(LANTERN_DROP[0] * 100), start = Math.round(lanternDefaults(it).drop * 100);
+          for (let cm = start; cm >= least; cm--) {
+            if (cm < start) it.drop = cm / 100;
+            if (lanternLayout({ ...it }).bottom >= input.ground + DRESSING_HEADROOM) break;
+          }
+        }
+        const { bottom } = lanternLayout({ ...it });
+        if (bottom < input.ground) {
+          throw new Error(`${input.name} would hang down to ${bottom.toFixed(2)} m, below the floor (${input.ground.toFixed(2)} m): use --mount wall or a higher spot`);
+        }
+      }
+      lanternCheck(built.item as unknown as LanternItem);
       return built;
     },
   },

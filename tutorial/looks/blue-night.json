@@ -1,0 +1,22 @@
+{
+  "format": "splat-walkthrough-look",
+  "version": 1,
+  "id": "blue-night",
+  "name": "Blue night",
+  "note": "Night falls, stars come out, and one color stays lit.",
+  "view": 7.5,
+  "glow": 0.5,
+  "effects": [
+    {
+      "kind": "night",
+      "start": 0,
+      "fall": 3,
+      "stars": { "count": 2500 },
+      "sky": {
+        "day": [[0.25, 0.45, 0.9], [0.8, 0.86, 0.95]],
+        "night": [[0.01, 0.02, 0.06], [0.04, 0.06, 0.12]]
+      },
+      "pick": { "tol": 0.3, "gain": 3, "reach": 8 }
+    }
+  ]
+}

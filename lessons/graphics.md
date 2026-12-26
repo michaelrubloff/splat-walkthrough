@@ -66,12 +66,12 @@ items with its own modules (`[pc-gfx]`).
   - A canvas draws a fallback font without a word if the named one is not loaded, and `document.fonts.check()`
     answers true for a family nobody has loaded, so it proves nothing. One engine's page had the brand's fonts (its
     branding layer loads them) and the other's had none.
-  - Rule: `buildGfx` fetches each family's latin file from Google Fonts, registers it under a name of its own and
-    stops the render unless a loaded face of that name exists. Every engine then draws the same glyphs (the
-    PlayCanvas module loads them the same way).
+  - Rule: `src/fonts.ts` takes each family's latin file from `src/fonts/` (Archivo and Source Sans 3 ship with the
+    project; any other family comes from Google Fonts and needs the network), registers it under a name of its own
+    and stops the render unless a loaded face of that name exists. Every engine then draws the same glyphs.
   - Setting `ctx.font` resets `ctx.fontStretch`: write a width inside the shorthand
     (`semi-condensed 700 252px "Family"`).
-  - *Enforced: `src/gfx.ts` (`loadFont`).*
+  - *Enforced: `src/fonts.ts` (`loadFont`).*
 - **[gfx-engines] In the Spark comparison, both adapters matched the walk exactly and the graphics to a hair.**
   - Five 1080p frames of a street scan with two labels, a dimension and a ticker, Remotion against HyperFrames:
     85 to 90 dB; 302 to 713 of 2 million pixels differ, by 3 levels of 255 at most. The same frames without the
@@ -83,6 +83,13 @@ items with its own modules (`[pc-gfx]`).
     (`[hf-timers]`).
   - PlayCanvas against Remotion with the same items: `[pc-gfx]`.
   - *Enforced: habit (render the same stills in both engines after changing `src/gfx.ts`).*
+- **[gfx-contact] Measure whether a piece touches at every mounting point, square to the surface.**
+  - On two real scans one good reading hid the fault: a hung board "touched the ceiling" while two of its three rods
+    ended in open air, and a board twice as wide as its pillar "touched the wall".
+  - A gap taken along a pin that met the surface 26 degrees off square read 0.06 m into a tile it touched.
+  - Rule: a rod, foot or pin with no surface near it is a warning. Corners past the edge of the wall are overhang,
+    not a gap. Where the splats fit a plane, measure along its normal; with few splats, say "about".
+  - *Enforced: `tools/gfxplace.py`, `src/gfxAddPlacement.ts`; `tools/out/gfx/placement.jpg` shows it.*
 - **[gfx-module-name] Do not name a module like a component beside it.**
   - On Windows the bundler resolves imports without regard to case and tries `.ts` first: `scenegraphics.ts`
     beside `SceneGraphics.tsx` broke the bundle.

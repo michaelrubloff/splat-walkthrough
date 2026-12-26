@@ -5,6 +5,9 @@ import { PATTERN_RAMP, MORPH_DEFAULTS } from "../../core/src/morphlab/defaults.t
 import brand from "../../core/src/brand.json" with { type: "json" };
 import { designsOf } from "../../core/src/gfxDesign.ts";
 import "../../core/src/kinds/designs.ts";
+import { WIND_DEFAULT } from "../../core/src/kinds/dressing.ts";
+import { FESTOON, FESTOON_SAG } from "../../core/src/kinds/festoonPlan.ts";
+import { LANTERN } from "../../core/src/kinds/lanternPlan.ts";
 
 export type Field = { name: string; type: string; default: string };
 export type Group = "Effects" | "Graphics" | "Portals" | "Movement" | "Backgrounds";
@@ -120,13 +123,14 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
     if (kind === "morph") Object.assign(values, { radius: String(MORPH_DEFAULTS.radius),
       softness: String(MORPH_DEFAULTS.softness), style: MORPH_DEFAULTS.style });
     if (kind === "scan") values.colors = `[${values["colors[0]"]}, ${values["colors[1]"]}]`;
-    const list = fields(type, values);
+    const list = fields(type, values).filter(field => field.name !== "look");
     if (kind === "night") {
       for (const key of ["pick", "stars", "sky"]) {
         const d = type.getProperty(key)!.valueDeclaration as ts.PropertySignature;
         // A typed pick requires its seed color even though the low-level RGB reader has a fallback.
         if (key === "pick") delete values["pick.rgb"];
-        list.push(...fields(checker.getTypeFromTypeNode(d.type!), values, key + "."));
+        // A fitted look sets sky.dayFlat. It is not a control.
+        list.push(...fields(checker.getTypeFromTypeNode(d.type!), values, key + ".").filter(f => f.name !== "sky.dayFlat"));
       }
     }
     if (glowingKinds.has(kind)) list.push(...glowFields);
@@ -144,6 +148,14 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
         ? { ...field, default: `${colors[match[1]]} (${field.default})` }
         : field;
     });
+  // Set dressing's defaults are tables by design (kinds/festoonPlan.ts, lanternPlan.ts), read as they are.
+  const byDesign = (table: Record<string, object>, key: string) => Object.values(table).map(d => (d as Record<string, number>)[key])
+    .join(", ").replace(/, ([^,]*)$/, " or $1") + " by design";
+  const wind = String(WIND_DEFAULT), warm = "Warm white by design";
+  const dressingDefaults: Record<string, Defaults> = {
+    festoon: { sag: `${100 * FESTOON_SAG.share} % of the run, at least ${FESTOON_SAG.start}`, every: byDesign(FESTOON, "every"), on: "As the cable draws out", wind, color: warm, walls: "None (eye bolts)" },
+    lantern: { drop: byDesign(LANTERN, "drop"), size: byDesign(LANTERN, "size"), on: "Once it is in place", wind, color: warm },
+  };
   for (const type of variants("gfxPlan", "GfxItem")) {
     const kind = kindOf(type);
     const values = { ...gfxDefaults, design: designsOf(kind)[0]?.id ?? "Omitted" };
@@ -157,8 +169,9 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
       if (field.name === "ground") Object.assign(field, { type: "PaintGround", default: "Omitted" });
       if (field.name === "h" || field.name === "step") field.default = "Required without ground";
     }
-    // A board and a screen have one declaration for each mount: one Library entry lists the fields of both.
-    if (kind === "board" || kind === "screen") {
+    for (const field of itemFields) if (dressingDefaults[kind]?.[field.name]) field.default = dressingDefaults[kind][field.name];
+    // A board, a screen and a lantern have one declaration for each mount: one Library entry lists the fields of both.
+    if (kind === "board" || kind === "screen" || kind === "lantern") {
       for (const field of itemFields) {
         if (field.name === "cols") field.default = "56, 20 or 64 by design";
         if (field.name === "rows") field.default = "14, a row for each line, or 32 by design";

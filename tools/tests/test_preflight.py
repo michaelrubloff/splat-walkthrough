@@ -78,6 +78,8 @@ class PreflightEngineTests(unittest.TestCase):
                                   ("marquee", ', design: "cagedIndustrial", text: "Open"', False),
                                   ("screen", ', src: "clip"', False), ("screen", ', design: "bezel"', False),
                                   ("screen", ', design: "crtStack"', False),
+                                  ("festoon", "", False), ("festoon", ', design: "opal"', False),
+                                  ("lantern", "", False), ("lantern", ', design: "paper"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
                                   ("label", ', design: "placard"', False), ("ticker", ', design: "fullColor"', False),
                                   ("ticker", ', design: "newsCrawl"', False), ("future", "", False)]:
@@ -168,6 +170,40 @@ class PreflightEngineTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn(refusal, res.stdout)
 
+    def test_logos_must_be_git_ignored(self) -> None:
+        refusal = "public/logos/ must be git-ignored: the user's logo never goes in the repository"
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "remotion.config.ts",
+              'Config.setColorSpace("bt709");\nConfig.setChromiumOpenGlRenderer("angle");\nConfig.setConcurrency(1);\n')
+        write(project / "src/Walkthrough.tsx",
+              "export const engineFor = (allowSoftwareGpu?: boolean) => getEngine({ onGpu: ({ software }) => "
+              "{ if (software && !allowSoftwareGpu) throw new Error(); } });\n")
+        # a film with no logo hears nothing about them
+        res = run_preflight(project)
+        self.assertEqual((res.returncode, status_lines(res.stdout, "[logos]")), (0, []), res.stdout)
+        # a folder of that name in a film that forms no logo, as an older film may have: a warning, never a stop
+        write(project / "public/logos/brand.svg", "<svg/>")
+        for source in (None, "// a figure can be { logo: \"mark.svg\" }\nexport const GFX = { items: [] };\n"):
+            if source:
+                write(project / "src/gfxItems.ts", source)
+            res = run_preflight(project)
+            self.assertEqual(res.returncode, 0, res.stdout)
+            line, = status_lines(res.stdout, "[logos]")
+            self.assertTrue(line.startswith("WARN") and "public/logos/ is not git-ignored" in line, line)
+        shutil.rmtree(project / "public/logos")
+        # a logo the film forms, and no ignore: it stops
+        write(project / "src/gfxItems.ts",
+              'export const GFX = { items: [{ kind: "gather", name: "mark", figure: { logo: "mark.svg" } }] };\n')
+        self.assertIn(refusal, run_preflight(project).stdout)
+        # the line every project gets passes; one for the screens' footage alone does not
+        write(project / ".gitignore", "/public/screens/\n")
+        self.assertIn(refusal, run_preflight(project).stdout)
+        write(project / ".gitignore", (ROOT / "core/.gitignore").read_text(encoding="utf-8"))
+        self.assertTrue(status_lines(run_preflight(project).stdout, "[logos]")[0].startswith("PASS"))
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True, timeout=30)
+        self.assertTrue(status_lines(run_preflight(project).stdout, "[logos]")[0].startswith("PASS"))
+
     def test_radix_remotion_passes_engine_checks(self) -> None:
         project = self.make_dir()
         make_base_project(project, radix=True)
@@ -206,7 +242,7 @@ class PreflightEngineTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("PASS") for line in status_lines(ok_res.stdout, "[rm-gpu]")))
         self.assertTrue(any(line.startswith("PASS") for line in status_lines(ok_res.stdout, "[rm-sort]")))
 
-    def test_radix_hyperframes_passes_without_spark_timers_and_reads_gpu_log(self) -> None:
+    def test_radix_hyperframes_checks_timers_and_reads_gpu_log(self) -> None:
         project = self.make_dir()
         make_base_project(project, radix=True)
         write(project / "package.json", json.dumps({"dependencies": {"hyperframes": "0.9.41"}}))
@@ -227,8 +263,13 @@ class PreflightEngineTests(unittest.TestCase):
         )
         res = run_preflight(project)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue(any(line.startswith("PASS") for line in status_lines(res.stdout, "[hf-timers]")))
+        self.assertTrue(any(line.startswith("WARN") for line in status_lines(res.stdout, "[hf-timers]")))
         self.assertTrue(any("hardware GPU" in line and line.startswith("PASS") for line in status_lines(res.stdout, "[hf-gpu]")))
+
+        with open(project / "src" / "hf" / "app.ts", "a", encoding="utf-8") as f:
+            f.write("window.setTimeout = VT.originalSetTimeout;\n")
+        res = run_preflight(project)
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(res.stdout, "[hf-timers]")))
 
         # A software GPU log line must still fail [hf-gpu].
         write(

@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -13,8 +15,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { PageBuild } from "../src/build.mts";
 import type { NewNote } from "../src/notes.mts";
+import type { ServerOptions } from "../src/server.mts";
 
 export const REVIEW_DIR = resolve(import.meta.dirname, "..");
 export const REVIEW_NODE_MODULES = resolve(REVIEW_DIR, "node_modules");
@@ -22,6 +27,112 @@ export const FIXTURES_DIR = resolve(import.meta.dirname, "fixtures");
 export const RADIX_FIXTURE = resolve(FIXTURES_DIR, "radix-room");
 export const DIRECTOR_FIXTURE = resolve(FIXTURES_DIR, "director-room");
 export const SPARK_FIXTURE = resolve(FIXTURES_DIR, "spark-minimal");
+
+/**
+ * Fail this test process if a fixture file it started with is changed or gone when it ends, even if every test passed.
+ * `out` and `node_modules` are scratch. Every test file that makes a project copy imports this module, so all are guarded.
+ */
+export const guardFixtures = (root: string): void => {
+  const before = new Map<string, string>();
+  const sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+  const scan = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "out" || entry.name === "node_modules") continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) scan(full);
+      else if (entry.isFile()) before.set(full, sha(full));
+    }
+  };
+  scan(root);
+  process.on("exit", () => {
+    const changed = [...before].filter(([file, was]) => !existsSync(file) || sha(file) !== was).map(([file]) => file);
+    if (!changed.length) return;
+    console.error(`A test changed a tracked fixture: ${changed.join(", ")}. Work on a copy (tempProject).`);
+    process.exitCode = 1;
+  });
+};
+guardFixtures(FIXTURES_DIR);
+
+/**
+ * The limit of a test that starts a process, a server or a bundle, and the one of a single wait inside a test. Only a
+ * real fault reaches them: they say nothing about speed, so a loaded machine passes too.
+ */
+export const SLOW = { timeout: 120_000 };
+export const WAIT_MS = 60_000;
+
+/** A process id that belongs to no process: Linux ids never go that high, and the id of a process that has just ended can be given out again. */
+export const DEAD_PID = 0x7ffffffc;
+
+/** Waits for a condition; `what` is named when it never comes. Checks at least once more after the deadline has passed. */
+export const eventually = async (what: string, ok: () => boolean | Promise<boolean>, ms = WAIT_MS): Promise<void> => {
+  const end = performance.now() + ms;
+  for (;;) {
+    const late = performance.now() >= end;
+    if (await ok()) return;
+    assert.ok(!late, `timed out after ${ms} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+/**
+ * Starts a window for a test. Its clean-up is registered before the start and waits for it, so a test that runs out of
+ * time while the window is starting leaves no server behind (that would keep the whole run from ending). `after` runs
+ * once the window is closed: remove the project there. `close` may be called early, and more than once.
+ */
+export const serve = async (
+  t: TestContext,
+  o: ServerOptions,
+  after?: () => void | Promise<void>,
+): Promise<{ url: string; close: () => Promise<void> }> => {
+  if (t.signal.aborted) {
+    await after?.();
+    throw new Error("the test is over: no window is started");
+  }
+  // Passed on as it is: a test may give options with getters.
+  const starting = import("../src/server.mts").then(({ startServer }) => startServer(o));
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= starting.then((s) => s.close()));
+  t.after(async () => {
+    try {
+      if (await starting.then(() => true, () => false)) await close();
+    } finally {
+      await after?.();
+    }
+  });
+  return { url: (await starting).url, close };
+};
+
+/**
+ * Stops the clock of `setTimeout` for a test, which then moves it with `t.mock.timers.tick`. The mock covers the whole
+ * process, and its `clearTimeout` ignores a timer that was started before it. A connection an earlier test's `fetch`
+ * left open can close meanwhile: its keep-alive timer would then stay on and throw, seconds later, once the connection
+ * is garbage collected. So a real timer is still cleared for real here. A timer that is left over from an earlier test's
+ * stopped clock must not reach the mock either: it still holds its old place in line, and the mock would drop whatever
+ * timer of this test has that place now. `t.mock.timers.reset()`, or the test's end,
+ * puts both functions back. A test that has run out of time has had its end, so nothing would: it is refused.
+ */
+export const stopTimeouts = (t: TestContext): void => {
+  if (t.signal.aborted) throw new Error("the test is over: its clock is not stopped");
+  const clearReal = globalThis.clearTimeout;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const setMocked = globalThis.setTimeout, clearMocked = globalThis.clearTimeout;
+  const own = new WeakSet<NodeJS.Timeout>();
+  globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimeout>) => {
+    const timer = setMocked(...args);
+    own.add(timer);
+    return timer;
+  }, setMocked) as typeof setTimeout;
+  globalThis.clearTimeout = ((timer?: NodeJS.Timeout) => {
+    if (timer && own.has(timer)) clearMocked(timer);
+    else clearReal(timer);
+  }) as typeof clearTimeout;
+};
+
+/** A page build for tests that never read the page bundle or its hash: a real one takes seconds. */
+export const stubPageBuild = (hash = "stub"): PageBuild => ({
+  rebuild: async () => ({ hash, js: new Uint8Array(), report: { arrow: false, holds: [] } }),
+  dispose: async () => {},
+});
 
 export const TEST_PROJECT: string = process.env.REVIEW_TEST_PROJECT || RADIX_FIXTURE;
 export const TEST_GLIDE: string | undefined = process.env.REVIEW_TEST_GLIDE || undefined;
@@ -50,29 +161,38 @@ export const SAMPLE_NOTE: NewNote = {
 const LINK_DIRS = new Set(["node_modules", "public"]);
 const SKIP_DIRS = new Set(["out", "hyperframes", "tts"]);
 
-/** Remove a tempProject copy without ever following junctions or symlinks into the donor project. */
-export const removeTempProject = (dir: string): void => {
-  if (!existsSync(dir)) return;
-  const st = lstatSync(dir);
-  if (st.isSymbolicLink()) {
+const removeTree = (dir: string): void => {
+  if (!lstatSync(dir).isDirectory()) { // a junction or symlink too: only the link itself goes
     unlinkSync(dir);
     return;
   }
-  if (!st.isDirectory()) {
-    unlinkSync(dir);
-    return;
-  }
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isSymbolicLink() || lstatSync(full).isSymbolicLink()) {
-      unlinkSync(full);
-    } else if (entry.isDirectory()) {
-      removeTempProject(full);
-    } else {
-      unlinkSync(full);
+  for (const name of readdirSync(dir)) {
+    try {
+      removeTree(join(dir, name));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; // gone by itself
     }
   }
   rmdirSync(dir);
+};
+
+/**
+ * Remove a tempProject copy without ever following junctions or symlinks into the donor project. A closed window's
+ * last export can still be writing there for a moment, so files that come, go or are held are tried again for 10 s.
+ */
+export const removeTempProject = (dir: string): void => {
+  const end = performance.now() + 10_000;
+  for (;;) {
+    try {
+      removeTree(dir);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT" && !existsSync(dir)) return;
+      if (!["ENOENT", "ENOTEMPTY", "EBUSY", "EPERM", "EACCES"].includes(code) || performance.now() >= end) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
 };
 
 /** Link review's node_modules into a temp project copy if it has none (for project scripts like export-timeline). */
@@ -290,6 +410,7 @@ const validateDrop = (dest: string, drop: string[]): string[] => {
 /**
  * Make a cheap working copy of a project: everything is copied except node_modules and public
  * (directory junctions to the original's) and out/, hyperframes/, tts/ and .venv* (left out).
+ * A copy of a tracked fixture gets its own public/, so nothing a test writes can reach the fixture.
  */
 export const tempProject = (
   from: string,
@@ -311,6 +432,7 @@ export const tempProject = (
     dest = mkdtempSync(join(parent, prefix));
   }
 
+  const fixture = !relative(FIXTURES_DIR, srcRoot).startsWith("..") && !isAbsolute(relative(FIXTURES_DIR, srcRoot));
   try {
     const dropTargets = validateDrop(dest, opts?.drop ?? []);
 
@@ -319,7 +441,9 @@ export const tempProject = (
       if (SKIP_DIRS.has(name) || name.startsWith(".venv")) continue;
       const srcPath = join(srcRoot, name);
       const destPath = join(dest, name);
-      if (LINK_DIRS.has(name)) {
+      if (LINK_DIRS.has(name) && fixture) {
+        if (name === "public") cpSync(srcPath, destPath, { recursive: true, preserveTimestamps: true });
+      } else if (LINK_DIRS.has(name)) {
         symlinkSync(srcPath, destPath, "junction");
       } else if (entry.isSymbolicLink()) {
         continue;

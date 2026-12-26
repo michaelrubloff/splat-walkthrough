@@ -992,6 +992,40 @@ test("computeVerdict covers ready, tight, not_enough, and could_not_check with d
   }
 });
 
+test("computeVerdict on a separate card with unknown free memory, and on shared memory past two thirds", { timeout: 5000 }, () => {
+  const need = (gpuMiB: number): MemoryEstimate =>
+    ({ gpuMiB, gpuSource: "estimated", systemMiB: 1024, diskMiB: 1024, diskSource: "rule-of-thumb" });
+  const card = makeMachine({ platform: "win32", gpu: { index: null, gpuCount: 1, name: "AMD Radeon RX 7800 XT",
+    memoryTotalMiB: 16384, memoryUsedMiB: null, memoryFreeMiB: null, unified: false, source: "windows" } });
+  // The registry's size may belong to a chip that shares memory, or to a card that is gone. It warns and never blocks.
+  assert.deepEqual(computeVerdict(need(20000), card), { kind: "tight",
+    message: "Tight on GPU memory: needs about 20 GB of GPU memory; Windows reports 16 GB for AMD Radeon RX 7800 XT." });
+  assert.equal(computeVerdict({ ...need(20000), systemMiB: 1e6 }, card).kind, "not_enough", "system memory is known");
+  assert.equal(computeVerdict({ ...need(20000), diskMiB: 1e9 }, card).kind, "not_enough", "so is the disk");
+  const smi = makeMachine({ gpu: { ...card.gpu, source: "nvidia-smi" } });
+  assert.equal(computeVerdict(need(20000), smi).kind, "not_enough");
+  for (const free of [30000, null]) {
+    const chip = makeMachine({ platform: "win32", systemMemoryTotalMiB: 32768, systemMemoryFreeMiB: free, gpu: { ...card.gpu,
+      name: "AMD Radeon(TM) Graphics", memoryTotalMiB: 32768, memoryFreeMiB: free, unified: true } });
+    assert.equal(computeVerdict(need(32000), chip).kind, "tight");
+  }
+  assert.deepEqual(computeVerdict(need(8000), card),
+    { kind: "could_not_check", message: "Could not check GPU memory on this computer." });
+
+  const shared = (free: number | null) => makeMachine({ platform: "darwin", systemMemoryTotalMiB: 24576, systemMemoryFreeMiB: free,
+    gpu: { index: null, gpuCount: 1, name: "Apple M2", memoryTotalMiB: 24576, memoryUsedMiB: null, memoryFreeMiB: free,
+      unified: true, source: "macos" } });
+  // All of the memory is free, so only the two thirds (16384) can decide.
+  assert.equal(computeVerdict(need(16384), shared(24576)).kind, "ready");
+  const over = computeVerdict(need(16385), shared(24576));
+  assert.equal(over.kind, "tight");
+  assert.match(over.message, /16 GB.*graphics.*24 GB/);
+  // Every rule that was there before comes first.
+  assert.match(computeVerdict(need(16385), shared(8192)).message, /^Tight on unified memory/);
+  assert.equal(computeVerdict(need(24000), shared(24576)).kind, "not_enough");
+  assert.equal(computeVerdict(need(16385), shared(null)).kind, "tight");
+});
+
 test("buildRenderPlan sizes choices from SHAPE and disables unknown engine with a reason", () => {
   const film916 = makeFilm({
     project: { name: "upright", engine: "hyperframes" },
@@ -1176,4 +1210,86 @@ test("a draft effect on an effect-less film does not change the render plan", ()
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a look has its own versions and memory, and omitting it preserves the entire plan", { timeout: 10_000 }, t => {
+  const root = mkdtempSync(join(tmpdir(), "look-plan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "public"));
+  mkdirSync(join(root, "out"));
+  writeFileSync(join(root, "public/scene.ply"), "ply\nformat ascii 1.0\nelement vertex 5000000\nend_header\n");
+  const film = makeFilm({ project: { name: "Queensboro", engine: "playcanvas" } });
+  const plan = (look?: string) => computeProjectRenderPlan(root, film, makeMachine(), { look });
+  const plain = plan();
+  film.looks = ["blue", "white"].map(id => ({ id, name: id, background: null, fxKey: id, cues: [],
+    fx: { items: [{ kind: "snow" }] as never, glow: 0.5, glowKey: 1 }, report: [], problem: null, repaintKey: null }));
+  assert.deepEqual(plan(), plain);
+  const blue = plan("blue");
+  assert.equal(blue.look, "blue");
+  assert.notDeepEqual(blue.choices[1].memory, plain.choices[1].memory);
+  for (const c of blue.choices) {
+    assert.deepEqual(c.command?.args, ["-I", "tools/render_look.py", "blue", "--choice", c.id, "--out", c.outputFile]);
+    assert.match(c.outputFile, /_blue_/);
+  }
+  writeFileSync(join(root, blue.choices[1].outputFile), "");
+  assert.match(plan("blue").choices[1].outputFile, /_blue_master_v2.mp4$/);
+  assert.match(plan("white").choices[1].outputFile, /_white_master_v1.mp4$/);
+  assert.deepEqual(plan(), plain);
+  assert.throws(() => plan("../blue"), /look/i);
+  film.looks[0].engines = ["remotion"];
+  assert.throws(() => plan("blue"), /playcanvas/i);
+});
+
+test("Remotion sends original values or the prop's fx, background, clock and exposure", { timeout: 10_000 }, async () => {
+  const { default: ts } = await import("typescript");
+  const { readFileSync } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const source = readFileSync(new URL("../../adapters/remotion/src/Walkthrough.tsx", import.meta.url), "utf8");
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const fx = { items: [] }, background = { color: [1, 0, 0] }, exposure = { ev: [1] };
+  const calls: unknown[] = [];
+  let done!: () => void;
+  const imports: Record<string, unknown> = {
+    react: { useLayoutEffect: (fn: () => void) => fn(), useRef: () => ({}), useState: () => [1] },
+    "react/jsx-runtime": { jsx: () => {}, jsxs: () => {} },
+    remotion: { useCurrentFrame: () => 0, useVideoConfig: () => ({}), staticFile: () => "", delayRender: () => 2,
+      continueRender: (h: number) => { if (h === 2) done(); }, cancelRender: (e: Error) => { throw e; } },
+    "./phone": { getEngine: (o: Record<string, unknown>) => { calls.push(o.fx, o.background); return {}; }, renderFrame: () => {} },
+    "./track": { frameInputs: (...a: unknown[]) => calls.push(a[3], a[5]) },
+    "./gfxItems": { GFX: { items: [] } }, "./gfxDesign": { needsFit: () => false, withoutFormations: (cfg: unknown) => cfg }, "./shape": { frameHFov: () => 60 },
+    "./blocking": { BACKGROUND: background }, "./generated/exposure.json": { default: exposure },
+    "./fxState": { FX: fx, FX_CLOCK: false },
+  };
+  const out = {} as { Walkthrough: (props: unknown) => void };
+  runInNewContext(js, { exports: out, require: (name: string) => imports[name] ?? {} }, { timeout: 10_000 });
+  const look = { fx: { items: [1] }, background: null, exposure: { ev: [2] } };
+  for (const props of [{}, { look }, { look: { background } }])
+    await new Promise<void>(resolve => { done = resolve; out.Walkthrough(props); });
+  assert.deepEqual(calls, [fx, background, exposure, false, look.fx, undefined, look.exposure, true,
+    undefined, background, exposure, false]);
+});
+
+test("look renders in the history leave the film's own estimates alone, and each look keeps its measurements", { timeout: 10_000 }, t => {
+  const root = mkdtempSync(join(tmpdir(), "look-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "public"));
+  writeFileSync(join(root, "public/scene.ply"), "ply\nformat ascii 1.0\nelement vertex 5000000\nend_header\n");
+  const film = makeFilm({ project: { name: "Queensboro", engine: "hyperframes" } });
+  const machine = makeMachine();
+  const plan = (look?: string) => computeProjectRenderPlan(root, film, machine, { look }).choices[1];
+  film.looks = ["blue", "white"].map(id => ({ id, name: id, background: null, fxKey: id, cues: [],
+    fx: { items: [{ kind: "snow" }] as never, glow: 0.5, glowKey: 1 }, report: [], problem: null, repaintKey: null }));
+  const record = { finishedAt: "2026-12-24T00:00:00Z", choice: "final" as const, engine: "hyperframes" as const, width: 1920, height: 1080,
+    frames: film.track.frameCount, splatCount: 5_000_000, gpuName: machine.gpu.name };
+  appendRenderHistory(root, { ...record, seconds: 200, peakGpuMemoryMiB: 2000 });
+  const before = plan();
+  assert.equal(before.time.expectedSeconds, 200);
+  appendRenderHistory(root, { ...record, look: "blue", seconds: 900, peakGpuMemoryMiB: 9000 });
+  assert.deepEqual(plan(), before);
+  assert.equal(plan("blue").time.expectedSeconds, 900);
+  assert.equal(plan("blue").memory.gpuMiB, 9000);
+  // Another look starts from the film's speed, but not from the memory of a film without its effects.
+  assert.equal(plan("white").time.expectedSeconds, 200);
+  assert.notEqual(plan("white").memory.gpuSource, "measured");
 });

@@ -4,7 +4,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
 import type { EntryRef, JsonValue } from "./filmEdit-types.ts";
-import { coveredPath, openHistory, outsideLabel } from "./history.mts";
+import { coveredPath, openHistory } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
 export type FilmTimings = { debounceMs: number; exportMs: number; bundleMs: number; totalMs: number };
@@ -16,6 +16,7 @@ export type ChangeEvent =
     }
   | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly and tells the pages, which refresh only the film's sourceVersions
   | { type: "error"; message: string }
+  | { type: "air" }
   | { type: "notes" }
   | { type: "requests" }
   | { type: "history" }
@@ -68,7 +69,7 @@ export const watchDirectoryTree = (
   onChange: (filename: string | null) => void,
   onRootError: () => void,
 ): WatchHandle => {
-  const watchers = new Map<string, { watcher: FSWatcher; ino: number }>();
+  const watchers = new Map<string, { watcher: FSWatcher; ino: bigint }>(); // bigint: Windows numbers can be too large for number
   let closed = false;
 
   const closeOne = (dir: string): void => {
@@ -98,11 +99,11 @@ export const watchDirectoryTree = (
     }
   };
 
-  const attachDir = (dir: string, isRoot: boolean, ino: number): void => {
+  const attachDir = (dir: string, isRoot: boolean, ino: bigint): void => {
     if (closed) return;
     const existing = watchers.get(dir);
     if (existing) {
-      if (ino === 0 || existing.ino === ino) return;
+      if (ino === 0n || existing.ino === ino) return;
       closeSubtree(dir);
     }
     let w: FSWatcher;
@@ -127,7 +128,7 @@ export const watchDirectoryTree = (
         if (eventType === "rename" && name) {
           const childPath = join(dir, name);
           try {
-            const st = lstatSync(childPath);
+            const st = lstatSync(childPath, { bigint: true });
             if (st.isDirectory() && !st.isSymbolicLink()) {
               scanDir(childPath, st.ino);
             }
@@ -154,12 +155,12 @@ export const watchDirectoryTree = (
     watchers.set(dir, { watcher: w, ino });
   };
 
-  const scanDir = (dir: string, knownIno?: number): void => {
+  const scanDir = (dir: string, knownIno?: bigint): void => {
     if (closed) return;
-    let ino = knownIno ?? 0;
+    let ino = knownIno ?? 0n;
     if (knownIno === undefined) {
       try {
-        ino = lstatSync(dir).ino;
+        ino = lstatSync(dir, { bigint: true }).ino;
       } catch (err) {
         if (dir === rootDir) throw err;
         return;
@@ -592,6 +593,11 @@ export const watchProject = (
   const extraWatchers = new Set<FSWatcher>();
   let closed = false;
   let filmTimer: ReturnType<typeof setTimeout> | null = null;
+  let airTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleAir = () => {
+    clearTimeout(airTimer);
+    airTimer = setTimeout(() => safeEmit({ type: "air" }), DEBOUNCE_MS);
+  };
   let notesTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let scheduledAt: number | undefined;
@@ -624,12 +630,16 @@ export const watchProject = (
   };
 
   const history = openHistory(root, () => safeEmit({ type: "history" }));
-  const observeHistory = (rels: string[]) => {
+  let historyTimer: ReturnType<typeof setTimeout> | undefined;
+  const observeHistory = (rels?: string[]) => {
+    clearTimeout(historyTimer);
     try {
-      return history.record(rels, "outside", outsideLabel);
+      if (rels) {
+        historyTimer = setTimeout(observeHistory, DEBOUNCE_MS);
+        history.observe(rels);
+      } else history.flushNewFiles();
     } catch (err) {
       safeEmit({ type: "error", message: oneLineError(err) });
-      return null;
     }
   };
 
@@ -878,6 +888,7 @@ export const watchProject = (
     dir: publicDir,
     recursive: false,
     onChange: (filename) => {
+      if (sameName(filename, "air.json")) scheduleAir();
       if (filename && SOUND_FILE_RE.test(basename(filename))) {
         scheduleFilm();
       }
@@ -1063,11 +1074,13 @@ export const watchProject = (
       waiting.forEach(r => r.reject(new Error("The window closed.")));
       waiting = [];
       if (closed) return;
+      observeHistory();
       closed = true;
       if (filmTimer !== null) {
         clearTimeout(filmTimer);
         filmTimer = null;
       }
+      clearTimeout(airTimer);
       if (notesTimer !== null) {
         clearTimeout(notesTimer);
         notesTimer = null;

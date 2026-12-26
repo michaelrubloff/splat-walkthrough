@@ -20,6 +20,9 @@ export const FROM_FILES = "window closed, from files";
 const text = (s: string): Result => ({ content: [{ type: "text", text: s }] });
 const fail = (s: string): Result => ({ content: [{ type: "text", text: s }], isError: true });
 const json = (v: unknown): string => JSON.stringify(v, null, 1);
+export const stillCaption = (title: string, shot: { t: number; look?: string }) =>
+  `${title} at ${shot.t} s.` + (!shot.look ? "" :
+    shot.look === "none" ? " Previewing the film without its look." : ` Previewing look ${shot.look}.`);
 const jpeg = (data: string): Content => ({ type: "image", data, mimeType: "image/jpeg" });
 
 const guard = (fn: () => Promise<Result>) => async (): Promise<Result> => {
@@ -124,7 +127,10 @@ const sameRef = (a: EntryRef, b: EntryRef): boolean =>
  * yet counted as gone (45 s without a sign of life, when it was killed before it could check out). Tests make it short.
  */
 export const CLOSE_RETRY = { everyMs: 5_000, forMs: 50_000 };
-export type ToolOptions = { closeRetry?: { everyMs: number; forMs: number } };
+export type ToolOptions = {
+  /** `now` is the clock of the wait (monotonic, in ms); tests pass their own. */
+  closeRetry?: { everyMs: number; forMs: number; now?: () => number };
+};
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -269,7 +275,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
       const id = (got.request as { id?: string }).id;
       content.push({ type: "text", text: `Request ${id} was taken by a session that has ended; it is yours now, with its earlier edits. Read the film files again before you carry on: they may hold that session's work.` });
     }
-    if (still && "jpeg" in still) content.push(jpeg(still.jpeg), { type: "text", text: `Still of the preview at ${still.t} s.` });
+    if (still && "jpeg" in still) content.push(jpeg(still.jpeg), { type: "text", text: stillCaption("Still of the preview", still) });
     else if (still) content.push({ type: "text", text: `No still: ${still.error}` });
     return { content };
   }));
@@ -286,9 +292,9 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     annotations: IDEMPOTENT,
   }, async ({ id, reply }) => guard(async () => {
     const caller = await callerOrFail();
-    const { everyMs, forMs } = o.closeRetry ?? CLOSE_RETRY;
     // A monotonic clock: a system clock set back during the wait must not stretch it.
-    const until = performance.now() + forMs;
+    const { everyMs, forMs, now = () => performance.now() }: NonNullable<ToolOptions["closeRetry"]> = o.closeRetry ?? CLOSE_RETRY;
+    const until = now() + forMs;
     let got: { adopted?: boolean };
     for (;;) {
       try {
@@ -297,7 +303,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
       } catch (err) {
         // Only another session's hold is waited out: if that session goes quiet meanwhile, the close adopts the request.
         if (!(err instanceof WindowError && err.status === 409 && / is taken by another caller/.test(err.message))) throw err;
-        if (performance.now() >= until) {
+        if (now() >= until) {
           return fail(`${err.message.replace(/[.\s]+$/, "")}. If you took it yourself before a restart or resume, close it again in a minute; otherwise another agent is working on it: do not give it back; ask the user.`);
         }
         await sleep(everyMs);
@@ -328,8 +334,8 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     inputSchema: { t: z.number().min(0).optional() },
     annotations: READ,
   }, async ({ t }) => guard(async () => {
-    const got = await win<{ jpeg: string; t: number }>("POST", "/api/v1/still", t === undefined ? {} : { t });
-    return { content: [jpeg(got.jpeg), { type: "text" as const, text: `Still at ${got.t} s.` }] };
+    const got = await win<{ jpeg: string; t: number; look?: string }>("POST", "/api/v1/still", t === undefined ? {} : { t });
+    return { content: [jpeg(got.jpeg), { type: "text" as const, text: stillCaption("Still", got) }] };
   })());
 
   server.registerTool("set_value", {
@@ -459,4 +465,4 @@ type LibraryItem = {
 };
 type TakeAnswer =
   | { none: true; unsent: number; held?: { id: string; connected: boolean }[] }
-  | { request: unknown; context: unknown; still?: { jpeg: string; t: number } | { error: string }; adopted?: boolean };
+  | { request: unknown; context: unknown; still?: { jpeg: string; t: number; look?: string } | { error: string }; adopted?: boolean };

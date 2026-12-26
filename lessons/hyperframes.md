@@ -5,10 +5,11 @@ one. Read this file when you enter the stage it serves (SKILL.md: "What to read 
 
 ### HyperFrames only
 
-The timer workaround and sort retries below apply to older projects that draw with Spark. Current HyperFrames
-projects wait for Radix to finish each frame through the seek event's promise. See `adapters/hyperframes/ENGINE.md`.
+The sort retries below apply to older projects that draw with Spark. Current HyperFrames projects wait for Radix to
+finish each frame through the seek event's promise. See `adapters/hyperframes/ENGINE.md`. The page's real timers
+(`[hf-timers]`) are needed by both.
 
-- **[hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.**
+- **[hf-timers] HyperFrames freezes the page's timers and clock during a render; a sort that reads the GPU needs real ones.**
   Feasibility test, 2026-11-13.
   - Seen: the render hung; the wait for the splat sort never returned.
   - Cause: during a render `setTimeout` and `setInterval` fire only when film time moves on, and
@@ -16,11 +17,15 @@ projects wait for Radix to finish each frame through the seek event's promise. S
     frame that waits for its sort waits for the next seek, and the seek waits for the frame. Frames are also not
     drawn in time order (each worker starts somewhere in the film), and Spark puts off a sort that seems to come
     before its last one, by a timer for the difference.
+  - Radix on WebGL2 does the same (24 Dec 2026): it polls for its sort keys with `setTimeout`. The first frame is
+    drawn before the timers freeze, so one still rendered and a longer render stopped with "capture_disk stalled:
+    no progress for 60000ms (stuck at 1)". WebGPU sorts on the GPU and uses no timer.
   - Rule: before anything loads, give the page back `window.__HF_VIRTUAL_TIME__.originalSetTimeout`,
-    `originalClearTimeout`, `originalSetInterval` and `originalClearInterval`, and set `spark.lastSortTime = 0` before
-    every Spark update (`beforeSortUpdate` in `src/phone.ts`). Draw each frame from its seek time alone: no timer and
+    `originalClearTimeout`, `originalSetInterval` and `originalClearInterval`. With Spark, also set `spark.lastSortTime = 0` before
+    every update (`beforeSortUpdate` in `src/phone.ts`). Draw each frame from its seek time alone: no timer and
     no `requestAnimationFrame` as a clock.
-  - *Enforced: preflight (both are in `src/hf/app.ts`).*
+  - *Enforced: `src/hf/app.ts`, `core/test/hfTimers.test.mts`; preflight (it warns for a Radix project without the
+    timers, and fails a Spark one).*
 - **[hf-gpu] `--start` / `--end` render on a software GPU without saying so.** Feasibility test; confirmed 2026-11-17.
   - With `--browser-gpu --start 0 --end 0.5`, HyperFrames 0.9.41 printed "GPU: browser GPU (forced)" and the page
     still got SwiftShader, a software renderer: not what any master was checked on.

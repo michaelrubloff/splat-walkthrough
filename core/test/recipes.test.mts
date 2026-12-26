@@ -12,7 +12,9 @@ import { bladeCheck, bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PL
 import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import { boardCap, boardGrid, boardSpan } from "../src/kinds/boardPlan.ts";
 import { screenSpan } from "../src/kinds/screenPlan.ts";
-import type { PylonItem } from "../src/gfxPlan.ts";
+import type { FestoonItem, LanternItem, PylonItem } from "../src/gfxPlan.ts";
+import { festoonLayout } from "../src/kinds/festoonPlan.ts";
+import { LANTERN_DESIGN_IDS, lanternLayout } from "../src/kinds/lanternPlan.ts";
 import { applySet, rebuildInput, wallWarnings } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
@@ -207,7 +209,7 @@ test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, e
     assert.equal(recipe.selfLit("newsCrawl"), recipe.kind === "ticker");
     assert.equal(recipe.selfLit("classic"), false);
     for (const design of ["glassTube", "ledFlex", "bareTube"]) assert.equal(recipe.selfLit(design), recipe.kind === "neon", design);
-    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon" || recipe.kind === "marquee" || recipe.kind === "screen"); // a neon's, a marquee's or a screen's first design lights the scan
+    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon" || recipe.kind === "marquee" || recipe.kind === "screen" || recipe.kind === "festoon" || recipe.kind === "lantern"); // set dressing's, a neon's, a marquee's or a screen's first design lights the scan
     assert.equal(recipe.selfLit("digital"), recipe.kind === "pylon"); // only a screen lights the scan
     for (const design of ["transitEnamel", "parkTimber", "glassSteel"]) assert.equal(recipe.selfLit(design), false, design);
     for (const design of ["theater", "carnival", "cagedIndustrial"]) assert.equal(recipe.selfLit(design), recipe.kind === "marquee", design);
@@ -225,7 +227,7 @@ test("today's recipes build the same piece with or without the note's point and 
   const wall = { at: { u: 2, v: -1, y: 1.5 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 },
     ground: 0.1, width: 3, top: 3, rms: 0.01 };
   for (const recipe of Object.values(RECIPES)) {
-    if (recipe.kind === "label" || recipe.kind === "ticker") continue; // built on the clicked points themselves
+    if (recipe.kind === "label" || recipe.kind === "ticker" || recipe.kind === "festoon") continue; // built on the clicked points themselves
     if (recipe.measures.includes("wall")) continue; // a wall recipe needs the wall fit
     const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
     assert.deepEqual(recipe.build({ ...input, at: { ...note.anchor, y: 1.5 }, wall }), recipe.build(input), recipe.kind);
@@ -305,6 +307,21 @@ test("label recipe: a post (the flag, or the placard design) puts the plate 1.1 
   }
   assert.equal(RECIPES.label.build({ ...pin, design: "callout" }).item.post, undefined);
   assert.equal(RECIPES.label.build(pin).item.post, undefined);
+});
+
+test("label recipe refuses a post or placard when saved with unmeasured ground, while legacy entries without the flag still work", timeout, () => {
+  const unmeasured = { ...pin, design: "callout", groundUnmeasured: true } as Parameters<typeof RECIPES.label.build>[0];
+  assert.equal(RECIPES.label.build(unmeasured).item.post, undefined, "callout without a post still builds");
+  for (const change of [
+    { design: "placard" },
+    { set: { design: "placard" } },
+    { post: true },
+    { set: { post: { floor: 0.2 } } },
+  ]) {
+    assert.throws(() => RECIPES.label.build({ ...unmeasured, ...change }), /no measured ground.*--ground/);
+  }
+  // Saved pieces without the flag behave as before.
+  assert.deepEqual(RECIPES.label.build({ ...pin, design: "callout", set: { design: "placard" } }).item.post, { floor: note.ground });
 });
 
 test("label recipe asks for what it lacks", timeout, () => {
@@ -836,7 +853,7 @@ const reading = {
   labelSub: { ...pin },
   placard: { ...pin, design: "placard" },
   blade: { ...note, name: "note4-blade", at: wallAt.at, wall: wallAt, text: ["Bar"] },
-  pylon: { ...totem },
+  pylon: { ...totem, text: ["Exit"], glyphs: ["left"] },
   marquee: { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] },
   splitFlap: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "splitFlap", mount: "wall" as const },
   flipDot: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "flipDot", mount: "wall" as const },
@@ -1283,4 +1300,222 @@ test("a hung board wider than 3 m stays as built and warns, naming its width and
   // 3 m or less, and any wall board, says nothing of it
   const small = { ...hung, text: ["UPTOWN"] };
   assert.deepEqual(RECIPES.board.warn!(RECIPES.board.build(small).item, small).filter(line => /a hung board keeps to/.test(line)), []);
+});
+
+test("first-write pylon shrinks below 0.18 m to fit 1.4 m down to 24 px (never under 0.10 m), else keeps size and warns", timeout, () => {
+  const uptown = { ...totem, text: ["Uptown"], glyphs: ["left"] };
+  // Read from 8 m: fits in 1.4 m with capitals >= 24 px and >= 0.10 m
+  const at8 = { ...uptown, viewer: readFrom(8) };
+  const near = RECIPES.pylon.build(at8).item;
+  assert.ok((near.cap as number) < 0.18 && (near.cap as number) >= 0.10, `cap=${near.cap}`);
+  assert.deepEqual(pylonProblems(near as unknown as PylonItem), []);
+  assert.ok(pxOf(near.cap as number, 8) >= 24 - 0.05, `${pxOf(near.cap as number, 8)} px`);
+  assert.deepEqual(RECIPES.pylon.warn!(near, at8), []);
+  // Read from 18 m: 24 px needs ~0.315 m so shrinking cannot fit; keeps today's size and warns
+  const at18 = { ...uptown, viewer: readFrom(18) };
+  const far = RECIPES.pylon.build(at18).item;
+  assert.equal(far.cap, signCapHeight(18, lens));
+  assert.ok(RECIPES.pylon.warn!(far, at18).some(w => /wider than the 1\.4 m a pylon panel can be/.test(w)));
+  // Very long line read up close: would need under 0.10 m, so keeps today's size and warns
+  const huge = { ...totem, text: ["Platform four and the river exit"], glyphs: ["left"], viewer: readFrom(1) };
+  const kept = RECIPES.pylon.build(huge).item;
+  assert.equal(kept.cap, signCapHeight(1, lens));
+  assert.ok(RECIPES.pylon.warn!(kept, huge).some(w => /wider than the 1\.4 m/.test(w)));
+  // Legacy rebuild without sized never shrinks
+  const legacy = RECIPES.pylon.build({ ...at8, rebuild: true }).item;
+  assert.equal(legacy.cap, signCapHeight(8, lens));
+});
+
+test("pylon drafts first-write fit from --set lines and arrows and offers the new cap without changing a saved size", timeout, () => {
+  const uptown = { ...totem, text: ["Uptown"], glyphs: ["left"], viewer: readFrom(8) };
+  const built = RECIPES.pylon.build(uptown).item;
+  assert.equal(built.cap, 0.164);
+  const saved = { ...uptown, sized: RECIPES.pylon.sized!(built, uptown) };
+
+  // Shortening words via --set keeps saved 0.164 m and offers 0.18 m
+  const toExit = rebuildInput(RECIPES.pylon, saved, applySet(saved, "lines", ["Exit"]));
+  const keptExit = RECIPES.pylon.build(toExit).item;
+  assert.equal(keptExit.cap, 0.164, "saved size must not change by itself");
+  assert.deepEqual(keptExit.lines, ["Exit"]);
+  const exitWarn = RECIPES.pylon.warn!(keptExit, toExit);
+  assert.ok(exitWarn.some(w => /words now fit at 0\.18 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.18`)), exitWarn.join("\n"));
+  // Taking the offer sets 0.18 m and clears the offer
+  const accepted = applySet(toExit, "cap", 0.18);
+  const grown = RECIPES.pylon.build(accepted).item;
+  assert.equal(grown.cap, 0.18);
+  assert.deepEqual(RECIPES.pylon.warn!(grown, accepted), []);
+
+  // Dropping the arrow via --set also lets "Uptown" fit at 0.18 m: keeps 0.164 m and offers 0.18 m
+  const noArrow = rebuildInput(RECIPES.pylon, saved, applySet(saved, "arrows", ["none"]));
+  const keptNoArrow = RECIPES.pylon.build(noArrow).item;
+  assert.equal(keptNoArrow.cap, 0.164);
+  const noArrowWarn = RECIPES.pylon.warn!(keptNoArrow, noArrow);
+  assert.ok(noArrowWarn.some(w => /words now fit at 0\.18 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.18`)), noArrowWarn.join("\n"));
+
+  // Lengthening words via --set keeps saved 0.18 m, reports the width problem, and offers 0.164 m
+  const exitFirst = { ...totem, text: ["Exit"], glyphs: ["left"], viewer: readFrom(8) };
+  const exitBuilt = RECIPES.pylon.build(exitFirst).item;
+  assert.equal(exitBuilt.cap, 0.18);
+  const exitSaved = { ...exitFirst, sized: RECIPES.pylon.sized!(exitBuilt, exitFirst) };
+  const toUptown = rebuildInput(RECIPES.pylon, exitSaved, applySet(exitSaved, "lines", ["Uptown"]));
+  const keptUptown = RECIPES.pylon.build(toUptown).item;
+  assert.equal(keptUptown.cap, 0.18);
+  const uptownWarn = RECIPES.pylon.warn!(keptUptown, toUptown);
+  assert.ok(uptownWarn.some(w => /wider than the 1\.4 m/.test(w)), uptownWarn.join("\n"));
+  assert.ok(uptownWarn.some(w => /words now fit at 0\.164 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.164`)), uptownWarn.join("\n"));
+
+  // Same-command --set lines on first write drafts from the set lines
+  const sameCmdShort = RECIPES.pylon.build(applySet(uptown, "lines", ["Exit"])).item;
+  assert.equal(sameCmdShort.cap, 0.18);
+  const sameCmdLong = RECIPES.pylon.build(applySet(exitFirst, "lines", ["Uptown"])).item;
+  assert.equal(sameCmdLong.cap, 0.164);
+});
+
+test("first-write hung board picks the largest scale within 3 m if capitals still reach 24 px, else keeps size and warns", timeout, () => {
+  const hung = { ...note, name: "note4-board", faceToward, mount: "hang" as const, ground: 0.02, underside: 6,
+    design: "discWall", text: ["UPTOWN 2 MIN"] };
+  // Read from 4 m: shrinks to <= 3 m wide while capitals stay >= 24 px
+  const at4 = { ...hung, viewer: readFrom(4) };
+  const near = RECIPES.board.build(at4).item;
+  const nearW = boardSpan(near as never).w;
+  assert.ok(nearW <= 3 + 1e-9, `width ${nearW} m`);
+  assert.ok(pxOf(boardCap(near as never), 4) >= 24 - 0.05, `${pxOf(boardCap(near as never), 4)} px`);
+  assert.deepEqual(RECIPES.board.warn!(near, at4), []);
+  // Read from 18 m: at <= 3 m wide capitals fall under 24 px, so keeps today's size and warns
+  const at18 = { ...hung, viewer: readFrom(18) };
+  const far = RECIPES.board.build(at18).item;
+  assert.equal(far.scale, undefined);
+  assert.ok(boardSpan(far as never).w > 3);
+  assert.ok(RECIPES.board.warn!(far, at18).some(w => /wider than the 3 m a hung board keeps to/.test(w)));
+  // A --set t0 on saved shrunk pylon, label and board leaves every size field equal
+  const savedBoard = { ...at4, sized: RECIPES.board.sized!(near, at4) };
+  const editBoard = rebuildInput(RECIPES.board, savedBoard, applySet(savedBoard, "t0", 7));
+  const rebuiltBoard = RECIPES.board.build(editBoard).item;
+  assert.deepEqual([rebuiltBoard.scale, rebuiltBoard.cols, rebuiltBoard.rows], [near.scale, near.cols, near.rows]);
+  assert.deepEqual(RECIPES.board.warn!(rebuiltBoard, editBoard), []);
+  // Legacy rebuild without sized never shrinks
+  const legacyBoard = RECIPES.board.build({ ...at4, text: ["UPTOWN"], rebuild: true }).item;
+  assert.equal(legacyBoard.scale, undefined);
+  assert.ok(boardSpan(legacyBoard as never).w > 3);
+});
+
+// -------------------------------------------------------------------------------------------------- set dressing
+const span = (floor: number | null, sag = 0.3, hits: { what: "cable" | "bulbs"; from: number; to: number }[] = []) =>
+  ({ held: [40, 60] as [number, number], hits, floor, unmeasured: floor === null ? 12 : 2, samples: 12, sag });
+const string = { ...note, ground: 0, name: "note1-festoon" };
+/** Three spans measured in real captures: a signal pole to a column, column to column, and a column to a tiled wall. */
+const spans = {
+  poleToColumn: { ...string, at: { u: -5.09, v: 13, y: 3.5 }, end: { u: -0.24, v: 10.66, y: 3.5 } },
+  columnToColumn: { ...string, at: { u: 0, v: 0.22, y: 3.2 }, end: { u: -0.2, v: 10.18, y: 3.5 } },
+  columnToWall: { ...string, at: { u: 6.4, v: 3.92, y: 2.6 }, end: { u: 6.4, v: 9.6, y: 2.6 } },
+};
+const RF = RECIPES.festoon, RL = RECIPES.lantern;
+const layoutOf = (item: Record<string, unknown>) => festoonLayout({ ...item } as unknown as FestoonItem);
+
+test("a string of lights hangs 6 % of its run, flatter where a walker passes beneath, and says when even that is low", timeout, () => {
+  // 5.385 m and 9.966 m at 6 % hang 0.32 and 0.60 m: their lowest glass is well over 2.1 m
+  for (const [input, sag] of [[spans.poleToColumn, 0.32], [spans.columnToColumn, 0.6]] as const) {
+    const { item } = RF.build({ ...input, span: span(0.05) });
+    assert.equal(item.sag, sag);
+    assert.deepEqual([item.from, item.to], [input.at, input.end]);
+    assert.ok(layoutOf(item).low > 2.15);
+    assert.deepEqual(RF.warn!(item, { ...input, span: span(0.05) }), []);
+  }
+  // 2.6 m up over 5.68 m: 0.34 m of sag and 0.21 m of drop leave 2.05 m, so it is pulled flatter by the centimeter
+  const low = { ...spans.columnToWall, span: span(0) }, { item } = RF.build(low);
+  assert.ok((item.sag as number) < 0.34 && (item.sag as number) >= 0.25, `${item.sag}`);
+  assert.ok(layoutOf(item).low >= 2.1 && layoutOf({ ...item, sag: (item.sag as number) + 0.01 }).low < 2.1);
+  assert.equal(RF.build(spans.columnToWall).item.sag, 0.34, "nothing measured: the default");
+  // over a floor 0.4 m higher not even 2 % clears it
+  const high = { ...low, span: span(0.4) }, flat = RF.build(high).item;
+  assert.ok(Math.abs((flat.sag as number) - 0.02 * 5.68) < 0.01, `${flat.sag}`);
+  assert.match(RF.warn!(flat, high).join("\n"), /lowest glass is 1\.\d\d m over the ground, under the 2\.1 m a walker passes beneath: pin both ends 0\.\d\d m higher$/);
+  // the user's own sag stays, with the smaller one that would clear it
+  const own = { ...low, set: { sag: 0.6 } }, kept = RF.build(own).item, [line] = RF.warn!(kept, own);
+  assert.equal(kept.sag, 0.6);
+  const offered = Number(/--set note1-festoon\.sag=(0\.\d+) clears it/.exec(line)![1]);
+  assert.ok(layoutOf({ ...kept, sag: offered }).low >= 2.1 - 1e-9);
+});
+
+test("a string pinned low says how low its ends are, and one on a level surface says that", timeout, () => {
+  const pinned = (y: number, floor: number) => ({ ...string, at: { u: 6.4, v: 3.92, y }, end: { u: 6.4, v: 9.6, y: y + 0.1 }, span: span(floor) });
+  const low = pinned(1.4, 0), { item } = RF.build(low), lines = RF.warn!(item, low);
+  assert.ok(Math.abs((item.sag as number) - 0.02 * 5.68) < 0.01, `as flat as it goes: ${item.sag}`);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^its ends are pinned 1\.40 and 1\.50 m over the ground and its lowest glass is 1\.\d\d m over it, under the 2\.1 m a walker passes beneath: pin both ends (\d\.\d\d) m higher$/);
+  const up = Number(/(\d\.\d\d) m higher/.exec(lines[0])![1]), raised = pinned(1.4 + up, 0);
+  assert.deepEqual(RF.warn!(RF.build(raised).item, raised), [], "the offered height clears it");
+  // on the floor, or against a ceiling with nothing captured under it: the sag is left alone
+  for (const floor of [0, 0.05]) {
+    const on = pinned(0, floor), flat = RF.build(on).item, said = RF.warn!(flat, on);
+    assert.equal(flat.sag, 0.34);
+    assert.equal(said.length, 1);
+    assert.match(said[0], /^it hangs at the height of a level surface \(0\.0\d m\) with no ground captured under that: if that is the floor, pin both ends 3 m up or more/);
+  }
+});
+
+test("a string warns when most of the ground under it was not captured", timeout, () => {
+  const input = (unmeasured: number, floor: number | null = 0.05) => ({ ...spans.poleToColumn, span: { ...span(floor), unmeasured, samples: 13 } });
+  const said = (it: ReturnType<typeof input>) => RF.warn!(RF.build(it).item, it);
+  assert.deepEqual(said(input(6)), []);
+  assert.deepEqual(said(input(7)), ["the ground under it was captured at only 6 of 13 places: check in the stills that a walker clears the bulbs"]);
+  assert.match(said(input(12)).join("\n"), /only 1 of 13 places/);
+  assert.equal(said(input(13, null)).length, 1, "none at all is one warning");
+});
+
+test("a string warns of what it meets and of ground nobody captured, and a rebuild keeps its sag and plates", timeout, () => {
+  const walls: [null, { u: number; v: number }] = [null, { u: 0, v: -1 }];
+  const input = { ...spans.columnToWall, walls, span: span(0, 0.3, [{ what: "bulbs", from: 2.1, to: 2.4 }]) };
+  const { item } = RF.build(input);
+  assert.deepEqual(item.walls, walls);
+  assert.match(RF.warn!(item, input).join("\n"), /something in the scan is in the way of the bulbs 2\.1 to 2\.4 m from the first end: look at the stills there, or pin an end elsewhere/);
+  assert.match(RF.warn!(item, { ...input, span: span(null) }).join("\n"), /the ground under it is not captured/);
+  assert.equal(RF.build({ ...input, walls: [null, null] }).item.walls, undefined);
+  const saved = { ...input, sized: RF.sized!(item, input) };
+  const again = RF.build(rebuildInput(RF, saved, applySet({ ...saved, span: span(-1) }, "t0", 8))).item;
+  assert.deepEqual([again.sag, again.walls, again.t0], [item.sag, walls, 8]);
+  assert.throws(() => RF.build({ ...input, end: undefined }), /note1-festoon needs the second note's clicked point: pin it on the structure/);
+  assert.throws(() => RF.build({ ...input, end: { u: 6.4, v: 40, y: 2.6 } }), /the run between its two ends must be between 1 and 15 m/);
+});
+
+test("a hung lantern shortens its chain to clear a walker and a wall one stands on the wall it was measured on", timeout, () => {
+  const under = (underside: number, more: Record<string, unknown> = {}) => ({ ...note, name: "note1-lantern", ground: 0, faceToward, mount: "hang" as const, underside, ...more });
+  const layout = (item: Record<string, unknown>) => lanternLayout(item as unknown as LanternItem);
+  for (const design of LANTERN_DESIGN_IDS) {
+    const free = RL.build(under(4.8, { design })).item;
+    assert.equal(free.drop, undefined, "the design's own, not written");
+    assert.deepEqual(free.at, { ...note.anchor, y: 4.8 });
+    const tight = under(2.9, { design }), { item } = RL.build(tight);
+    assert.ok(layout(item).bottom >= 2.1, `${design}: ${layout(item).bottom}`);
+    assert.deepEqual(RL.warn!(item, tight), []);
+    if (item.drop !== undefined) {
+      const saved = { ...tight, sized: RL.sized!(item, tight) };
+      assert.equal(RL.build(rebuildInput(RL, saved, applySet({ ...saved, underside: 4.8 }, "t0", 8))).item.drop, item.drop);
+    }
+  }
+  assert.equal(typeof RL.build(under(2.9)).item.drop, "number", "0.45 m of lantern does not hang 0.6 m under 2.9 m");
+  const low = under(2.4), short = RL.build(low).item;
+  assert.match(RL.warn!(short, low).join("\n"), /hung here its bottom is 1\.\d\d m over the floor, under the 2\.1 m a walker passes beneath: .*--set note1-lantern\.size=<m>, or use --mount wall/);
+  assert.throws(() => RL.build(under(NaN)), /nothing to hang from above 2\.00,-1\.00/);
+  const fit = { ...wall, at: { u: 2, v: -1, y: 1.9 } };
+  const input = { ...note, name: "note1-lantern", wall: fit }, onWall = RL.build(input).item;
+  assert.deepEqual([onWall.mount, onWall.at, onWall.normal], ["wall", fit.at, fit.normal]);
+  // a wall one stands out over the way too: its bottom is measured, not its pin
+  const wallAt = (y: number, more: Record<string, unknown> = {}) => {
+    const pinned = { ...input, ...more, ground: 0, wall: { ...fit, at: { ...fit.at, y } } }, { item } = RL.build(pinned);
+    return { lines: RL.warn!(item, pinned), bottom: layout(item).bottom };
+  };
+  for (const design of LANTERN_DESIGN_IDS) for (const y of [1.6, 1.9]) {
+    const { lines, bottom } = wallAt(y, { design });
+    assert.ok(bottom < 2.1);
+    assert.deepEqual(lines, [`on the wall here its bottom is ${bottom.toFixed(2)} m over the floor, under the 2.1 m a walker passes beneath: `
+      + `pin it ${(Math.ceil((2.1 - bottom) * 100 - 1e-6) / 100).toFixed(2)} m higher`]);
+    assert.deepEqual(wallAt(y + Number(/pin it (\d\.\d\d) m/.exec(lines[0])![1]), { design }).lines, []);
+  }
+  const near = wallAt(2.45);
+  assert.match(near.lines.join("\n"), /pin it 0\.\d\d m higher, or make it smaller with --set note1-lantern\.size=<m>$/, "offered where the smallest one clears");
+  assert.ok(wallAt(2.45, { set: { size: 0.2 } }).bottom >= 2.1);
+  assert.deepEqual(RL.warn!(onWall, { ...input, ground: NaN }), [], "no ground measured: nothing to say it from");
+  assert.ok(RL.wallSpan!(onWall).top > 1.9 && RL.wallSpan!(onWall).w < 0.5);
+  assert.throws(() => RL.build({ ...input, wall: undefined, mount: "wall" }), /needs the wall at its point/);
 });

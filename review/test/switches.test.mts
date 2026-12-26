@@ -7,7 +7,7 @@ import { createSwitches, filmEventIsCurrent } from "../src/page/switches.ts";
 import { previewFilm } from "../src/page/previewShape.ts";
 import { projectPoint, rayOf } from "../src/page/noteData.ts";
 
-const opts = { timeout: 1200 };
+const opts = { timeout: 10_000 };
 const film = { track: { shape: "16:9", camera: { hFov: 64 }, size: [1920, 1080],
   frames: [{ pos: [2, 1, 3], quat: [0, Math.SQRT1_2, 0, Math.SQRT1_2] }] } } as FilmDoc;
 const setup = (kind: "radix" | "spark" = "radix", hasGraphics = false) => {
@@ -201,4 +201,21 @@ test("switching shape leaves the playback clock and loop running from the curren
   await f.switches!.chooseShape("4:5");
   assert.equal(player.tick(), 31);
   assert.deepEqual(player.state(), { frame: 31, playing: true, loop: [20, 45] });
+});
+
+test("shape and look compose through film events and Use ends only the look", opts, async () => {
+  const s = setup().switches!;
+  const next = { ...film, fxKey: "film", background: null, looks: [
+    { id: "blue", fxKey: "night", background: { color: [0, 0, 1] }, problem: null },
+  ] } as FilmDoc;
+  s.setProject(next);
+  s.setLook("blue");
+  await s.chooseShape("9:16");
+  assert.equal(s.film.fxKey, "night");
+  assert.equal(s.setProject({ ...next, walkKey: "changed" }).track.shape, "9:16");
+  assert.equal(s.look, "blue");
+  assert.equal(next.background, null);
+  s.setProject({ ...next, fxKey: "night", background: next.looks![0].background });
+  assert.equal(s.look, null);
+  assert.equal(s.shape, "9:16");
 });

@@ -169,6 +169,67 @@ export const parseMacVmStatOutput = (stdout: string): number | null => {
   return Math.round((totalPages * pageSize) / MIB);
 };
 
+const DISPLAY_CLASS =
+  "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+/** `reg query <key> /s /f <value> /v /e`: the value's text by the key that holds it. */
+const parseRegValues = (stdout: string, value: string): Map<string, string> => {
+  const found = new Map<string, string>();
+  let key: string | null = null;
+  // A last line without its line end was cut off, and half a number is a wrong number.
+  for (const raw of stdout.split(/\r?\n/).slice(0, -1)) {
+    const line = raw.trim();
+    if (/^HKEY_/i.test(line)) key = line.toLowerCase();
+    const m = /^(\S+)\s+REG_[A-Z_]+\s+(.+)$/.exec(line);
+    if (key && m && m[1].toLowerCase() === value.toLowerCase()) found.set(key, m[2].trim());
+  }
+  return found;
+};
+
+/** Makers use one family name for both kinds: Intel's separate cards are Arc with an A or B number, and AMD's built-in
+ * chips are Radeon with no RX or Pro before the number. A name missed here only costs a wrong label: see computeVerdict. */
+const isBuiltIn = (name: string): boolean =>
+  (/\b(intel|arc)\b/i.test(name) && !/\barc\b.*\b[AB]\d{2,3}M?\b/i.test(name)) ||
+  /\bradeon(\(tm\))?\s+(graphics$|\d+[MS]\b|(rx\s+)?vega\s+\d{1,2}\s+(mobile\s+)?graphics\b|r\d\s+graphics\b)/i.test(name);
+
+/** The display adapters that report memory. A built-in chip's figure is shared system memory, not its own. */
+export const parseWindowsAdapters = (
+  names: string,
+  sizes: string,
+): { name: string; memoryTotalMiB: number; builtIn: boolean }[] => {
+  const memory = parseRegValues(sizes, "HardwareInformation.qwMemorySize");
+  return Array.from(parseRegValues(names, "DriverDesc")).flatMap(([key, name]) => {
+    const memoryTotalMiB = Math.round(Number(memory.get(key) ?? 0) / MIB);
+    return memoryTotalMiB > 0 ? [{ name, memoryTotalMiB, builtIn: isBuiltIn(name) }] : [];
+  });
+};
+
+const probeWindowsAdapters = async (
+  exec: ProbeCommand,
+  timeoutMs: number,
+  sysTotalMiB: number | null,
+  sysFreeMiB: number | null,
+): Promise<GpuFacts> => {
+  const read = (value: string) =>
+    withTimeout(exec("reg", ["query", DISPLAY_CLASS, "/s", "/f", value, "/v", "/e"], timeoutMs), timeoutMs, null);
+  const [names, sizes] = await Promise.all([read("DriverDesc"), read("HardwareInformation.qwMemorySize")]);
+  if (!names || !sizes) return unknownGpu();
+  const adapters = parseWindowsAdapters(names, sizes).sort(
+    (a, b) => Number(a.builtIn) - Number(b.builtIn) || b.memoryTotalMiB - a.memoryTotalMiB,
+  );
+  if (adapters.length === 0) return unknownGpu();
+  const { name, memoryTotalMiB, builtIn } = adapters[0];
+  const facts = { index: null, gpuCount: adapters.length, name, source: "windows" as const };
+  if (!builtIn) return { ...facts, memoryTotalMiB, memoryUsedMiB: null, memoryFreeMiB: null, unified: false };
+  return {
+    ...facts,
+    memoryTotalMiB: sysTotalMiB,
+    memoryUsedMiB: sysTotalMiB !== null && sysFreeMiB !== null ? Math.max(0, sysTotalMiB - sysFreeMiB) : null,
+    memoryFreeMiB: sysFreeMiB,
+    unified: true,
+  };
+};
+
 const unknownGpu = (): GpuFacts => ({
   index: null,
   gpuCount: null,
@@ -218,6 +279,7 @@ const probeGpu = async (
   timeoutMs: number,
   sysTotalMiB: number | null,
   macAvailableMiB: number | null,
+  sysFreeMiB: number | null,
 ): Promise<GpuFacts> => {
   if (platform === "darwin") {
     const brandRaw = await withTimeout(
@@ -294,9 +356,10 @@ const probeGpu = async (
     timeoutMs,
     null,
   );
-  if (!smiRaw) return unknownGpu();
-  const parsed = parseNvidiaSmiOutput(smiRaw);
-  if (!parsed) return unknownGpu();
+  const parsed = smiRaw ? parseNvidiaSmiOutput(smiRaw) : null;
+  if (!parsed) {
+    return platform === "win32" ? probeWindowsAdapters(exec, timeoutMs, sysTotalMiB, sysFreeMiB) : unknownGpu();
+  }
   return {
     index: parsed.index,
     gpuCount: parsed.gpuCount,
@@ -368,7 +431,7 @@ export const getMachineFacts = async (
 
   const statfsFn = deps?.statfsFreeBytes ?? defaultStatfsFreeBytes;
   const [gpu, diskBytes] = await Promise.all([
-    probeGpu(platform, exec, timeoutMs, systemMemoryTotalMiB, macAvailableMiB),
+    probeGpu(platform, exec, timeoutMs, systemMemoryTotalMiB, macAvailableMiB, systemMemoryFreeMiB),
     withTimeout(statfsFn(projectDir), timeoutMs, null),
   ]);
 

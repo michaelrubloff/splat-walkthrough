@@ -13,6 +13,7 @@ import { GfxProfile } from "./gfxProfile.ts";
  * Every frame sets every animated property from the film's time alone ([pure-time]); canvas textures are redrawn.
  */
 import * as THREE from "three/webgpu";
+import { uniform } from "three/tsl";
 import type { Engine } from "./phone.ts";
 import { roomToWorld } from "./room.ts";
 import {
@@ -24,6 +25,7 @@ import {
   faceOf,
   screenAxes,
   labelState,
+  lanternFrame,
   marqueeFrame,
   neonFrame,
   paintGroundAt,
@@ -34,6 +36,7 @@ import {
   tickerFrame,
   world,
   type DimensionItem,
+  type GatherItem,
   type GfxConfig,
   type GfxItem,
   type PaintItem,
@@ -42,6 +45,9 @@ import {
   type UV,
   type V3,
 } from "./gfxPlan.ts";
+import { loadFont } from "./fonts.ts";
+import { isFormation } from "./formation.ts";
+import { figureRaster } from "./formationRaster.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
   WHITE_ALBEDO, WhiteGainError, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, placeGain, type FitLight, type FitMaterialFactory,
@@ -50,7 +56,7 @@ import { applyTreatments, gateWear } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
-import { budgetLights, lightsLine, setPieceLights, type PieceLight } from "./fitShade.ts";
+import { budgetLights, lightsLine, nightLamps, setPieceLights, type NightLamp, type PieceLight } from "./fitShade.ts";
 import { lightLine } from "./lightBudget.ts";
 import { grain, matched, soften, wear } from "./gfxLook.ts";
 import { makeTicker } from "./kinds/ticker.ts";
@@ -63,6 +69,8 @@ import { makeBoard } from "./kinds/board.ts";
 import { makeBlade } from "./kinds/blade.ts";
 import { makeMarquee } from "./kinds/marquee.ts";
 import { makeNeon } from "./kinds/neon.ts";
+import { makeFestoon } from "./kinds/festoon.ts";
+import { makeLantern } from "./kinds/lantern.ts";
 import { makePylon } from "./kinds/pylon.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
@@ -118,11 +126,13 @@ export type Ctx = {
   fitted?: FitMaterialFactory;
   /** Lamp emission in stored color units for a given multiple of the local white (fitLight.ts). */
   backlight?: (glow?: number) => number;
+  nightWeight?: THREE.Node<"float">; // shared by the lamps and their pools on the scan
   deadBulbSeed?: number;
   frames?: ScreenFrames; // a screen's clip (src/kinds/screenFrames.ts), loaded by buildGfx before it builds
 };
 export type Built = {
-  objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[];
+  objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[]; lamps?: NightLamp[];
+  lampWall?: THREE.Vector4; // world plane of a wall lantern's bracket
   dispose?: () => void; // Detach the piece and release resources owned by this build.
   prepare?: (t: number) => Promise<void>; // load what the frame at film time t shows (a screen's clip frame)
 };
@@ -401,6 +411,9 @@ export type Gfx = {
   update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[];
 };
 
+/** The kinds that draw no lettering: a film with only these loads no font. */
+const WORDLESS: ReadonlySet<GfxItem["kind"]> = new Set(["arrow", "screen", "festoon", "lantern"]);
+
 const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built =>
   it.kind === "arrow" ? makeArrow(x, it, walk!) :
   it.kind === "paint" ? makePaint(x, it) :
@@ -410,12 +423,14 @@ const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built 
   it.kind === "pylon" ? makePylon(x, it) :
   it.kind === "marquee" ? makeMarquee(x, it) :
   it.kind === "screen" ? makeScreen(x, it) :
+  it.kind === "festoon" ? makeFestoon(x, it) :
+  it.kind === "lantern" ? makeLantern(x, it) :
   it.kind === "ticker" ? makeTicker(x, it) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
   if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
-  if (it.kind === "neon" || it.kind === "board" || it.kind === "pylon" || it.kind === "marquee" || it.kind === "screen") return faceOf(it).center;
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "pylon" || it.kind === "marquee" || it.kind === "screen" || it.kind === "festoon" || it.kind === "lantern") return faceOf(it).center;
   if (it.kind === "blade") return bladeCenter(it);
   if (it.kind === "route") {
     const r = routeDefaults(it);
@@ -432,11 +447,12 @@ function settledCenter(it: GfxItem): V3 {
 
 /**
  * The way a piece faces, for choosing its local white (nearestWhite): a face turned toward `faceToward`
- * (horizontally), up for a piece lying on the ground, none for an arrow (it turns). A new kind adds its facing here.
+ * (horizontally), up for a piece lying on the ground, none for an arrow (it turns) or a piece seen from all round. A new kind adds its facing here.
  */
 export function mainFacing(it: GfxItem, center: V3): V3 | undefined {
   if (it.kind === "paint" || it.kind === "route") return [0, 1, 0];
-  if (it.kind === "arrow") return undefined;
+  if (it.kind === "arrow" || it.kind === "festoon") return undefined;
+  if (it.kind === "lantern") return it.mount === "wall" ? lanternFrame(it).n : undefined;
   if (it.kind === "neon") return neonFrame(it).n; // its normal, out of the wall
   if (it.kind === "board") return boardFrame(it).n; // out of the wall, or toward where it is read
   if (it.kind === "blade") return bladeFrame(it).right; // its face is square to the wall: it faces along it
@@ -448,44 +464,17 @@ export function mainFacing(it: GfxItem, center: V3): V3 | undefined {
 }
 
 /**
- * The graphics' fonts, loaded here so that every engine draws the same glyphs: the latin file of each Google Fonts
- * family named in cfg.fonts, registered under a name of its own. It needs the network once per render, as the
- * branding layer's fonts do. A fallback font would be baked into the textures without a word (document.fonts.check
- * is true for a family nobody has loaded), so anything short of a loaded face stops the render ([gfx-font]).
- */
-const loadFont = async (alias: string, family: string, weight: number) => {
-  const have = () => {
-    let ok = false;
-    document.fonts.forEach((f) => {
-      if (f.family.replace(/["']/g, "") === alias && f.status === "loaded") ok = true;
-    });
-    return ok;
-  };
-  if (have()) return;
-  const css = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@${weight}&display=block`;
-  let text: string;
-  try {
-    const r = await fetch(css);
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    text = await r.text();
-  } catch (err) {
-    throw new Error(`src/gfxItems.ts: could not fetch the font "${family}" ${weight} from Google Fonts (${String(err)}): check the family's name and the network`);
-  }
-  const m = /\/\* latin \*\/\s*@font-face\s*\{[^}]*?src:\s*url\(([^)]+)\)/.exec(text) ?? /@font-face\s*\{[^}]*?src:\s*url\(([^)]+)\)/.exec(text);
-  if (!m) throw new Error(`src/gfxItems.ts: Google Fonts returned no font file for "${family}" ${weight}`);
-  const face = new FontFace(alias, `url(${m[1]})`, { weight: String(weight) });
-  await face.load();
-  // (TypeScript's DOM library has no FontFaceSet.add; every browser these engines run in does)
-  (document.fonts as unknown as { add: (f: FontFace) => void }).add(face);
-  if (!have()) throw new Error(`src/gfxItems.ts: the font "${family}" ${weight} did not load`);
-};
-
-/**
  * Builds the project's items into the engine's scene (once per page; src/gfxItems.ts is the list).
  * Expects an already-resolved config (call resolveGfx first when any item has a wake).
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const profile = e.debugProfileGfx ? new GfxProfile() : undefined;
+  // A piece made of splats is drawn by the film's effects. Here it only gets its points, once the fonts are in.
+  const authored: (GfxItem | GatherItem)[] = cfg.items, formed = authored.filter(isFormation);
+  if (formed.length) {
+    if (e.gpu.backend === "webgl2") throw new Error(`graphic "${formed[0].name}" (${formed[0].kind}) needs WebGPU; this browser fell back to WebGL2`);
+    cfg = { ...cfg, items: cfg.items.filter(it => !isFormation(it)) };
+  }
   for (const it of cfg.items) {
     designOf(it);
     if (itemNeedsFit(cfg, it)) {
@@ -498,19 +487,21 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   const walk = cfg.items.some(it => it.kind === "arrow") ? await import("./motion.ts") : undefined;
   const F = cfg.fonts;
-  if (cfg.items.some(it => it.kind !== "arrow" && it.kind !== "screen")) { // neither draws lettering
+  if (cfg.items.some(it => !WORDLESS.has(it.kind)) || formed.some(it => "lines" in it.figure)) {
     await loadFont("Gfx Head", F.head, F.headWeight);
     await loadFont("Gfx Body", F.body, F.bodyWeight);
   }
   const head = `${F.headWeight} $px "Gfx Head"`;
   const body = `${F.bodyWeight} $px "Gfx Body"`;
+  if (formed.length) e.formations?.fill(await figureRaster(formed, head, e.fileUrl));
   const colors = (look: GfxConfig) => {
     const m = (c: RGB) => matched(c, look.light), C = look.colors;
     return { plate: m(hex(C.plate)), accent: m(hex(C.accent)), ink: m(hex(C.ink)), inkDim: m(hex(C.inkDim)),
       steel: m(STEEL), dark: m([0.05, 0.052, 0.056]) };
   };
   const raw = { ...cfg, light: { exposure: 1, wb: [1, 1, 1] as const } };
-  const ctx = { e, cfg, head, body, c: colors(cfg), basic: createBasicMaterial, texMat: createTexMaterial, cutout: createCutoutMaterial };
+  const nightWeight = cfg.items.some(it => it.kind === "festoon" || it.kind === "lantern") ? uniform(0) : undefined;
+  const ctx = { e, cfg, head, body, c: colors(cfg), basic: createBasicMaterial, texMat: createTexMaterial, cutout: createCutoutMaterial, nightWeight };
   const lights: ((l: SceneLight) => void)[] = [];
   let on = true;
   const pieceLights: PieceLight[] = [];
@@ -525,20 +516,17 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const calibrations: string[] = [];
   const bake = async (at: V3, facing: V3 | undefined, name: string) => {
     if (!white) return bakeProbe(e, at, 0);
-    let calibration = await placeGain(e, 0, white, white.level);
+    const place = await placeGain(e, 0, white, white.level);
+    const rgb = white.rgb;
+    const scale = rgb && place.drawn ? place.drawn.map((v, c) => v / rgb[c]) as V3 : undefined;
+    let calibration = place;
     let local = white;
     for (let patch = nearestWhite(remaining, at, facing); patch; patch = nearestWhite(remaining, at, facing)) {
       const field = `measured.whites[${whites.indexOf(patch)}]`;
       try {
-        const candidate = await placeGain(e, 0, patch, white.level, field);
-        const ratios = candidate.gain.map((v, c) => v / calibration.gain[c]);
-        if (ratios.every(r => r >= 0.25 && r <= 4)) {
-          local = patch;
-          calibration = candidate;
-          break;
-        }
-        calibrations.push(`gfx-light "${name}": warning: skipping ${field} at [${patch.at}]: `
-          + `gain [${ratios.map(v => v.toFixed(3)).join(", ")}] relative to measured.white is outside 0.25x to 4x`);
+        calibration = await placeGain(e, 0, patch, white.level, { field, reference: place.raw, scale });
+        local = patch;
+        break;
       } catch (error) {
         if (!(error instanceof WhiteGainError)) throw error;
         calibrations.push(`gfx-light "${name}": warning: skipping ${error.message}`);
@@ -546,14 +534,19 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       remaining = remaining.filter(w => w !== patch);
     }
     const light = await bakeLight(e, at, 0, local, white.level, calibration);
-    const drawn = light.drawn ? `, drawn [${light.drawn.map(v => v.toFixed(3)).join(", ")}]` : "";
-    calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}${drawn}), `
-      + `gain [${light.gain.map(g => g.toFixed(3)).join(", ")}]`);
+    const format = (v: V3) => `[${v.map(c => c.toFixed(3)).join(", ")}]`;
+    const source = light.drawn ? `, drawn ${format(light.drawn)}`
+      : calibration.scale ? `, sheet color scaled by ${format(calibration.scale)}`
+      : local.rgb ? ", sheet color, unscaled" : "";
+    const held = light.gain.some((g, c) => g !== calibration.raw[c]) ? ", channels held to 25 %" : "";
+    calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}${source}), `
+      + `gain ${format(light.gain)}${held}`);
     return light;
   };
   const probes: (THREE.CubeTexture | FitLight | undefined)[] = [];
   const plate = e.debugWhitePlate;
   if (plate && !e.fit) throw new Error("debug.whitePlate needs the fitting layer: a film with a fitted piece");
+  let night: ReturnType<typeof nightLamps> | undefined;
   let whitePlate: ReturnType<typeof makeWhitePlate> | undefined;
   let screenTest: Awaited<ReturnType<typeof makeScreenTest>> | undefined;
   let seat: Engine["paintSeat"];
@@ -562,7 +555,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const clips = new Map<GfxItem, ScreenFrames>();
   const lampsOff = (it: GfxItem) => e.debugUnlitPiece === true || it.name === e.debugUnlitPiece;
   function buildItem(it: GfxItem, i: number): Built {
-    const seed = itemSeed(cfg.project ?? "", it, i);
+    const seed = itemSeed(cfg.project ?? "", it, authored.indexOf(it));
     const probe = probes[i];
     if (!probe) return build({ ...ctx, seed }, it, walk);
     // Let a fitted label act as a controlled light source in diagnostic stills.
@@ -643,7 +636,12 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       const line = lightsLine(budget);
       if (line) console.log(`gfx-${line}`);
       for (const light of budgeted) console.log(lightLine(light));
+      const groups = built.flatMap(({ it, b }) => b.lamps && !lampsOff(it)
+        ? [{ name: it.name, bulbs: b.lamps, wall: b.lampWall }] : []);
+      // A rebuild can keep the same number of ordinary lights but change the bulbs and shader.
+      if (groups.length || e.pieceLights?.night) e.pieceLights = undefined;
       setPieceLights(e, budgeted, 0);
+      if (groups.length) e.pieceLights!.night = night = nightLamps(groups, nightWeight);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }
   } catch (error) {
@@ -677,6 +675,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   e.paintSeat = seat;
   const updateLights = (light: SceneLight) => {
     e.fitDaylight = light.cues.reduce((day, cue) => cue.kind === "night" ? day * (1 - cue.weight) : day, 1);
+    if (night) night.weight.value = 1 - e.fitDaylight;
     for (const setLight of lights) setLight(light);
   };
   // Effects use mid-readout time, while the item animation starts at the frame timestamp.
@@ -699,12 +698,14 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     setVisible: (v) => {
       on = v;
       if (seat) seat.enabled = v;
+      if (e.formations) e.formations.visible = v;
     },
     update: (t) => {
       if (lights.length && !e.effects) updateLights({ time: t, cues: [] });
       for (const { it, b } of built) {
         const show = on && t >= it.t0 && (it.until === undefined || t < it.until);
         for (const o of b.objects) o.visible = show;
+        if (!show && b.lamps) for (const lamp of b.lamps) lamp.tint.setScalar(0);
         if (show) {
           const started = profile?.start();
           b.step(t - it.t0);
@@ -713,6 +714,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       }
       if (whitePlate) whitePlate.mesh.visible = on;
       if (screenTest) screenTest.mesh.visible = on && t >= screenTest.tOn;
+      night?.update();
       if (budgeted.length) setPieceLights(e, budgeted, t);
     },
   };

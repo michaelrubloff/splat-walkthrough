@@ -1,4 +1,5 @@
 import type { Track } from "../../core/src/track.ts";
+import type { FxCue } from "../../core/src/room.ts";
 import type { EntryRef, FilmFile } from "./filmEdit-types.ts";
 
 export type Vec3 = [number, number, number];
@@ -38,7 +39,14 @@ export type FilmValues = {
   portals: EntryValues[]; // one per PORTAL_KEYS entry
   theme: string | null; // src/scene.json theme
 };
+export type FilmLook = {
+  id: string; name: string; note?: string; cues: FxCue[];
+  fx?: Track["fx"]; fxWindows?: [number, number][]; background: Background | null;
+  fxKey: string; repaintKey: null; report: string[]; problem: string | null;
+  engines?: ("remotion" | "hyperframes" | "playcanvas")[];
+};
 export type FilmDoc = {
+  looks?: FilmLook[];
   format: "splat-walkthrough-film";
   version: 1;
   conventions: string;
