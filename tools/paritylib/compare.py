@@ -8,7 +8,7 @@ from paritylib import jobs
 
 CROP = (480, 270)
 KEYS = ("engineKey", "viewKey", "sceneKey", "fxKey")  # every review window has these
-LATER_KEYS = ("compileKey", "walkKey")  # older versions lack them
+LATER_KEYS = ("compileKey", "walkKey")  # the last two added; every version the window check can open has all six
 
 
 def compare(a, b, crop=None, black=False):
