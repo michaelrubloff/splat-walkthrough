@@ -580,6 +580,7 @@ export const startServer = async (
           film: () => film,
           history: () => watcher.history,
           buildNow: watcher.buildNow,
+          refreshFilm: watcher.refresh,
           checkDraft: watcher.checkDraft,
           sendJson,
           readBody,

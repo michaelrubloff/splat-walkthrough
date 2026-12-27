@@ -1062,13 +1062,13 @@ export const watchProject = (
       scheduleFilm(true);
     },
     checkDraft: standby.checkDraft,
-    refresh: () => new Promise<FilmExport>((resolve, reject) => {
+    refresh: (now = false) => new Promise<FilmExport>((resolve, reject) => {
       if (closed) {
         reject(new Error("The window closed."));
         return;
       }
       waiting.push({ resolve, reject });
-      scheduleFilm();
+      scheduleFilm(now);
     }),
     close: (): void => {
       waiting.forEach(r => r.reject(new Error("The window closed.")));

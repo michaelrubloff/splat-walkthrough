@@ -82,6 +82,20 @@ const filmCaughtUp = (url: string) => eventually("film versions", async () => {
   return JSON.stringify(((await f.json()) as any).sourceVersions) === JSON.stringify(await v.json());
 });
 
+/** Keep serving the old film during a deliberate stale edit, however fast the export finishes. */
+async function withFilmHeld<T>(page: ReturnType<typeof stubPageBuild>, run: () => Promise<T>): Promise<T> {
+  const rebuild = page.rebuild;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  page.rebuild = async () => { await held; return rebuild(); };
+  try {
+    return await run();
+  } finally {
+    page.rebuild = rebuild;
+    release();
+  }
+}
+
 /** Every answer of a /api/v1 route that the server used matches its sample in v1.json. */
 const contractKey = (method: string, path: string): string | undefined => {
   const bare = path.split("?")[0].replace(/\/requests\/[dn]\d+/, "/requests/:id");
@@ -409,6 +423,32 @@ test("after a window restart a taker that has not checked in again is named as u
   checkAnswers();
 });
 
+test("an edit immediately after undo or retime uses the rebuilt film even without the watcher timer", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  const ref = { list: "EFFECTS", index: 0 };
+  const moved = await call("retime", { ref, edge: "move", t: 1.5 });
+  assert.ok(!moved.isError, textOf(moved));
+  // The window must be serving the moved block before undo, or the original film could match by accident.
+  await filmCaughtUp(w.url);
+  // Freeze the file watcher's debounce so a background rebuild cannot rescue a stale edit.
+  stopTimeouts(t);
+  try {
+    const undo = await call("undo", { step: (await newestStep(call)).id });
+    assert.ok(!undo.isError, textOf(undo));
+    const del = await call("delete_entry", { ref });
+    assert.ok(!del.isError, textOf(del));
+    assert.ok(!(await call("undo", { step: (await newestStep(call)).id })).isError);
+    const again = await call("retime", { ref, edge: "move", t: 2 });
+    assert.ok(!again.isError, textOf(again));
+    const set = await call("set_value", { ref, path: ["speed"], value: 6 });
+    assert.ok(!set.isError, textOf(set));
+    assert.match(readFileSync(join(w.dir, "src", "blocking.ts"), "utf8"), /at: 2, .*speed: 6, .*back: 8/);
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
 test("set_value, retime and delete_entry edit through the window; undo reverts; the server writes no file itself", T, async (t) => {
   const w = await startWindow(t);
   const { call } = await connect(t, w.dir);
@@ -480,7 +520,8 @@ test("undo refuses a step the user made unless the user asked; it never undoes a
 });
 
 test("structured edits are the agent's own steps: another session may undo them; a stale film's retime is refused; the film carries its source versions", T, async (t) => {
-  const w = await startWindow(t);
+  const pageBuild = stubPageBuild();
+  const w = await startWindow(t, { pageBuild });
   const first = await connect(t, w.dir);
   const blocking = join(w.dir, "src", "blocking.ts");
   const original = readFileSync(blocking, "utf8");
@@ -503,16 +544,15 @@ test("structured edits are the agent's own steps: another session may undo them;
 
   // the file changes on disk and the window's film has not caught up yet: retime is a 409, nothing is written
   const edited = original + "\n// by hand\n";
-  writeFileSync(blocking, edited);
-  const moved = await first.call("retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 });
+  const moved = await withFilmHeld(pageBuild, () => {
+    writeFileSync(blocking, edited);
+    return first.call("retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 });
+  });
   assert.equal(moved.isError, true, textOf(moved));
   assert.match(textOf(moved), /nothing was written/);
   assert.equal(readFileSync(blocking, "utf8"), edited);
   // a comment-only change moves no film event, but the served film's versions catch up, and then the edit goes through
-  await eventually("film versions", async () => {
-    const [f, v] = await Promise.all([fetch(w.url + "/api/film"), fetch(w.url + "/api/v1/versions")]);
-    return JSON.stringify(((await f.json()) as any).sourceVersions) === JSON.stringify(await v.json());
-  });
+  await filmCaughtUp(w.url);
   const again = await first.call("retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 });
   assert.ok(!again.isError, textOf(again));
   checkAnswers();
@@ -909,7 +949,8 @@ test("with a window that does not answer, the program closes after CHECKOUT_MS a
 });
 
 test("set_value and delete_entry are based on the film the agent read: a stale film is refused, a retried delete never takes the next entry", T, async (t) => {
-  const w = await startWindow(t);
+  const pageBuild = stubPageBuild();
+  const w = await startWindow(t, { pageBuild });
   const { call } = await connect(t, w.dir);
   const blocking = join(w.dir, "src", "blocking.ts");
   const original = readFileSync(blocking, "utf8");
@@ -924,22 +965,27 @@ test("set_value and delete_entry are based on the film the agent read: a stale f
 
   // the file changes on disk and the film has not caught up yet: set_value is refused and nothing is written
   const edited = original + "\n// by hand\n";
-  writeFileSync(blocking, edited);
-  const stale = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 7 });
+  const stale = await withFilmHeld(pageBuild, () => {
+    writeFileSync(blocking, edited);
+    return call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 7 });
+  });
   assert.equal(stale.isError, true, textOf(stale));
   assert.match(textOf(stale), /nothing was written/);
   assert.equal(readFileSync(blocking, "utf8"), edited);
   await caughtUp();
 
   // a delete sent twice: the second is refused, so the entry that moved up into index 0 stays
-  const del = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
-  assert.ok(!del.isError, textOf(del));
-  assert.match(textOf(del), /^delete /);
-  const afterOne = readFileSync(blocking, "utf8");
-  assert.ok(!afterOne.includes('kind: "dissolve", at: 1'), "the dissolve is gone");
-  assert.ok(afterOne.includes('kind: "pattern"'));
-  const retry = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
-  assert.equal(retry.isError, true, textOf(retry));
-  assert.equal(readFileSync(blocking, "utf8"), afterOne, "the next entry was not deleted");
+  await withFilmHeld(pageBuild, async () => {
+    const del = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
+    assert.ok(!del.isError, textOf(del));
+    assert.match(textOf(del), /^delete /);
+    const afterOne = readFileSync(blocking, "utf8");
+    assert.ok(!afterOne.includes('kind: "dissolve", at: 1'), "the dissolve is gone");
+    assert.ok(afterOne.includes('kind: "pattern"'));
+    const retry = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
+    assert.equal(retry.isError, true, textOf(retry));
+    assert.match(textOf(retry), /nothing was written/);
+    assert.equal(readFileSync(blocking, "utf8"), afterOne, "the next entry was not deleted");
+  });
   checkAnswers();
 });

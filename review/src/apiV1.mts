@@ -29,6 +29,7 @@ const MAX_STILL_BYTES = 4 * 1024 * 1024;
 export type ApiV1Deps = {
   root: string;
   buildNow: () => void;
+  refreshFilm: ReturnType<typeof watchProject>["refresh"];
   checkDraft: ReturnType<typeof watchProject>["checkDraft"];
   state: () => WindowState;
   /** The film as last built (null before the first build): the source of a request's `activeNow`. */
@@ -71,6 +72,21 @@ const notes = (...lines: (string | undefined | false)[]): { note?: string } => {
   if (kept.length <= 1) return kept.length ? { note: kept[0] } : {};
   return { note: kept.map((l) => (/[.!?]$/.test(l) ? l : l + ".")).join(" ") };
 };
+
+// The next tool reads /api/film for both its positions and its base. Wait for a build started after
+// the write, even if an older build is in flight. A failed export cannot undo an already saved step.
+async function refreshAfterWrite(d: ApiV1Deps): Promise<string | undefined> {
+  // Stay within the route's answer budget even if the exporter or page build stalls.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 15_000); });
+    if (!await Promise.race([d.refreshFilm(true), timeout])) return "Saved, but the film is still rebuilding.";
+  } catch (err) {
+    return `Saved, but the film could not be rebuilt (${d.oneLineError(err)})`;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -270,12 +286,17 @@ export async function handleApiV1(
         // The edit has landed; only its history step is in doubt, so this is not a failed edit.
         note = `Saved, but the history step was merged with an outside change (${d.oneLineError(err)})`;
       }
+      // A positional delete shifts the next entry into the same ref. Keep refusing a retry against
+      // the stale film until the watcher publishes the new list.
+      const shiftsRefs = list.some(o => o.op === "delete" && o.ref.list !== "SCENE");
+      const refresh = caller && done.files.length && !shiftsRefs
+        ? refreshAfterWrite(d) : undefined;
       // A portal edit runs the project's portal check; the edit stays whatever it says. While a failure is held, any edit re-runs it.
       const portals = d.portalCheck && (touchesPortals(list) || d.portalCheck.held() !== null) ? await recheckPortals(d) : {};
       d.sendJson(res, 200, {
         versions: done.versions,
         step,
-        ...notes(note, portals.note),
+        ...notes(note, portals.note, await refresh),
         ...(portals.check !== undefined ? { check: portals.check } : {}),
       });
     } catch (err) {
@@ -314,13 +335,15 @@ export async function handleApiV1(
         const gone = top?.who === "agent" && top.requestId !== null &&
           !listRequests(d.root, { status: "all" }).some((r) => r.id === top.requestId);
         const step = history.undo();
+        const refresh = step.files.some(f => !f.binary && filmFiles.includes(f.rel as FilmFile))
+          ? refreshAfterWrite(d) : undefined;
         // Undo may fix or break the portals (undoing a fix brings the failure back): look again after any undo of a source file.
         const portals = d.portalCheck && (d.portalCheck.held() !== null || step?.files.some((f) => f.rel.startsWith("src/")))
           ? await recheckPortals(d)
           : {};
         d.sendJson(res, 200, {
           step,
-          ...notes(gone && `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.`, portals.note),
+          ...notes(gone && `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.`, portals.note, await refresh),
           ...(portals.check !== undefined ? { check: portals.check } : {}),
         });
       }
