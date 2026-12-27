@@ -43,7 +43,7 @@ def read_list(home):
 
 
 def film_files(project):
-    """Every splat file the film can show: scene.ply, its sky, and each further place and sky."""
+    """Every place's scan, sky and added files, starting with scene.ply."""
     scene_file = project / "src/scene.json"
     scene = store.read_json(scene_file)
     try:

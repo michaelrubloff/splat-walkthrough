@@ -9,6 +9,7 @@ import { deadMask } from "../gfxTreat.ts";
 import { groundDiffuseLight } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import { lightPower, lightReach } from "../lightBudget.ts";
+import { coverPaint } from "./paintSnow.ts";
 
 export { PAINT_DESIGNS } from "./designs.ts";
 
@@ -339,6 +340,12 @@ export function makePaint(x: Ctx, it: PaintItem): Built {
   material.opacityNode = show.and(keep).select(1, 0);
   material.alphaTest = 0.5;
   const mesh = new THREE.Mesh(geometry, material);
+  const place = Math.max(0, x.e.film?.places.findIndex(p => p.name === it.ground.place) ?? 0);
+  const visibility = coverPaint(mesh, x.e.layers?.[place]);
+  if (visibility && lights.length) {
+    const power = lights[0].power;
+    lights[0].power = t => power(t) * visibility(t);
+  }
   x.e.scene.add(mesh);
   return { objects: [mesh], lights,
     metrics: `paint "${it.name}" ${design}, ${cap.toFixed(2)} m capitals, ${width.toFixed(2)} m across, ${pour} s pour`,

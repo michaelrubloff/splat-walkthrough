@@ -87,6 +87,7 @@ for (const file of files) {
   if (!/^[\w.-]+$/.test(file)) throw new Error(`"${file}": a place's file is a plain name in public/`);
   const ply = resolve(root, "public", file);
   const link = resolve(comp, "assets", file);
+  if (!existsSync(ply) && file === "snow.ply") throw new Error("public/snow.ply is missing. Run tools/snowbuild.py --install.");
   if (!existsSync(ply)) throw new Error(`public/${file} is missing (new_scan.py and tools/addplace.py hard-link the captures)`);
   if (existsSync(link) && !same(ply, link)) unlinkSync(link);
   if (!existsSync(link)) linkSync(ply, link);

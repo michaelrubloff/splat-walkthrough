@@ -336,6 +336,8 @@ def scan_files(root, place=None):
         places = [places[k]]
     files = []
     for p in places:
+        if p.get("added"):
+            print(f"{p['file']}: added files ({', '.join(p['added'])}) are not reduced and are left out of the copy's record.")
         for name in (p.get("file"), p.get("sky")):
             if name is None or name in files:
                 continue

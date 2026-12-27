@@ -239,7 +239,7 @@ test("joins project rows and exposes searchable families, IDs and examples for e
   assert.deepEqual(result.entries.find(e => e.id === "pattern")?.patternDefaults, PATTERN_DEFAULTS);
   assert.deepEqual(result.entries.filter(e => e.group === "Effects").map(e => e.id),
     // Fog follows night in the catalog.
-    ["dissolve", "scan", "night", "fog", "snow", "unroll", "ripple", "pattern", "morph"]);
+    ["dissolve", "scan", "night", "fog", "builtSnow", "snow", "unroll", "ripple", "pattern", "morph"]);
   for (const [id, labels, families] of [["pattern", PATTERN_LABEL, PATTERN_FAMILY], ["morph", MASK_LABEL, MASK_FAMILY]] as const) {
     const entry = result.entries.find(e => e.id === id)!;
     const modes = entry.modeGroups!.flatMap(g => g.modes.map(m => ({ ...m, family: g.family })));
@@ -297,7 +297,7 @@ test("localhost serves the library for an exported starter film and only serves 
   writeFileSync(join(project, "package.json"), '{"name":"library-test","type":"module"}');
   const place = { scale: 1, floor: 0, rot: [0,0,0], flipX: false, room: { C: [0,0], A: [1,0], N: [0,1] } };
   writeFileSync(join(src, "scene.json"), JSON.stringify({
-    ...place,
+    ...place, added: ["snow.ply"],
     places: [{ ...place, file: "target.ply" }],
     portals: [{ from: 0, to: 1, radius: 2, center: 1.5, entry: { at: [4, 0], face: [-1, 0] }, exit: { at: [0, 0], see: [1, 0] } }],
   }));
@@ -371,7 +371,8 @@ test("cueFromExample parses dissolve, every Effects catalog entry, and edge case
   assert.equal(cueFromExample, cueFromExamplePure);
   const copy = readCatalogCopy();
   const effects = copy.entries.filter(e => e.group === "Effects");
-  assert.equal(effects.length, 9); // Fog is the ninth effect.
+  assert.equal(effects.length, 10);
+  assert.deepEqual(cueFromExample(effects.find(e => e.id === "builtSnow")!.example), { kind: "builtSnow", at: .5, grow: 3 });
 
   const dissolve = effects.find(e => e.id === "dissolve")!;
   assert.deepEqual(cueFromExample(dissolve.example), {

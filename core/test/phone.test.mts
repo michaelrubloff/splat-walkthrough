@@ -213,7 +213,7 @@ async function stagedRig(t: TestContext) {
         export const createRenderer = ({ canvas }) => canvas ?? document.createElement();
         export const GpuArrays = { fromData: (r, data) => { r.whole(data); return { ...data, dispose() {} }; } };
         export class SplatRenderer extends Object3D {
-          constructor({ objectParams }) { super(); this.objectParams = { maxShDegree: 4, ...objectParams }; }
+          constructor({ objectParams, collection }) { super(); this.collection = collection; this.objectParams = { maxShDegree: 4, ...objectParams }; }
           viewFor() { return {}; } dispose() {}
         }
       `;
@@ -273,7 +273,8 @@ async function stagedRig(t: TestContext) {
     const range = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get("Range") ?? "");
     requests.push(url + " " + (range?.[0] ?? "whole"));
     if (!url.startsWith("cache/")) {
-      const header = "ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\n" +
+      const comments = url.endsWith("snow.ply") ? "comment snow_mm 0 1\n" : "";
+      const header = "ply\nformat binary_little_endian 1.0\n" + comments + "element vertex 1\nproperty float x\nproperty float y\n" +
         "property float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
       return new Response(new Blob([header, new Uint8Array(15)]).stream());
     }
@@ -310,6 +311,58 @@ const finishStage = async (e: Engine) => {
   while (!e.stage!.step());
 };
 const later = () => new Promise(resolve => setTimeout(resolve, 20));
+
+test("an added file follows the sky, shares the matrix and makes exactly one more request", { timeout: 30000 }, async t => {
+  const rig = await stagedRig(t);
+  const old = await rig.open({}, [["scene.ply", "sky.ply"]]);
+  assert.deepEqual(old.layers[0].map(o => o.kind), ["capture", "sky"]);
+  assert.deepEqual(rig.requests, ["scene.ply whole", "sky.ply whole"]);
+  assert.equal(old.effects, undefined);
+  const matrix = old.layers[0][0].object.matrixWorld!.toArray();
+  for (const sky of [[], ["sky.ply"]]) {
+    const files = ["scene.ply", ...sky, "snow.ply"];
+    const e = await rig.open({ film: { places: [{ name: "first", files, matrix, added: ["snow.ply"] }],
+      far: 200, extSplats: false, portals: [], look: null } });
+    assert.deepEqual(e.layers[0].map(o => o.kind), ["capture", ...sky.map(() => "sky"), "added"]);
+    assert.equal(e.layers[0].at(-1)!.object.matrixWorld, e.layers[0][0].object.matrixWorld);
+    assert.deepEqual(rig.requests, files.map(f => f + " whole"));
+    assert.equal(e.layers[0].at(-1)!.visible, true);
+    const off = await rig.open({ film: e.film, debug: { noFx: true } });
+    assert.equal(off.effects, undefined);
+    assert.equal(off.layers[0].at(-1)!.visible, true);
+    assert.deepEqual(off.splats.collection.objects.map(o => o.count), e.splats.collection.objects.map(o => o.count));
+    assert.equal(off.splats.collection.objects.length, files.length);
+  }
+});
+
+test("meter follows only installed snow through a mid-film arrival and thaw", { timeout: 30000 }, async t => {
+  const rig = await stagedRig(t);
+  const fx = { glow: 0, glowKey: 1, items: [
+    { kind: "snow" as const, place: 0, t0: 0, grow: 1, tMelt: 20, melt: 1, fog: .1, flakes: 5, box: [2, 4, 2], ground: 0 },
+  ] };
+  const debug = { noFx: true };
+  const old = await rig.open({ debug, fx });
+  assert.equal(old.effects, undefined);
+  const matrix = old.layers[0][0].object.matrixWorld!.toArray();
+  const e = await rig.open({ debug, film: { places: [{ name: "street", files: ["scene.ply", "sky.ply", "snow.ply"],
+    matrix, added: ["snow.ply"] }], far: 200, extSplats: false, portals: [], look: null },
+    fx: { ...fx, items: [...fx.items, { kind: "builtSnow", place: 0, t0: 200 / 30, grow: 2, tMelt: 12, melt: 2 }] } });
+  const [capture, sky, snow] = e.layers[0];
+  assert.equal(e.layers[0].length, 3); // no flakes
+  Object.assign(e.renderer, { setRenderTarget() {}, setClearColor() {}, clear() {}, render() {} });
+  for (const pass of [e.passA, e.passB]) t.mock.method(pass.quad, "render", () => {});
+  for (const [frame, phase] of [[0, "bare"], [200, "bare"], [230, "partial"], [300, "full"],
+    [390, "partial"], [421, "bare"], [230, "partial"]] as const) {
+    const input = { frame, t: frame / 30, pos: [0, 0, 0], quat: [0, 0, 0, 1], pupilMm: 2, focus: 1,
+      qTab: new Array(4 * e.passA.table.length).fill(0) } as Parameters<typeof rig.phone.renderFrameTo>[1];
+    await rig.phone.renderFrameTo(e, input, "meter", null);
+    const drawn = e.splats.collection.objects;
+    assert.equal(drawn.length, phase === "bare" ? 2 : 3);
+    assert.equal(drawn[0].object, capture.captured);
+    assert.equal(drawn[1].object, sky.captured);
+    if (phase !== "bare") assert.equal(drawn[2].object === snow.captured, phase === "full");
+  }
+});
 
 test("only a WebGPU open of a saved scan with SH and no fitted graphics is staged", { timeout: 30_000 }, async t => {
   const rig = await stagedRig(t);
@@ -470,7 +523,7 @@ for (const [width, height] of [[1920, 1080], [1080, 1920], [3840, 2160]]) {
 }
 
 for (const kind of ["plain", "effects", "portal", "fit"]) {
-  test(`renderFrame keeps the ${kind} pass order and renderFrameTo stops at its target`, { timeout: 30_000 }, async () => {
+  test(`renderFrame keeps the ${kind} pass order and renderFrameTo stops at its target`, { timeout: 30_000 }, async t => {
     const { phone, THREE } = await phoneModules();
     const calls: string[] = [];
     const mark = (name: string) => () => { calls.push(name); };
@@ -515,6 +568,16 @@ for (const kind of ["plain", "effects", "portal", "fit"]) {
     assert.deepEqual(calls, [...start, "picture", "B"]);
     assert.equal(e.dof.apertureTan.value, 0);
     assert.equal(e.pending, undefined);
+    if (kind === "fit") {
+      const capture = { count: 1, generator: {} }, snow = { count: 2, generator: {} };
+      const seat = t.mock.fn((_place, source) => source);
+      Object.assign(e, {
+        layers: [[{ kind: "capture", visible: true, object: capture }, { kind: "added", visible: true, object: snow }]],
+        paintSeat: { enabled: true, objectFor: seat },
+      });
+      await phone.renderFrameTo(e, input, "final", null);
+      assert.deepEqual(seat.mock.calls.map(call => call.arguments[1]), [capture]);
+    }
     await phone.finishFrame(e);
     assert.equal(calls.at(-1), "finish");
   });
@@ -533,7 +596,8 @@ test("a WebGL2 view without a collection keeps the shared collection and waits f
     setRenderTarget() {}, setClearColor() {}, clear() {}, render() { log.push("render"); },
     getContext: () => ({ finish() { log.push("finish"); } }),
   };
-  const e = { renderer, clear: 0, dof: { apertureTan: { value: 1 } }, layers: [[]],
+  const added = { kind: "added", visible: true, object: { count: 2, generator: {} } };
+  const e = { renderer, clear: 0, dof: { apertureTan: { value: 1 } }, layers: [[added]],
     gpu: { backend: "webgl2" }, splats } as unknown as Engine;
   const camera = new THREE.PerspectiveCamera();
   await phone.drawPlace(e, camera);

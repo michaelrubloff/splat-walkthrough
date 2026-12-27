@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -15,6 +15,12 @@ async function project(t: TestContext) {
   const dir = await directorFixture();
   t.after(() => removeTempProject(dir));
   const file = (f: string) => join(dir, f);
+  for (const script of ["fxcheck.mts", "snowPaint.mts"]) {
+    copyFileSync(join(import.meta.dirname, "../scripts", script), file("scripts/" + script));
+  }
+  for (const source of ["snowDepth.ts", "places.ts"]) {
+    copyFileSync(join(import.meta.dirname, "../src", source), file("src/" + source));
+  }
   const read = (f: string) => readFileSync(file(f), "utf8");
   const json = (f: string) => JSON.parse(read(f));
   const write = (f: string, value: unknown) => writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
@@ -32,7 +38,7 @@ async function project(t: TestContext) {
   return { file, read, write, json, run, pass, load };
 }
 
-test("look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
+test("shared look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
   const files = [
     "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
@@ -40,7 +46,16 @@ test("look engine files in director-room match core byte for byte", { timeout: 5
     "scripts/save-splat.mts", "scripts/splatPlan.mts", "scripts/plyRows.mts", "scripts/fxKernel.mts", "scripts/glslCpu.mts", "scripts/shaderText.mts",
   ];
   for (const f of files) {
-    const source = readFileSync(join(import.meta.dirname, "..", f));
+    let source = readFileSync(join(import.meta.dirname, "..", f));
+    // The frozen fixture predates null as an empty added list.
+    if (f === "src/places.ts") source = Buffer.from(source.toString()
+      .replace("added?: string[] | null;", "added?: string[];")
+      .replace("if (d.added != null)", "if (d.added !== undefined)"));
+    // Only core checks paint under snow. Compare every other byte of the original checker.
+    if (f === "scripts/fxcheck.mts") source = Buffer.from(source.toString().replace(
+      // A Windows checkout may hold CRLF line ends.
+      /\{\r?\n    checkSnowWalk\(path\);\r?\n    const \{ checkSnowPaint \} = await import\("\.\/snowPaint\.mts"\);\r?\n    await checkSnowPaint\(path\);\r?\n  \}/,
+      "checkSnowWalk(path);"));
     assert.ok(source.equals(readFileSync(join(DIRECTOR_FIXTURE, f))), `Sync director-room/${f} from core/${f}`);
   }
 });
@@ -134,6 +149,105 @@ test("the look guide defers timing to the engine and demonstrates a used moment"
   assert.match(guide, /--at beat --moment beat=4/);
   assert.match(guide, /DEFAULT_WHEN/);
   assert.doesNotMatch(guide, /without a fit steady effects hold/);
+});
+
+test("added is optional, follows the sky per place and is required for builtSnow", { timeout: 60000 }, async t => {
+  const { read, write, json, pass, run } = await project(t);
+  const scene = json("src/scene.json");
+  const track = () => {
+    pass("export-track", "--frames", "0-1");
+    return json("tools/out/track.json");
+  };
+  const old = track();
+  for (const p of old.film.places) assert.deepEqual(Object.keys(p), ["name", "files", "matrix"]);
+  write("src/scene.json", { ...scene, added: [] });
+  assert.deepEqual(track(), old);
+  write("src/scene.json", { ...scene, added: null, places: scene.places.map((p: object) => ({ ...p, added: null })) });
+  assert.deepEqual(track(), old);
+  write("src/scene.json", { ...scene, sky: "sky.ply", added: ["snow.ply"],
+    places: [{ ...scene.places[0], added: ["extra.ply"] }] });
+  assert.deepEqual(track().film.places.map((p: { files: string[] }) => p.files),
+    [["scene.ply", "sky.ply", "snow.ply"], ["scene.ply", "extra.ply"]]);
+  const { places, portals, ...single } = scene;
+  write("src/scene.json", single);
+  assert.ok(!("film" in track()));
+  const source = read("src/blocking.ts");
+  const cue = (melt: number) => write("src/blocking.ts", source.replace("EFFECTS: FxCue[] = [",
+    `EFFECTS: FxCue[] = [{ kind: "builtSnow", at: 1, grow: 2, melt: ${melt} },`));
+  cue(4);
+  assert.match(run("fxcheck").stdout, /FAIL.*snowbuild.py --install/);
+  write("src/scene.json", { ...single, added: ["snow.ply"] });
+  assert.match(run("fxcheck").stdout, /FAIL.*public\/snow.ply is missing/);
+  write("public/snow.ply", "file for the existence check");
+  const withSnow = track();
+  assert.equal(withSnow.film.far, 200);
+  assert.equal(withSnow.film.extSplats, false);
+  assert.deepEqual(withSnow.film.places[0].files, ["scene.ply", "snow.ply"]);
+  assert.deepEqual(withSnow.fx.items[0], { kind: "builtSnow", place: 0, t0: 1, grow: 2, tMelt: 4, melt: 2 });
+  assert.doesNotMatch(pass("fxcheck"), /different walk/);
+  write("public/snow.ply", `ply\nformat binary_little_endian 1.0\ncomment snow_walk ${"0".repeat(64)}\n`);
+  assert.match(pass("fxcheck"), /WARN.*different walk.*export-timeline.*snowbuild/);
+  cue(.5);
+  assert.match(run("fxcheck").stdout, /FAIL.*melts before/);
+  write("src/scene.json", { ...single, added: ["../snow.ply"] });
+  assert.match(run("fxcheck").stderr, /invalid or repeated added file/);
+});
+
+test("fxcheck warns once per film for paint that can show through settled snow", { timeout: 30000 }, async t => {
+  const { file, read, write, json, pass } = await project(t);
+  const { places, portals, ...scene } = json("src/scene.json");
+  const blocking = read("src/blocking.ts");
+  const effects = (cue: string) => write("src/blocking.ts", blocking.replace(/export const EFFECTS: FxCue\[\] = \[[^]*?\n\];/,
+    `export const EFFECTS: FxCue[] = [${cue}];`));
+  effects("");
+  const ground = { origin: [0, 0], along: [1, 0], across: [0, 1], step: 1, ns: 2, nd: 2,
+    hTop: [0, 0, 0, 0], light: Array(12).fill(1), sun: [1, 1, 1, 1] };
+  const paint = { kind: "paint", name: "crossing", lines: ["GO"], t0: 0, at: { u: 0, v: 0 }, along: { u: 1, v: 0 }, ground };
+  const graphics = (...items: object[]) => write("src/gfxItems.ts", `export const GFX = ${JSON.stringify({ items })};`);
+  graphics(paint, { ...paint, name: "bare", at: { u: 8, v: 0 } });
+  write("src/scene.json", scene);
+  const warnings = () => pass("fxcheck").split(/\r?\n/).filter(line => /^WARN .*paint/i.test(line));
+  assert.deepEqual(warnings(), []);
+  write("src/scene.json", { ...scene, added: ["snow.ply"] });
+  const fields = "x y z f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split(" ");
+  const head = ["ply", "format binary_little_endian 1.0", "element vertex 1", ...fields.map(f => "property float " + f), "end_header", ""];
+  const row = Buffer.alloc(fields.length * 4);
+  row.writeFloatLE(.1, 4);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
+  const warning = "WARN  Paint stays visible until the snow over it is nearly complete, so a dark patch may show through.";
+  assert.deepEqual(warnings(), [warning]);
+  const current = head.toSpliced(2, 0, "comment snow_mm " + "0 ".repeat(100) + "1");
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), [warning], "half opacity despite valid rise bins");
+  row.writeFloatLE(Math.log(19), 24);
+  row.writeFloatLE(.12, 4);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), []);
+  row.writeFloatLE(.195, 4);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), [warning], "older drift above the separate-object guard");
+  row.writeFloatLE(.1, 4);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  effects('{ kind: "builtSnow", at: 1, grow: 2, melt: 5 }');
+  assert.deepEqual(warnings(), [], "ordinary arrival and melt leave no patch once settled");
+  graphics(paint, { ...paint, name: "second" });
+  row.writeFloatLE(0, 24);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), [warning], "two graphics under a translucent edge");
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
+  assert.deepEqual(warnings(), [warning], "older snow without rise bins");
+  graphics({ ...paint, until: 3 }, { ...paint, name: "late", t0: 5 });
+  assert.deepEqual(warnings(), [], "paint only during growth or melt");
+  graphics({ ...paint, until: 1 });
+  assert.deepEqual(warnings(), []);
+  effects("");
+  mkdirSync(file("tools/out/snow"), { recursive: true });
+  write("tools/out/snow/report.json", { options: { dry: [[[-2, -2], [2, 2]]] } });
+  assert.deepEqual(warnings(), []);
+  write("public/snow.ply", "older file");
+  assert.deepEqual(warnings(), []);
+  write("tools/out/snow/report.json", { options: { dry: [] } });
+  assert.deepEqual(warnings(), [warning]);
 });
 
 test("original track sampling and checker transcript survive, and a look preserves the camera", { timeout: 45000 }, async t => {

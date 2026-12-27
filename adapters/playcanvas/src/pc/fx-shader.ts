@@ -25,6 +25,7 @@ const KIND_GLSL: Record<FxItem["kind"], () => string> = {
   scan: fxScanGlsl,
   night: fxNightGlsl,
   fog: radixOnly("fog"),
+  builtSnow: radixOnly("builtSnow"),
   snow: fxSnowGlsl,
   unroll: fxUnrollGlsl,
   ripple: fxRippleGlsl,
@@ -53,6 +54,7 @@ const callFor = (it: FxItem, key: number): string => {
     case "ripple":
       return `fxRippleSplat(t, ${f(it.t0)}, ${v3(it.anchor)}, ${f(it.speed)}, ${f(it.amp)}, ${f(it.wave)}, ${f(it.life)}, pos, rgba);`;
     case "fog":
+    case "builtSnow":
     case "pattern":
     case "morph":
     case "formation":

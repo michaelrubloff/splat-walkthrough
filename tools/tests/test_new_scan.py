@@ -283,12 +283,43 @@ class NewScanFromTests(unittest.TestCase):
 
     def test_from_links_the_sky_and_further_places(self):
         names = ["scene_sky.ply", "chambers.ply", "chambers_sky.ply"]
-        src = self.make_source_with({"sky": names[0], "places": [{"name": "chambers", "file": names[1], "sky": names[2]}]},
+        src = self.make_source_with({"sky": names[0], "added": None, "places": [
+            {"name": "chambers", "file": names[1], "sky": names[2], "added": None}]},
                                     *names)
         out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
         for name in names:
             self.assertTrue((self.folder / "Second/public" / name).samefile(src / "public" / name), name)
         self.assertNotIn("Warning: public/", out)
+
+    def test_from_links_added_files_only_for_the_same_scan(self):
+        names = ["snow.ply", "extra.ply", "deck.ply"]
+        src = self.make_source_with({"added": names[:2], "places": [{"file": "deck.ply", "added": ["frost.ply"]}]},
+                                    *names, "frost.ply")
+        other = self.folder / "other.ply"
+        other.write_bytes(PLY_B_SAME_SIZE)
+        for project, scan in (("Same", self.ply_a), ("Saved", self.save_splat(src)), ("Other", other)):
+            out = self.run_new_scan("--name", project, "--from", src, "--ply", scan).stdout
+            dest = self.folder / project
+            scene = json.loads((dest / "src/scene.json").read_bytes())
+            if project == "Same":
+                self.assertEqual(scene["added"], names[:2])
+                self.assertEqual(scene["places"][0]["added"], ["frost.ply"])
+                for name in [*names, "frost.ply"]:
+                    self.assertTrue((dest / "public" / name).samefile(src / "public" / name))
+                self.assertNotIn("WARNING:", out)
+            else:
+                self.assertRegex(out, r"WARNING: .*snow.ply.*extra.ply.*frost.ply.*src/scene.json")
+                self.assertNotIn("added", scene)
+                for place in scene.get("places", []):
+                    self.assertNotIn("added", place)
+                expected = ["deck.ply", "scene.ply"] if project == "Saved" else ["scene.ply"]
+                self.assertEqual(sorted(p.name for p in (dest / "public").iterdir()), expected)
+
+    def test_from_missing_snow_suggests_rebuilding_it(self):
+        src = self.make_source_with({"added": ["snow.ply"]})
+        out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
+        self.assertRegex(out, r"Warning: public/snow.ply .*snowbuild.py --install")
+        self.assertNotIn("take the place out", out)
 
     def test_from_warns_about_a_missing_sky_and_never_follows_a_path(self):
         (self.folder / "outside.ply").write_bytes(b"outside")

@@ -1,14 +1,15 @@
 // Each draw reads the film clock, world-space lens and stored splat index. Seeking
 // to a frame selects the same objects and uniforms as rendering it in sequence.
 import { Loop, uniformArray } from "three/tsl";
-import { Color, Matrix4, Quaternion, Vector3, type DataTexture } from "three/webgpu";
+import { Color, DataTexture, FloatType, Matrix4, Quaternion, RedFormat, Vector3 } from "three/webgpu";
 import { GpuSplats, SplatGenerator, SplatProjector, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
-import { FX_LUMA, FX_NIGHT, FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
+import { FX_LUMA, FX_NIGHT, FX_ON_SKY, builtSnowAt, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
-  fxDissolveSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
+  builtSnowHaze, fxDissolveSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
 } from "./fx.tsl.ts";
 import type { PlaceObject } from "./phone.ts";
+import { snowBins } from "./snowDepth.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
@@ -198,13 +199,34 @@ export function spillOnCapture(source: AnySplatObject, state: PieceLightState): 
  * without lit pieces draws its captures untouched).
  */
 export const withSpill = (source: AnySplatObject, kind: string, lights: PieceLightState | false | undefined): AnySplatObject =>
-  lights && lights.slots.length && kind === "capture" ? spillOnCapture(source, lights) : source;
+  lights && lights.slots.length && (kind === "capture" || kind === "added") ? spillOnCapture(source, lights) : source;
 
-export const modifiersFor = (def: FxDef, place: number, fileIndex: number): FxItem[] =>
-  def.items.filter(it => it.kind !== "fog" && it.kind !== "morph" && it.kind !== "formation" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
+export const modifiersFor = (def: FxDef, place: number, file: number | PlaceObject["kind"]): FxItem[] =>
+  def.items.filter(it => it.kind !== "fog" && it.kind !== "morph" && it.kind !== "formation" && it.kind !== "builtSnow" &&
+    it.place === place && (file === 0 || file === "capture" || file === "added" || FX_ON_SKY.includes(it.kind)));
+
+// snowbuild groups rows by millimeter of rise. The PLY stays a plain, fully grown surface.
+export function snowDepths(comments: unknown, count: number) {
+  const bins = snowBins(comments, count);
+  if (!bins) {
+    throw new Error("builtSnow needs a depth for each splat. Rebuild public/snow.ply with tools/snowbuild.py --install.");
+  }
+  const width = 2048, height = Math.max(1, Math.ceil(count / width));
+  const data = new Float32Array(width * height);
+  let offset = 0;
+  bins.forEach((n, mm) => {
+    data.fill(mm / 1000, offset, offset + n);
+    offset += n;
+  });
+  const texture = new DataTexture(data, width, height, RedFormat, FloatType);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+type SnowLayer = { weight: TslNode; depths?: DataTexture };
 
 function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNode, s: FxFields,
-  pattern?: PatternUniforms, sector?: TslNode, modes?: number[]) {
+  pattern?: PatternUniforms, sector?: TslNode, modes?: number[], onSnow = false) {
   const t0 = float(it.t0);
   switch (it.kind) {
     case "pattern":
@@ -222,6 +244,7 @@ function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNod
         v3(fxUnitColor(p?.lit ?? zero)), float(p?.gain ?? 0), p?.reach ?? 1, key, s);
     }
     case "snow":
+      if (onSnow) return builtSnowHaze(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
       return fxSnowSettleSplat(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
     case "unroll":
       return fxUnrollSplat(i, t, t0, v3(it.from), v3(it.dir), float(it.speed), float(it.lead), it.zone,
@@ -236,7 +259,7 @@ function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNod
 // space so a stationary splat retains its stored center even on a translated scan.
 export function createWorldModifier(items: FxItem[], glowKey: number, clock: TslNode,
   lens: TslNode, matrix: Matrix4, patterns?: ReadonlyMap<FxItem, PatternUniforms>, sectors?: ReadonlyMap<FxItem, TslNode>,
-  modes?: number[]): SplatModifier {
+  modes?: number[], snow?: SnowLayer): SplatModifier {
   const orientation = new Quaternion();
   const scale = new Vector3();
   matrix.decompose(new Vector3(), orientation, scale);
@@ -255,18 +278,25 @@ export function createWorldModifier(items: FxItem[], glowKey: number, clock: Tsl
       quat: fxQuatMul(q, splat.get("quaternion")).toVar(),
       rgba: vec4(splat.get("rgb"), splat.get("opacity")).toVar(),
     };
+    if (snow?.depths) {
+      const i = splat.get("index"), width = uint(snow.depths.image.width);
+      const depth = TSL.textureLoad(snow.depths, TSL.ivec2(i.mod(width), i.div(width)), 0).r;
+      fields.pos.y.subAssign(depth.mul(snow.weight.oneMinus()));
+    }
     const active = windows.map(([a, b], k) => patterns?.get(items[k])?.active ?? clock.greaterThan(a).and(clock.lessThan(b)));
     items.forEach((it, k) => {
       const pattern = patterns?.get(it);
-      If(active[k], () => { applyItem(it, splat.get("index"), clock, lens, key, fields, pattern, sectors?.get(it), modes); });
+      If(active[k], () => { applyItem(it, splat.get("index"), clock, lens, key, fields, pattern, sectors?.get(it), modes, !!snow); });
     });
     const whenActive = (writes: (it: FxItem) => boolean, write: () => void) => {
       const conditions = active.filter((_, k) => writes(items[k]));
       if (conditions.length) If(conditions.reduce((a, b) => a.or(b)), write);
     };
-    whenActive(it => fxMovesCapture(it.kind), () => {
-      out.get("center").addAssign(local.mul(vec4(fields.pos.sub(center), 0)).xyz);
-    });
+    const move = () => { out.get("center").addAssign(local.mul(vec4(fields.pos.sub(center), 0)).xyz); };
+    if (snow?.depths) {
+      move();
+      fields.rgba.a.mulAssign(snow.weight);
+    } else whenActive(it => fxMovesCapture(it.kind), move);
     whenActive(it => ["dissolve", "scan", "unroll"].includes(it.kind), () => {
       out.get("scales").assign(fields.scl.div(scale.x));
     });
@@ -339,6 +369,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
     generators.add(object.generator);
     return object;
   };
+  let depths: DataTexture[] | undefined;
   let removed = false;
   const patterns = new Map<FxItem, PatternUniforms>();
   const morphs = new Map<number, ReturnType<typeof createMorphDraw>>();
@@ -399,8 +430,23 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
       const swapped = new Set<PlaceObject>(); // the captures whose reader the draws below set at every time
       for (const entry of layers.flat()) {
         if (entry.kind === "effect") continue;
-        const items = modifiersFor(def, entry.place, entry.file).filter(it => it.kind !== "pattern" || it.mode !== 0 || it.layout || modes?.pattern);
-        if (!items.length) continue;
+        const isSnow = entry.kind === "added" && entry.source?.name === "snow.ply";
+        const cue = isSnow && def.items.find(it => it.kind === "builtSnow" && it.place === entry.place);
+        let snow: SnowLayer | undefined;
+        if (entry.kind === "added" && cue && cue.kind === "builtSnow") {
+          const texture = snowDepths(entry.data.meta.comments, entry.data.count);
+          (depths ??= []).push(texture);
+          const weight = uniform(0);
+          snow = { weight, depths: texture };
+          const envelope = { current: 0, at: (t: number) => builtSnowAt(cue, t, 1).weight };
+          entry.snowWeight = envelope;
+          draws.push(t => {
+            weight.value = envelope.current = envelope.at(t);
+            entry.visible = weight.value > 0;
+          });
+        } else if (isSnow) snow = { weight: float(1) };
+        const items = modifiersFor(def, entry.place, entry.kind).filter(it => it.kind !== "pattern" || it.mode !== 0 || it.layout || modes?.pattern);
+        if (!items.length && !snow?.depths) continue;
         const stored = entry.captured ??= entry.object;
         const volumes = items.filter(it => it.kind === "pattern" && (it.layout || modes?.pattern?.includes(0)));
         // The low index reads the original capture (including its SH and leaf remap).
@@ -424,10 +470,10 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
             }
             const viewOrigin = mat4(entry.matrix.clone().invert()).mul(vec4(eye, 1)).xyz;
             const source = GpuSplats.splatOf(stored.generator, index.mod(count), { ...context, viewOrigin });
-            return createWorldModifier(items, key, clock, lens, entry.matrix, patterns, sectors, modes?.pattern)(source);
+            return createWorldModifier(items, key, clock, lens, entry.matrix, patterns, sectors, modes?.pattern, snow)(source);
           },
         } : SplatGenerator.forArrays(entry.arrays, {
-          remap: entry.leaves ? "indices" : undefined, modifiers: [createWorldModifier(items, key, clock, lens, entry.matrix, patterns, undefined, modes?.pattern)],
+          remap: entry.leaves ? "indices" : undefined, modifiers: [createWorldModifier(items, key, clock, lens, entry.matrix, patterns, undefined, modes?.pattern, snow)],
         });
         const modified = { ...stored, generator };
         trackReader(modified);
@@ -442,7 +488,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
         // An idle covariance capture uses its original reader, avoiding a round trip
         // through scales and quaternion. Both programs are built once and reused.
         draws.push(t => {
-          if (!active.some(on => on(t))) { entry.object = stored; return; }
+          if ((!snow?.depths || snow.weight.value === 1 || !entry.visible) && !active.some(on => on(t))) { entry.object = stored; return; }
           const copies = volumes.reduce((n, it) => {
             const u = patterns.get(it)!;
             return n * (u.active.value && u.volumetric.value ? u.instanceCount.value : 1);
@@ -496,6 +542,10 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
       for (const layer of layers) {
         for (let i = layer.length - 1; i >= 0; i--) {
           const entry = layer[i];
+          if (entry.kind === "added") {
+            entry.visible = true;
+            delete entry.snowWeight;
+          }
           if (entry.kind !== "effect") entry.object = entry.captured ?? entry.object;
           else if (extras.includes(entry)) layer.splice(i, 1);
         }
@@ -509,6 +559,8 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
       // have no dispose method and go away with their draw closures and programs.
       for (const generator of generators) SplatProjector.dispose(generator);
       generators.clear();
+      depths?.forEach(texture => texture.dispose());
+      depths = undefined;
       draws.length = extras.length = 0;
       morphs.clear();
       patterns.clear();

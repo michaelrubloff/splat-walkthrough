@@ -329,6 +329,16 @@ class Tool(Case):
         self.assertIn("too few", out)
         self.assertFalse((self.root / "review").exists())
 
+    def test_added_files_are_left_out_of_the_copy_and_its_record(self):
+        self.scene({"added": ["snow.ply"], "places": [{"file": "second.ply", "added": ["extra.ply"]}]})
+        write_ply(self.root / "public/snow.ply", splats(3000))
+        code, out, err = self.run_tool("--splats", 1000, "--place", "0")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertRegex(out, r"added files .*snow.ply.*not reduced.*left out of the copy's record")
+        self.assertNotIn("extra.ply", out)
+        self.assertFalse((self.folder / "snow.ply").exists())
+        self.assertNotIn("snow.ply", json.dumps(self.record()))
+
     def test_every_place_and_only_the_big_sky(self):
         for name, n in (("big hall.ply", 2500), ("scene_sky.ply", 300), ("hall_sky.ply", 2000)):
             write_ply(self.root / "public" / name, splats(n))

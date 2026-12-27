@@ -447,6 +447,12 @@ def check_places(root, use_node, engine="remotion"):
         return
     places, portals = sj.get("places", []), sj.get("portals", [])
     files = [("first place's sky", sj.get("sky"))]
+    for place in [sj, *places]:
+        added = place.get("added", [])
+        if not isinstance(added, list) or not all(isinstance(f, str) and re.fullmatch(r"[\w-][\w.-]*\.ply", f, re.I) for f in added):
+            report("FAIL", "[places]", "added must list PLY filenames in public/")
+        else:
+            files.extend(("added file", f) for f in added)
     for pl in places:
         files += [(f"place {pl.get('name', '?')}", pl.get("file")), (f"place {pl.get('name', '?')}'s sky", pl.get("sky"))]
     missing = [f"{what}: public/{f}" for what, f in files if f and not (root / "public" / f).exists()]
@@ -1014,6 +1020,8 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, 
     except ValueError:
         sj = {}
     places, portals = sj.get("places", []), sj.get("portals", [])
+    if any(p.get("added") for p in [sj, *places]):
+        report("FAIL", "[pc-fx]", "added files and builtSnow need Remotion or HyperFrames")
     more = places or portals
     if more:
         reason = None

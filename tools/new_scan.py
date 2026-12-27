@@ -35,7 +35,7 @@ usage: python -I new_scan.py --name <scan> --scan <capture> [--lod <n>] [--engin
               When --ply is the same scan as the source's public/scene.ply, its room calibration (src/scene.json) and
               src/generated/ files (afdepth.json, floor.json, floors.json, exposure.json, survey.json) are kept; when
               the scan differs, neutral placeholders are written with a warning.
-              For the same scan, --from links the sky and further places and copies public/air.json if present.
+              For the same scan, --from links each place's scan, sky and added files and copies public/air.json if present.
               A look saved from that scan (tools/save_splat.py) keeps src/scene.json and the floor maps, and autofocus
               if no splat moved. Its sky comes along too. The effects that are already in that scan are named:
               remove them from the copy.
@@ -245,15 +245,17 @@ def link_scan_cache(src, dest):
         pass  # Optional speed-up. The review window can always decode the PLY.
 
 
-def link_scene_files(src, dest, skip_first_sky=False):
-    """Hard-link the sky and the further places that the kept src/scene.json names."""
+def named_scans(src_scene):
     try:
-        scene = json.loads((Path(src) / "src/scene.json").read_text(encoding="utf-8-sig"))
-        named = list(scene_scans(scene))
+        return list(scene_scans(json.loads(Path(src_scene).read_text(encoding="utf-8-sig"))))
     except (OSError, ValueError, AttributeError, TypeError):
-        return  # the engine reports a broken scene.json
-    for place, key, name in named:
-        if skip_first_sky and not place:
+        return []  # the engine reports a broken scene.json
+
+
+def link_scene_files(src, dest, skip_first_sky=False):
+    """Hard-link the files named by the kept src/scene.json."""
+    for place, key, name in named_scans(Path(dest) / "src/scene.json"):
+        if skip_first_sky and not place and key == "sky":
             continue
         problem = "it is not a plain file name in public/"
         if is_plain_name(name):
@@ -266,6 +268,7 @@ def link_scene_files(src, dest, skip_first_sky=False):
             except OSError as exc:
                 problem = exc.strerror or str(exc)
         again = (f"python -I tools/addplace.py --sky <file>{f' --place {place}' if place else ''}" if key == "sky" else
+                 "python -I tools/snowbuild.py --install" if key == "added" else
                  'take the place out of "places" in src/scene.json, then python -I tools/addplace.py <name> <capture>')
         print(f"Warning: public/{name} was not linked from the source project ({problem}). Add it again: {again}")
 
@@ -293,7 +296,7 @@ def _format_scene_json(cfg):
     return text + "\n"
 
 
-def preserve_scene_json(src_scene, dest_scene, ply, source=None, attaching_sky=False):
+def preserve_scene_json(src_scene, dest_scene, ply, source=None, attaching_sky=False, drop_added=False):
     """Keep calibration and update capture paths only when needed."""
     shutil.copy2(src_scene, dest_scene)
     try:
@@ -306,11 +309,14 @@ def preserve_scene_json(src_scene, dest_scene, ply, source=None, attaching_sky=F
     old_ply = cfg.get("ply")
     new_ply = fwd(ply)
     same = old_ply == new_ply or (isinstance(old_ply, str) and _same_file(old_ply, ply))
+    if drop_added:
+        for place in [cfg, *(cfg.get("places") or [])]:
+            place.pop("added", None)
     # public/ isn't copied. Advertise the environment only after addplace links it here.
     if attaching_sky:
         cfg.pop("sky", None)
         cfg.pop("skyNear", None)
-    elif same and (source is None or source == cfg.get("source")):
+    elif not drop_added and same and (source is None or source == cfg.get("source")):
         return
     cfg["ply"] = new_ply
     if source is not None:
@@ -527,8 +533,9 @@ def main(argv=None):
     # 3. scene frame: keep calibrated src/scene.json when --from uses the same scan; else neutral placeholder
     sky_note = None
     dst_scene = os.path.join(dest, "src", "scene.json")
+    dropped = [] if starter or same_scan else [f"public/{name}" for _, key, name in named_scans(src_scene) if key == "added"]
     if same_place and os.path.isfile(src_scene):
-        preserve_scene_json(src_scene, dst_scene, ply, original, attaching_sky=sky is not None)
+        preserve_scene_json(src_scene, dst_scene, ply, original, attaching_sky=sky is not None, drop_added=bool(dropped))
         kept_files.insert(0, "src/scene.json")
         if moved is not None and not sky:
             sky_note = carry_sky(src, dest, saved_sky is None)
@@ -675,6 +682,9 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
             print(f"  WARNING: {reason}; wrote neutral placeholders for src/scene.json and src/generated/ "
                   f"({', '.join(GENERATED_PLACEHOLDERS)}).{reset} Re-survey this scan (Stage 1) and regenerate autofocus, "
                   f"floor and exposure before rendering.")
+        if dropped:
+            print(f"  WARNING: the scan changed. Left out {', '.join(dropped)} and their added entries in src/scene.json. "
+                  "For built snow, run python -I tools/snowbuild.py --install again.")
         if sky_note:
             print(sky_note)
         if record is not None:

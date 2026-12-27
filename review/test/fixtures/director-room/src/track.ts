@@ -100,13 +100,16 @@ export type PortalLook = {
 export type FilmDef = {
   far: number; // the camera's far plane, meters (a sky dome is kilometers out)
   extSplats: boolean; // extended-precision splats, for captures hundreds of meters across
-  // files are in public/: the capture first, then its sky if it has one. matrix: capture -> world
-  places: { name: string; files: string[]; matrix: number[] }[];
+  // files are in public/: the capture first, then any sky, then added files. matrix: capture -> world
+  places: { name: string; files: string[]; matrix: number[]; added?: string[] }[];
   // matrix: the disc's frame in the world: origin at its center, +Z toward the `from` side, +Y up.
   // ground: the floor's height in that frame (minus the center's height above the floor)
   portals: { from: number; to: number; radius: number; matrix: number[]; ground: number; clock: PortalClock; morphOnly?: boolean }[];
   look: PortalLook | null; // null = a bare disc
 };
+export function fileKind(place: { files: string[]; added?: string[] }, file: number) {
+  return file === 0 ? "capture" : place.added?.includes(place.files[file]) ? "added" : "sky";
+}
 // One frame's state of the film, a pure function of the frame's time (frames render out of order)
 export type FilmState = {
   t: number; // the film's clock at mid-readout, seconds
@@ -147,6 +150,7 @@ export type FxItem =
     }
   | { kind: "fog"; place: number; t0: number; grow: number; tClear: number; clearS: number; amount: number;
       reach: number; low: number; top: number; drift: number; halo: number; color?: number[]; ground: number; u: [number, number] }
+  | { kind: "builtSnow"; place: number; t0: number; grow: number; tMelt: number; melt: number }
   // snow: `flakes` points falling in a box (meters: across, up, across) that travels with the lens, and snow settling
   // on what faces up over `grow` seconds, with a haze of `fog` per meter; it goes from tMelt over `melt` seconds.
   // ground: the world height of that place's floor datum
@@ -189,6 +193,7 @@ export const fxWindow = (it: FxItem): [number, number] => {
       return [it.t0, it.tDawn >= FX_NEVER ? FX_NEVER : it.tDawn + it.rise];
     case "fog":
       return [it.t0, it.tClear >= FX_NEVER ? FX_NEVER : it.tClear + it.clearS];
+    case "builtSnow":
     case "snow":
       return [it.t0, it.tMelt >= FX_NEVER ? FX_NEVER : it.tMelt + it.melt];
     case "unroll":
@@ -289,7 +294,7 @@ export type Track = {
     quat: [number, number, number, number];
     matrix: number[]; // 4x4, column-major
   };
-  film?: FilmDef; // only in a film with more than one place, a sky file, or a far plane of its own
+  film?: FilmDef; // only in a film with more than one place, a sky file, added files, or a far plane of its own
   fx?: FxDef; // only in a film with effects
   look?: { id: string; hash: string };
   background?: Background; // only when the film sets one

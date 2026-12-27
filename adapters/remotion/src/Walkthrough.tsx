@@ -48,7 +48,7 @@ const camFor = (width: number, height: number): PhoneCam => ({
 const expo = exposureData as unknown as Exposure;
 
 // The page's one engine (src/phone.ts), with the scan from public/. Survey.tsx shares it. FILM is undefined for a
-// film of one capture; otherwise it names the other places' files in public/ and the portals (src/portalState.ts).
+// film of one capture. FILM also lists skies and added files in public/ for staticFile below.
 // FX is the film's effects (src/fxState.ts), undefined when it has none.
 export const engineFor = (
   width: number,

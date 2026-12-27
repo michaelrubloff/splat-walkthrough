@@ -47,6 +47,8 @@ export function standFilm(film: FilmDoc, looks: FilmLook[], scanFile: string): S
   const { track, move, background, supports, fxKey, fxWindows } = film, places = track.film?.places;
   if (film.project.engine === "playcanvas") throw new PackError("A PlayCanvas project draws its own picture, which a pack cannot show.");
   if (!film.values || !supports.sky) throw new PackError(SYNC);
+  const added = places?.find(p => p.added?.length)?.added?.[0];
+  if (added) throw new PackError(`This film has the added file ${quoted(added)}. The viewer pack cannot show built snow yet.`);
   if (film.values.graphics.length) throw new PackError("This film has graphics, which a pack cannot show yet.");
   if (track.film?.portals.length) throw new PackError("This film has a portal, which a pack cannot show yet.");
   if (places && places.length > 1) throw new PackError("This film has several places. A pack shows one place.");

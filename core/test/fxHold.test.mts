@@ -9,7 +9,7 @@ import { FX_NEVER, PHONE, type FxItem } from "../src/track.ts";
 
 test("every kind has hold, field and save rules", { timeout: 1000 }, () => {
   // a formation belongs to a graphic: no look has fields for one
-  for (const [table, others] of [[FX_HOLD, 9], [FIELD_CLASS, 8], [FX_SAVE, 9]] as const) {
+  for (const [table, others] of [[FX_HOLD, 10], [FIELD_CLASS, 9], [FX_SAVE, 10]] as const) {
     const { morph, ...rest } = table;
     assert.ok(morph);
     // @ts-expect-error Omitting a kind must not compile.
@@ -18,6 +18,13 @@ test("every kind has hold, field and save rules", { timeout: 1000 }, () => {
   }
   assert.equal(FIELD_CLASS.night["pick.reach"], "sized");
   assert.equal(FX_SAVE.snow.save, "partly");
+});
+
+test("held built snow stays at full depth", () => {
+  const held = holdItem({ kind: "builtSnow", place: 0, t0: 2, grow: 3, tMelt: 8, melt: 1 });
+  assert.ok(held.kind === "builtSnow");
+  assert.deepEqual([held.t0, held.tMelt], [-6, FX_NEVER]);
+  assert.equal(FX_SAVE.builtSnow.save, "no");
 });
 
 test("held weather, stars, sky, flakes and pattern are fully up at both frame clocks", { timeout: 10000 }, async t => {

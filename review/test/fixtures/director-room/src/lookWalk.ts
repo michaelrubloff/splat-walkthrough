@@ -12,7 +12,7 @@ export function skyLimits(index: number) {
   const entry = (index === 0 ? SCENE : (SCENE as { places?: unknown[] }).places?.[index - 1]) as
     { skyNear?: number; scale?: number } | undefined;
   const skyNear = entry?.skyNear === undefined ? undefined : Math.round(entry.skyNear * (entry.scale ?? 1));
-  const sky = place.files.length > 1;
+  const sky = place.files.length > 1 + (place.added?.length ?? 0);
   let lensOut = 0;
   if (sky) {
     const origin = new Vector3().applyMatrix4(place.matrix);

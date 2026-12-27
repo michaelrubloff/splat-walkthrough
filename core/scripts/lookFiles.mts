@@ -183,14 +183,15 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
 
   const items = film.fx?.items ?? [];
   const engines: ResolvedLook["engines"] = ["remotion", "hyperframes"];
-  if (PLACES.length === 1 && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern" || it.kind === "fog")) engines.push("playcanvas");
+  if (PLACES.length === 1 && !PLACES[0].added && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern" || it.kind === "fog")) engines.push("playcanvas");
   const needs = new Set<ResolvedLook["needs"][number]>();
   for (const e of look?.effects ?? []) {
     if (e.kind === "night" && (e.sky || e.stars)) needs.add("sky");
     if (e.kind === "night" && e.pick) needs.add("pick");
-    if (e.kind === "snow" || ("from" in e && e.from === "floor")) needs.add("floor");
+    if (e.kind === "snow" || e.kind === "builtSnow" || ("from" in e && e.from === "floor")) needs.add("floor");
   }
   const lost = new Set<string>();
+  if (PLACES.some(p => p.added?.includes("snow.ply"))) lost.add(FX_SAVE.builtSnow.sentence);
   for (const item of items.slice(film.authored - fitted.cues.length, film.authored)) {
     const reason = limitation(item);
     if (reason) lost.add(reason);

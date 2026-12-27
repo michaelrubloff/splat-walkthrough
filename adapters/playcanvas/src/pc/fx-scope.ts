@@ -18,6 +18,10 @@ export function fxScope(
   gfx: GfxConfig,
   options: { dof: string; width: number; height: number },
 ): void {
+  const added = film?.places.find(p => p.added?.length)?.added;
+  if (added || fx?.items.some(it => it.kind === "builtSnow")) {
+    throw new Error(`[pc-fx] added files (${added?.join(", ") ?? "snow.ply"}) and builtSnow need Remotion or HyperFrames`);
+  }
   const item = gfx.items.find(it => itemNeedsFit(gfx, it));
   if (item) throw new Error(`graphics kind ${item.kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames`);
   if (!fx?.items.length) return;

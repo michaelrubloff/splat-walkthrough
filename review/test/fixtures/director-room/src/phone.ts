@@ -23,7 +23,7 @@ import { portalGlowStrength, portalRadius } from "./portalMath.ts";
 import type { Background } from "./room.ts";
 import { grainScaleFor, maxSplatRadius } from "./shape.ts";
 import {
-  backendPlan, fxWindow, gpuInfo, refTargetSize, rendererContext,
+  backendPlan, fileKind, fxWindow, gpuInfo, refTargetSize, rendererContext,
   type FilmDef, type FilmState, type FrameInputs, type FxDef, type GpuInfo, type PhoneCam, type SceneFrame,
 } from "./track.ts";
 
@@ -88,6 +88,7 @@ type StoredEntry = LayerEntry & {
 export type PlaceObject =
   | (StoredEntry & { kind: "capture" })
   | (StoredEntry & { kind: "sky" })
+  | (StoredEntry & { kind: "added"; source: { name: string } })
   | (LayerEntry & { kind: "effect" });
 
 // Depth of field with a sharp zone, per splat in view space. It reproduces what the Spark engine did in its
@@ -475,7 +476,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
         } else {
           object = SplatCollection.arrays(arrays, { matrixWorld: matrix });
         }
-        layer.push({ place, file, kind: file === 0 ? "capture" : "sky", visible: true, data, arrays, matrix, object, leaves, captured: object, source });
+        layer.push({ place, file, kind: fileKind(def, file), visible: true, data, arrays, matrix, object, leaves, captured: object, source });
       }
       layers.push(layer);
     }
@@ -484,7 +485,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     }
     const ringGlow = glowingRing(film);
     const formations = hasFormation(o.fx) ? own(createFormations(renderer)) : undefined;
-    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes, formations) : undefined;
+    const fxDef = debug?.noFx && o.fx ? { ...o.fx, items: o.fx.items.filter(it => it.kind === "builtSnow") } : o.fx;
+    const effects = fxDef?.items.length ? createFx(fxDef, ringGlow?.glowKey ?? fxDef.glowKey, o.fxModes, formations) : undefined;
     effects?.install(layers);
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
@@ -615,9 +617,10 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       const layer = e.layers[pass.place];
       if (!layer) throw new Error(`no capture for place ${pass.place}`);
       let objects: AnySplatObject[];
-      const effect = fs?.morph, fx = e.effects;
+      const effect = e.debugNoFx ? undefined : fs?.morph, fx = e.effects;
       if (rawCapture) {
-        objects = layer.flatMap(entry => entry.kind === "effect" ? [] : [entry.captured ?? entry.object]);
+        // Surveys and fixed lighting probes use the original capture and its sky.
+        objects = layer.flatMap(entry => entry.kind === "capture" || entry.kind === "sky" ? [entry.captured ?? entry.object] : []);
       } else if (pass.blendPlace !== undefined && effect !== undefined && fx) {
         const target = e.layers[pass.blendPlace];
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
@@ -698,7 +701,8 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0,
       e.dof.apertureTan.value = 0;
       // The survey draws straight to the caller's target with the original raw-color projection.
       if (e.fit) e.splats.method = phoneProjection.name;
-      await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe, !!probe?.coverage);
+      const rawCapture = !!probe || e.layers[place]?.some(entry => entry.kind === "added");
+      await drawSplats(e, camera, place, undefined, undefined, undefined, rawCapture, !!probe?.coverage);
       await finishFrame(e);
     } finally {
       if (e.fit) e.splats.method = fitName;
@@ -791,7 +795,7 @@ export async function renderFrameTo(e: Engine, inp: FrameInputs, mode: Mode, tar
     const t = inp.t ?? inp.film?.t;
     if (t === undefined) throw new Error(`frame ${inp.frame}: no clock for a film with effects (export the track again)`);
     e.effects.update(t, e.refCam.position);
-    sky = e.effects.sky(t) ?? e.bgSky;
+    sky = e.effects.sky(t) ?? e.skyDay ?? e.bgSky;
   }
   const fs = inp.film;
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);

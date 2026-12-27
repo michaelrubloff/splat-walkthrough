@@ -9,6 +9,7 @@ type HoldRule =
 export const FX_HOLD = {
   night: { type: "steady", rise: "fall", factor: 1, starsFactor: 1 + FX_NIGHT.starsFallDelay, end: "tDawn", cueEnd: "dawn" },
   fog: { type: "steady", rise: "grow", factor: 1, end: "tClear", cueEnd: "clear" },
+  builtSnow: { type: "steady", rise: "grow", factor: 1, end: "tMelt", cueEnd: "melt" },
   snow: { type: "steady", rise: "grow", factor: 1, end: "tMelt", cueEnd: "melt" },
   pattern: { type: "steady", rise: "ramp", factor: 1, end: "tBack", cueEnd: "back" },
   dissolve: { type: "passes", sentence: "The dissolve passes once." },

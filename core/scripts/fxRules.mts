@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { readAir, type AirStamp } from "../src/air.ts";
 import { needsFit } from "../src/gfxDesign.ts";
 import SCENE from "../src/scene.json" with { type: "json" };
@@ -52,6 +53,11 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
     const valid = (rgb: unknown) => Array.isArray(rgb) && rgb.length === 3 &&
       Array.from(rgb).every(v => Number.isFinite(v) && v >= 0 && v <= 1);
     if (!colors.every(valid)) say("FAIL", "BACKGROUND: each color channel must be a number from 0 to 1");
+  }
+  for (const place of PLACES) for (const file of place.added ?? []) {
+    if (!statSync(resolve(import.meta.dirname, "../public", file), { throwIfNoEntry: false })?.isFile()) {
+      say("FAIL", `${place.name}: added file public/${file} is missing`);
+    }
   }
   if (!FX) {
     if (!bad) say("PASS", `no effects (src/blocking.ts EFFECTS is empty${FX_WINDOWS.length ? "?" : ""})`);
@@ -112,7 +118,8 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
       if (it.stars && it.stars.radius * 1.02 > FAR) {
         say("FAIL", `${name}: the stars are ${it.stars.radius} m out and the far plane is ${FAR} m: set "far" in src/scene.json beyond them`);
       }
-      const hasSky = PLACES[it.place].files.length > 1;
+      const place = PLACES[it.place];
+      const hasSky = place.files.length > 1 + (place.added?.length ?? 0);
       if (it.stars && hasSky) {
         // a sky file is a dome of opaque splats: stars beyond it are hidden. tools/addplace.py --sky records how near
         // the dome comes ("skyNear", meters from the capture's origin)
@@ -146,7 +153,13 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
       }
       return;
     }
-    if (it.kind === "snow" && it.tMelt < 1e9 && it.tMelt <= it.t0) say("FAIL", `${name}: it melts before it starts`);
+    if (it.kind === "builtSnow") {
+      if (!PLACES[it.place].added?.includes("snow.ply")) say("FAIL", `${name}: run tools/snowbuild.py --install to add public/snow.ply`);
+      if (FX.items.slice(0, i).some(other => other.kind === "builtSnow" && other.place === it.place)) {
+        say("FAIL", `${name}: use one builtSnow cue per place`);
+      }
+    }
+    if ((it.kind === "snow" || it.kind === "builtSnow") && it.tMelt < 1e9 && it.tMelt <= it.t0) say("FAIL", `${name}: it melts before it starts`);
     // Splat positions are stored as 16-bit floats unless src/scene.json asks for more: fine near the world's origin
     // (no stepping measured 15 m out), coarser far from it (by the format: 3 cm steps beyond 32 m, 6 cm beyond 64 m)
     if (it.kind !== "night" && !(SCENE as { extSplats?: boolean }).extSplats) {

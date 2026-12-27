@@ -195,6 +195,37 @@ tools/plystats.py public/scene.ply    how far the capture's colors go over white
 tools/popcheck.py <video>             no flash and no dark frame
 ```
 
+### Built snow on a one-place Radix walk
+
+```
+node scripts/export-timeline.mts
+python -I tools/snowbuild.py --tires=-14,5:10,5
+```
+
+Omit `--tires` for just footprints. Each pair of points in room meters gives a vehicle centerline.
+Repeat for another lane. `--prints none` leaves out footprints. The defaults are `--depth 0.10 --range 25`
+in meters. Under 10 cm the crosswalk can show through. Rebuild after changing the walk.
+
+Open `tools/out/snow/map.png`. Confirm or override every roof and enclosed opening before installing.
+Match IDs to the printed decisions. Outdoor roofs and open ground connected to the range edge or
+the largest outdoor area get snow. Indoor and unsure regions stay dry. Enclosed openings are unsure.
+Use `--full` for a courtyard. Leave gaps in the scanned ceiling bare.
+
+Read U,V in meters on the map, a review pin or with `pick.py`. A box may include other ground.
+Rebuild with `--full=-5,0:2,6` or `--dry=2,0:7,6` and check again. Repeat as needed.
+Dry wins overlaps and can uncover paint. Edges taper over 70 cm. Boxes override `--under` (0 dry shelter,
+1 full everywhere, fractions thinner under cover).
+
+Repeat the approved command with `--install`, then run `node scripts/fxcheck.mts`. Installation links
+`public/snow.ply` and lists it in `src/scene.json` under `added`. Repeat to refresh. To remove, drop its
+filename and cue. The scan and sky stay untouched. Survey views, fixed lighting probes and scan exports
+omit added files. Check survey coverage again after installation.
+
+Snow stays up unless `EFFECTS` includes `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }`.
+Times are seconds. Omit `melt` to keep snow. `meltS` defaults to `grow`. Use one cue per place.
+Meter again after changes. The noFx meter follows growth and melt. Add `snow` for flakes and haze.
+Use Remotion or HyperFrames.
+
 ## Check a look or export its track
 
 Put a look in `src/looks/<id>.json` and optional film settings in `src/looks/looks.json`.

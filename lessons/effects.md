@@ -7,6 +7,15 @@ one. Read this file when you enter the stage it serves (SKILL.md: "What to read 
 Six effects were tried on a throwaway reel (several captures, a plain lens), all six were kept, and they were then built
 into the core and proved through the phone camera. 2026-11-18.
 
+- **[fx-built-snow] Check snow depth at the crosswalk and cover at the door.**
+  - At Queensboro Plaza the elevated deck has gaps in the scan. Closing them finds shelter, but the street
+    underneath still needs full depth. At 5 cm the stripes showed through. At 10 cm they disappeared.
+    Removing the buried splats scarcely changed the image and left the broken far edge.
+  - At Chambers Street the whole walk was covered. Inspect the stair and mezzanine for stray snow.
+    Open patches inside an interior can be missing ceiling data. They are unsure and stay bare.
+    Confirm every labeled region on `map.png` before installing. Read U,V there or on a review pin.
+    Use `--full=U0,V0:U1,V1` for a real courtyard or `--dry` to clear a patch.
+
 - **[fx-idle] An effect that is not at work changes nothing, exactly.**
   - A film with effects must be the plain film until the first one starts and after the last one ends, or every
     comparison against an approved master is lost.

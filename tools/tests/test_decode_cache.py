@@ -80,6 +80,13 @@ class CaptureCacheTests(unittest.TestCase):
             if isinstance(arr, np.memmap):
                 arr._mmap.close()
 
+    def test_object_tools_name_the_files_they_leave_out(self):
+        self.scene.DEFS[0]["added"] = ["snow.ply"]
+        with contextlib.redirect_stderr(io.StringIO()) as messages:
+            self.read(self.scene)
+            self.read(self.scene)
+        self.assertEqual(messages.getvalue().count("leave out snow.ply"), 1)
+
     def test_equal_arrays_shared_across_projects_copies_and_places(self):
         copy = self.folder / "copy.ply"
         shutil.copyfile(self.ply, copy)

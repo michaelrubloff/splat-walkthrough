@@ -103,7 +103,8 @@ export async function saveSplat(args: string[], host: SaveHost = {}): Promise<st
   const film = look ?? fxFor(), place = placeOf(own.get("--place"), time);
   const rings = FILM?.portals.some(p => !p.morphOnly) ? FILM.look : null;
   const plan = splatPlan({
-    fx: film.fx, background: film.background, labels: film.labels, places: PLACES.map(p => p.name), sky: place.files.length > 1,
+    fx: film.fx, background: film.background, labels: film.labels, places: PLACES.map(p => p.name),
+    sky: place.files.length > 1 + (place.added?.length ?? 0), added: !!place.added?.length,
     graphics: RESOLVED_GFX.items.length, ring: rings,
   }, time, place.index);
   for (const line of look?.report ?? []) say(`Look    ${line}`);
