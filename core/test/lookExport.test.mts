@@ -53,11 +53,9 @@ test("shared look engine files in director-room match core byte for byte", { tim
       .replace("if (d.added != null)", "if (d.added !== undefined)"));
     // Only core checks paint under snow. Compare every other byte of the original checker.
     if (f === "scripts/fxcheck.mts") source = Buffer.from(source.toString().replace(
-      `{
-    checkSnowWalk(path);
-    const { checkSnowPaint } = await import("./snowPaint.mts");
-    await checkSnowPaint(path);
-  }`, "checkSnowWalk(path);"));
+      // A Windows checkout may hold CRLF line ends.
+      /\{\r?\n    checkSnowWalk\(path\);\r?\n    const \{ checkSnowPaint \} = await import\("\.\/snowPaint\.mts"\);\r?\n    await checkSnowPaint\(path\);\r?\n  \}/,
+      "checkSnowWalk(path);"));
     assert.ok(source.equals(readFileSync(join(DIRECTOR_FIXTURE, f))), `Sync director-room/${f} from core/${f}`);
   }
 });
