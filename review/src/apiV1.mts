@@ -335,7 +335,8 @@ export async function handleApiV1(
         const gone = top?.who === "agent" && top.requestId !== null &&
           !listRequests(d.root, { status: "all" }).some((r) => r.id === top.requestId);
         const step = history.undo();
-        const refresh = step.files.some(f => !f.binary && filmFiles.includes(f.rel as FilmFile))
+        // Only a caller that asks waits for the rebuilt film (an agent's next tool reads it). The page's Undo button answers at once.
+        const refresh = (body as { wait?: unknown }).wait === true && step.files.some(f => !f.binary && filmFiles.includes(f.rel as FilmFile))
           ? refreshAfterWrite(d) : undefined;
         // Undo may fix or break the portals (undoing a fix brings the failure back): look again after any undo of a source file.
         const portals = d.portalCheck && (d.portalCheck.held() !== null || step?.files.some((f) => f.rel.startsWith("src/")))

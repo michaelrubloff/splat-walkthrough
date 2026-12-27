@@ -394,7 +394,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
         return fail(`Step ${step} ("${found.label}") was made by ${found.who === "outside" ? "a change outside the window" : "the user in the window"}, not by you. Ask the user; if they want it undone, call undo again with userAsked true.`);
       }
     }
-    const got = await win<{ step: HistoryStep | null; note?: string }>("POST", "/api/v1/undo", { step });
+    const got = await win<{ step: HistoryStep | null; note?: string }>("POST", "/api/v1/undo", { step, wait: true });
     if (!got.step) return text(got.note ?? `Step ${step} is already undone.`);
     own.delete(got.step.id);
     return text(`Undid step ${got.step.id} (${got.step.who}): ${got.step.label}. ${got.note ?? ""}`.trim());
