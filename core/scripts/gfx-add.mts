@@ -867,6 +867,7 @@ async function run(request: AddRequest) {
   let notes: Note[] | undefined;
   const projectNotes = () => notes ??= existsSync("review/notes.json") ? readNotes(json("review/notes.json")) : [];
   const completed = new Map<string, GfxItem>();
+  const firstPassReports = new Map<string, () => void>();
   const extras: Extras = {};
   const headings: Extras = {};
   const reportFor = (name: string, group = extras): Say => (text, warning) => {
@@ -943,10 +944,8 @@ async function run(request: AddRequest) {
     if (kind === "festoon" && !retimed) {
       const piece = request.pieces.find(p => p.note !== undefined && pieceName(p.note, p.kind, 0) === input.name);
       input = await measureString(input, piece ? [`note ${piece.note}`, `note ${piece.toNote}`] : ["its first end", "its second end"]);
-      const { held, floor, samples, unmeasured } = input.span!;
-      reportFor(input.name, headings)(`${input.name}  ends hold on ${held[0]} and ${held[1]} (${SPAN_HELD} is the least); `
-        + (floor === null ? "ground not captured under it." : `highest ground ${floor.toFixed(3)} m (${samples - unmeasured} of ${samples} samples).`));
     }
+    const span = kind === "festoon" && (!retimed || completed.has(input.name)) ? input.span : undefined;
     const measured = recipe.reads && (retimed || input.viewer) ? await withReading(recipe, input, retimed) : input;
     if (!retimed) input = measured;
     const built = recipe.build(input);
@@ -967,10 +966,6 @@ async function run(request: AddRequest) {
     film.validate({ ...GFX, items: [item] });
     const src = entrySource(built);
     const result = insertEntries(updated, [{ name: input.name, src }], imports);
-    if (request.dryRun) {
-      const preview = [...imports, src].join("\n");
-      console.log(preview);
-    }
     updated = result.text;
     // What the first write chose for its size is saved with it, so every rebuild keeps it.
     const { rebuild: _rebuild, sized: _sized, ...kept } = input;
@@ -978,11 +973,25 @@ async function run(request: AddRequest) {
     saved[input.name] = { ...kept, ...(sized && { sized }) };
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
-    const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
-    reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
-    // Older entries have no sized record. Compare the new fit to the dimensions of the actual piece.
-    const reportInput = retimed ? { ...measured, appliedFocusTiming, sized: input.sized ?? recipe.sized?.(built.item, input) } : input;
-    for (const warning of recipe.warn?.(built.item, reportInput) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    const report = () => {
+      if (span) {
+        const { held, floor, samples, unmeasured } = span;
+        reportFor(input.name, headings)(`${input.name}  ends hold on ${held[0]} and ${held[1]} (${SPAN_HELD} is the least); `
+          + (floor === null ? "ground not captured under it." : `highest ground ${floor.toFixed(3)} m (${samples - unmeasured} of ${samples} samples).`));
+      }
+      if (request.dryRun) console.log([...imports, src].join("\n"));
+      const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
+      reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
+      // Older entries have no sized record. Compare the new fit to the dimensions of the actual piece.
+      const reportInput = retimed ? { ...measured, appliedFocusTiming, sized: input.sized ?? recipe.sized?.(built.item, input) } : input;
+      for (const warning of recipe.warn?.(built.item, reportInput) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    };
+    // A new string with --set is built twice to keep the fitted sag. A refused edit leaves the first build in completed.
+    if (kind === "festoon" && !input.rebuild && edits.length) {
+      firstPassReports.set(input.name, report);
+      return;
+    }
+    report();
     // An edit can make a paint's words wider than the floor measured for them when the note was added (`--set` of cap
     // or lines rebuilds on that grid): say so, with the run that measures it again. The piece stays as built.
     if (item.kind === "paint" && input.line && built.imports.length) {
@@ -1070,7 +1079,10 @@ async function run(request: AddRequest) {
         input = applySet(input, edit.field, edit.value);
       }
       await build(kind, rebuildInput(recipe, saved[name], input));
-    } catch (error) { failed(name, error); }
+    } catch (error) {
+      failed(name, error);
+      firstPassReports.get(name)?.();
+    }
   }
   if (request.dryRun) {
     console.log(estimate);

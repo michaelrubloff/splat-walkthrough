@@ -68,7 +68,7 @@ def replace_file(source, target, content):
         temporary.unlink(missing_ok=True)
 
 
-def graphics_upgrade_hint(path):
+def graphics_upgrade_hints(path):
     source = path.read_text(encoding="utf-8-sig", errors="replace")
     text = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", source)
     gfx = re.search(r"\bexport\s+const\s+GFX\b[^=]*=\s*\{", text)
@@ -76,14 +76,54 @@ def graphics_upgrade_hint(path):
         return
     sentinel = "// gfx-add: new entries go above this line"
     if not any(line.strip() == sentinel for line in source.splitlines()):
-        print(f"Add this line inside items: [ in src/gfxItems.ts:\n    {sentinel}\nthen rerun")
+        yield f"Add this line inside items: [ in src/gfxItems.ts:\n    {sentinel}\nthen rerun"
     fields = {"project": "PKG.name", "theme": "(SCENE as { theme?: string }).theme", "place": "readPlace(PLACE)"}
     missing = [f"{key}: {value}," for key, value in fields.items()
                if not re.search(rf"(?:^|,)\s*['\"]?{key}['\"]?\s*[:,}}]", text[gfx.end():])]
     if missing:
-        print("Kept src/gfxItems.ts. For project seeds, scene themes and the place sheet, copy the matching imports")
-        print("from the starter's core/src/gfxItems.ts and add these fields to GFX:")
-        print("\n".join("  " + field for field in missing))
+        yield "Kept src/gfxItems.ts. For project seeds, scene themes and the place sheet, copy the matching imports"
+        yield "from the starter's core/src/gfxItems.ts and add these fields to GFX:"
+        yield from ("  " + field for field in missing)
+
+
+DIGITS = r"\d(?:_?\d)*"
+NUMBER = rf"[+-]?(?:{DIGITS}(?:\.(?:{DIGITS})?)?|\.{DIGITS})(?:[eE][+-]?{DIGITS})?".encode()
+AF_SETTING = re.compile(
+    rb"(?m)^[ \t]*(?:export\s+)?(?:const|let)\s+AF_MAX_M\b[ \t]*"
+    rb"(?:(?::\s*number\s*)?=\s*(" + NUMBER + rb")[ \t]*;?[ \t]*|[^\r\n]*)(?:\r?\n|\Z)"
+)
+
+
+def focus_setting(source):
+    # Mask comments without moving byte offsets. The match covers the original line,
+    # with group 1 only when the entire initializer is a numeric literal.
+    code = re.sub(rb"/\*[\s\S]*?\*/|//[^\r\n]*", lambda m: re.sub(rb"[^\r\n]", b" ", m[0]), source)
+    return AF_SETTING.search(code)
+
+
+def with_focus_range(content, target, grid):
+    """Keep the project's range while updating the rest of motion.ts."""
+    current = target.read_bytes() if target.is_file() else b""
+    old = focus_setting(current)
+    starter = focus_setting(content)
+    if not starter or not starter[1]:
+        raise ValueError("Cannot find AF_MAX_M in the starter's src/motion.ts.")
+    if old and not old[1]:
+        line = current[old.start():old.end()]
+        if not line.endswith(b"\n"):
+            line += b"\r\n" if starter[0].endswith(b"\r\n") else b"\n"
+        print("Kept src/motion.ts AF_MAX_M expression verbatim. Check it against tools/depthgrid.py MAXD.")
+        return content[:starter.start()] + line + content[starter.end():]
+    value = old[1] if old else starter[1]
+    if value != starter[1]:
+        content = content[:starter.start(1)] + value + content[starter.end(1):]
+        print(f"Kept src/motion.ts AF_MAX_M = {value.decode()}.")
+    if grid.is_file():
+        reach = re.search(rb"(?m)^MAXD\s*=\s*(" + NUMBER + rb")(?=[ \t]*(?:#|\r?$))", grid.read_bytes())
+        if reach and float(reach[1]) != float(value):
+            print(f"Warning: src/motion.ts AF_MAX_M = {value.decode()} and tools/depthgrid.py MAXD = "
+                  f"{reach[1].decode()} disagree. Keep them equal.")
+    return content
 
 
 def sync(project, dry_run):
@@ -104,24 +144,35 @@ def sync(project, dry_run):
             if source.is_file() and (relative.as_posix() not in SCENE_FILES or relative.as_posix() in KEEP_IF_PRESENT):
                 sources[relative] = source
 
-    changed = []
-    kept_graphics = (project / "src/gfxItems.ts").is_file()
+    # Plan the entire sync before replacing any files, including the project's edits
+    # to keep and the checks on retired archives. Dry runs use the same plan.
+    replacements = []
+    hints = []
     for relative, source in sorted(sources.items()):
         target = project / relative
         if target.resolve() != target:
             raise ValueError(f"Cannot sync through a link at {relative.as_posix()}")
-        if relative.as_posix() in KEEP_IF_PRESENT and target.is_file():
+        present = target.is_file()
+        if not present:
+            if target.exists():
+                raise ValueError(f"Expected a file at {relative.as_posix()}")
+            parent = next(p for p in target.parents if p.exists())
+            if not parent.is_dir():
+                raise ValueError(f"Expected a directory at {parent.relative_to(project).as_posix()}")
+        if relative.as_posix() in KEEP_IF_PRESENT and present:
+            if relative.as_posix() == "src/gfxItems.ts":
+                hints.extend(graphics_upgrade_hints(target))
             continue
         content = source.read_bytes()
         if relative.as_posix() in PACKAGE_NAMES and name:
             content = with_package_name(content, relative.name, name)
-        if target.is_file() and target.read_bytes() == content:
+        if relative.as_posix() == "src/motion.ts":
+            content = with_focus_range(content, target, project / "tools/depthgrid.py")
+        if present and target.read_bytes() == content:
             continue
-        if not dry_run:
-            replace_file(source, target, content)
-        changed.append(relative.as_posix())
-        print(changed[-1])
+        replacements.append((relative, source, content))
 
+    removals = []
     vendor_dirs = {p.parent for p in sources if p.parts[0] == "vendor"}
     for name, digest in RETIRED_VENDOR.items():
         relative = Path(name)
@@ -132,15 +183,24 @@ def sync(project, dry_run):
             continue
         if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
             continue
+        removals.append(relative)
+
+    changed = []
+    for relative, source, content in replacements:
         if not dry_run:
-            target.unlink()
-        changed.append(name)
-        print(f"{'would remove' if dry_run else 'removed'} {name}")
+            replace_file(source, project / relative, content)
+        changed.append(relative.as_posix())
+        print(changed[-1])
+    for relative in removals:
+        if not dry_run:
+            (project / relative).unlink()
+        changed.append(relative.as_posix())
+        print(f"{'would remove' if dry_run else 'removed'} {changed[-1]}")
 
     action = "would change" if dry_run else "changed"
     print(f"{len(changed)} file{'s' if len(changed) != 1 else ''} {action}.")
-    if kept_graphics:
-        graphics_upgrade_hint(project / "src/gfxItems.ts")
+    for hint in hints:
+        print(hint)
     # what an engine install is made from (tools/deps.py KEY_FILES and vendor/): any of them changing asks for another
     engine_files = {"package.json", "package-lock.json", ".puppeteerrc.cjs", ".npmrc"}
     if any(name in engine_files or name.startswith("vendor/") for name in changed):

@@ -34,7 +34,6 @@ export const PATH: WP[] = [
   { u: -3.0, v: 12.0, dwell: 2.2, speed: 1.15 }, // stop 1: past the first median, still under the deck
 ];
 export const BASE_SPEED = 1.15;
-export const EYE_HEIGHT_M = 1.7;
 
 // Where the walker looks, and when. ["arr", 0] is the arrival at stop 0, which is the start of the film.
 export const LOOKS: KeyOf<keyof typeof SUBJ>[] = [
@@ -52,8 +51,6 @@ export const SHAPE: Shape = "16:9";
 export const LENS_HFOV = 64; // how wide it sees, in degrees. 64 is a phone's main camera
 export const LENS_MODE: LensMode = "diagonal";
 export const PUPIL_BOOST_MM: Partial<Record<Target, number>> = {};
-export const PUPIL = { perM: 40, minMm: 35, maxMm: 50 };
-export const AUTOFOCUS = { missIsFar: true, medianS: 2.4 };
 
 // ---- Not used in this film ----
 

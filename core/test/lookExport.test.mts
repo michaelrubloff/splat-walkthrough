@@ -193,6 +193,16 @@ test("added is optional, follows the sky per place and is required for builtSnow
   assert.match(run("fxcheck").stderr, /invalid or repeated added file/);
 });
 
+test("fxcheck keeps distant anchor warnings without recommending extSplats for Radix positions", async t => {
+  const { read, write, pass } = await project(t);
+  write("src/gfxItems.ts", "export const GFX = { items: [] };");
+  write("src/motion.ts", read("src/motion.ts").replace("camPositionAt = (t: number) => {",
+    "camPositionAt = (t: number) => { return new THREE.Vector3(100, 0, 0);"));
+  const report = pass("fxcheck");
+  assert.match(report, /WARN .*anchor is .*far: will it be seen/);
+  assert.doesNotMatch(report, /extSplats|positions are coarse/);
+});
+
 test("fxcheck warns once per film for paint that can show through settled snow", { timeout: 30000 }, async t => {
   const { file, read, write, json, pass } = await project(t);
   const { places, portals, ...scene } = json("src/scene.json");

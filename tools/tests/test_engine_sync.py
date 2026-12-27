@@ -146,6 +146,110 @@ engine_sync.sync(Path(sys.argv[2]).resolve(), sys.argv[4] == "preview")
         self.assertIn("0", second[0])
         self.assertEqual((project / "tsconfig.json").stat().st_mtime_ns, stamp)
 
+    def test_sync_keeps_focus_range_but_updates_motion(self):
+        project = self.make_project("remotion")
+        motion, grid = project / "src/motion.ts", project / "tools/depthgrid.py"
+        expected = motion.read_bytes().replace(b"const AF_MAX_M = 30;", b"const AF_MAX_M = 75.5;")
+        local = b"// const AF_MAX_M = 10;\n" + expected.replace(b"AF_MAX_M = 75.5", b"AF_MAX_M=75.5")
+        motion.write_bytes(local)
+        depth = grid.read_bytes().replace(b"MAXD = 30.0", b"MAXD = 75.50  # street")
+        grid.write_bytes(depth)
+        for args in (["--dry-run"], []):
+            report = self.run_tool("engine_sync.py", project, *args).stdout
+            self.assertIn("Kept src/motion.ts AF_MAX_M = 75.5", report)
+            self.assertNotIn("Warning", report)
+            self.assertEqual(motion.read_bytes(), local if args else expected)
+            self.assertEqual(grid.read_bytes(), depth)
+        self.assertIn("0 files changed", self.run_tool("engine_sync.py", project).stdout)
+
+    def test_sync_warns_about_mismatched_focus_even_when_nothing_changes(self):
+        project = self.make_project("hyperframes")
+        grid = project / "tools/depthgrid.py"
+        grid.write_bytes(grid.read_bytes().replace(b"MAXD = 30.0", b"MAXD = 90"))
+        motion = project / "src/motion.ts"
+        for value in (b"30", b"60"):
+            local = motion.read_bytes().replace(b"AF_MAX_M = 30;", b"AF_MAX_M = " + value + b";")
+            motion.write_bytes(local)
+            report = self.run_tool("engine_sync.py", project).stdout
+            self.assertIn("0 files changed", report)
+            self.assertIn(f"Warning: src/motion.ts AF_MAX_M = {value.decode()} and tools/depthgrid.py MAXD = 90", report)
+            self.assertEqual(motion.read_bytes(), local)
+
+    def test_sync_reads_focus_numbers_outside_comments(self):
+        project = self.make_project("remotion")
+        motion = project / "src/motion.ts"
+        starter = motion.read_bytes()
+        grid = project / "tools/depthgrid.py"
+        depth = grid.read_bytes()
+        for line, number, reach in [
+            (b"export const AF_MAX_M: number = 75 /* street */;", b"75", b"75.0"),
+            (b"let AF_MAX_M = 1_00; // long walk", b"1_00", b"100"),
+            (b"const AF_MAX_M = 75 /* street */;", b"75", b"75"),
+            (b"const AF_MAX_M = 1_00;", b"1_00", b"100"),
+            (b"// const AF_MAX_M = 8;\r\n/*\r\nconst AF_MAX_M = 10;\r\n*/\r\nconst AF_MAX_M = 75;", b"75", b"75"),
+        ]:
+            with self.subTest(line=line):
+                motion.write_bytes(line + b"\r\n")
+                grid.write_bytes(depth.replace(b"MAXD = 30.0", b"MAXD = " + reach))
+                report = self.run_tool("engine_sync.py", project).stdout
+                self.assertIn("Kept src/motion.ts AF_MAX_M = " + number.decode(), report)
+                self.assertNotIn("Warning", report)
+                self.assertEqual(motion.read_bytes(), starter.replace(b"AF_MAX_M = 30;", b"AF_MAX_M = " + number + b";"))
+
+    def test_sync_keeps_a_focus_expression_verbatim_and_updates_the_rest(self):
+        project = self.make_project("playcanvas")
+        motion = project / "src/motion.ts"
+        starter = motion.read_bytes()
+        line = b"  const AF_MAX_M: number = 30 * 2;  // custom range\r\n"
+        local = b"// old engine\r\n" + line
+        motion.write_bytes(local)
+        expected = b"".join(line if b"const AF_MAX_M" in row else row for row in starter.splitlines(True))
+        for args in (["--dry-run"], []):
+            report = self.run_tool("engine_sync.py", project, *args).stdout
+            self.assertRegex(report, r"Kept .*AF_MAX_M.*verbatim")
+            self.assertNotIn("disagree", report)
+            self.assertEqual(motion.read_bytes(), local if args else expected)
+        self.assertIn("0 files changed", self.run_tool("engine_sync.py", project).stdout)
+
+    def test_refused_sync_leaves_earlier_files_untouched(self):
+        project = self.make_project("remotion")
+        manifest = project / "package.json"
+        old = manifest.read_bytes() + b"\n"
+        manifest.write_bytes(old)
+        script = project / "scripts/fxcheck.mts"
+        script.write_bytes(b"old script")
+        # A broken starter must be detected before installing even its package.json.
+        starter = self.folder / "starter"
+        (starter / "core/src").mkdir(parents=True)
+        (starter / "core/scripts").mkdir()
+        (starter / "core/package.json").write_bytes(b"{}")
+        (starter / "core/scripts/fxcheck.mts").write_bytes(b"new script")
+        (starter / "core/src/motion.ts").write_bytes(b"// missing setting\n")
+        report = self.run_code("""import engine_sync
+from pathlib import Path
+engine_sync.ROOT = Path(sys.argv[3])
+try:
+    engine_sync.sync(Path(sys.argv[2]).resolve(), False)
+except ValueError as exc:
+    print(exc)
+""", project, starter)
+        self.assertIn("Cannot find AF_MAX_M", report)
+        self.assertEqual(manifest.read_bytes(), old)
+        self.assertEqual(script.read_bytes(), b"old script")
+
+    def test_sync_detects_a_blocked_destination_before_writing(self):
+        manifest = self.folder / "package.json"
+        original = b'{"dependencies": {"remotion": "*"}}'
+        manifest.write_bytes(original)
+        (self.folder / "scripts").write_bytes(b"file in place of a directory")
+        for args in (["--dry-run"], []):
+            with self.subTest(args=args):
+                result = self.run_tool("engine_sync.py", self.folder, *args, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("scripts", result.stderr)
+                self.assertEqual(manifest.read_bytes(), original)
+                self.assertFalse((self.folder / "package-lock.json").exists())
+
     def test_sync_preserves_graphics_and_adds_missing_place_sheet(self):
         project = self.make_project("remotion")
         items = project / "src/gfxItems.ts"

@@ -1140,17 +1140,22 @@ class Tool(Timed):
     """The command itself, in a small made-up project."""
     limit = 9 * LIMIT  # No test here runs the tool more than eight times, and each run has a limit of its own.
 
-    def project(self, scene=None, h=0.0, roof=False):
+    def project(self, scene=None, h=0.0, roof=False, layout=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
+        if layout:
+            capture = root if layout == "beside" else root / "capture"
+            capture.mkdir(exist_ok=True)
+            root = root / "film"
         for d in ("tools/out", "src", "public"):
             (root / d).mkdir(parents=True)
         for name in ("snowbuild.py", "scene.py", "scanin.py"):
             shutil.copy2(TOOLS / name, root / "tools" / name)
         cfg = dict(scale=1.0, rot=[0, 0, 0], floor=0.0)
         cfg.update(scene or {})
-        cfg["ply"] = (root / "public/scene.ply").as_posix()
+        scan = capture / "scan.ply" if layout else root / "public/scene.ply"
+        cfg["ply"] = scan.as_posix()
         (root / "src/scene.json").write_text(json.dumps(cfg), encoding="utf-8")
         turn = self.turn(cfg)
         s = patch(-7, 7, -6, 6, h, step=0.05)
@@ -1169,7 +1174,9 @@ class Tool(Timed):
         rows[:, 10:] = quat[[3, 0, 1, 2]]
         head = "ply\nformat binary_little_endian 1.0\nelement vertex %d\n%send_header\n" % (
             len(rows), "".join(f"property float {f}\n" for f in FIELDS))
-        (root / "public/scene.ply").write_bytes(head.encode() + rows.tobytes())
+        scan.write_bytes(head.encode() + rows.tobytes())
+        if layout:
+            (root / "public/scene.ply").hardlink_to(scan)
         frames = [dict(x=x, y=y, z=z) for x, y, z in walk()]
         (root / "tools/out/timeline.json").write_text(json.dumps(dict(
             perFrame=frames, steps=[dict(x=x, z=z) for x, z in feet()])), encoding="utf-8")
@@ -1293,6 +1300,54 @@ class Tool(Timed):
         after = json.loads(report.read_bytes())
         self.assertGreater(after["floorM2"], before["floorM2"] + 30)
         self.assertGreater(after["capSplats"], 0)
+
+    def test_default_build_and_install_beside_the_scan_and_elsewhere(self):
+        for layout in ("beside", "elsewhere"):
+            with self.subTest(layout=layout):
+                root = self.project(layout=layout)
+                scene = root / "src/scene.json"
+                scan = Path(json.loads(scene.read_bytes())["ply"])
+                before = scan.read_bytes()
+                built = root / "tools/out/snow/snow.ply"
+                link = root / "public/snow.ply"
+                done = self.run_tool(root)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertNotIn("extSplats", done.stderr)
+                self.assertTrue(built.is_file())
+                self.assertFalse(link.exists())
+                done = self.run_tool(root, "--install")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(link.samefile(built))
+                self.assertEqual(json.loads(scene.read_bytes())["added"], ["snow.ply"])
+                self.assertEqual(scan.read_bytes(), before)
+
+    def test_capture_folder_and_its_other_files_stay_off_limits(self):
+        root = self.project(layout="beside")
+        scan = root.parent / "scan.ply"
+        before = scan.read_bytes()
+        for bad in (scan.parent, scan, scan.parent / "loose"):
+            with self.subTest(bad=bad):
+                done = self.run_tool(root, "--out", str(bad))
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("--out <folder inside the project>", done.stderr)
+        self.assertEqual(scan.read_bytes(), before)
+        self.assertFalse((scan.parent / "loose").exists())
+        done = self.run_tool(root, "--out", str(root / "custom"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue((root / "custom/snow.ply").is_file())
+
+    def test_a_linked_scan_protects_both_folders(self):
+        root = self.project(layout="beside")
+        link = root / "linked/scan.ply"
+        link.parent.mkdir()
+        try:
+            link.symlink_to(root.parent / "scan.ply")
+        except OSError as exc:
+            self.skipTest(f"Cannot make a symbolic link: {exc}")
+        with mock_patch.object(snow, "ROOT", root):
+            for bad in (link, link.parent, root.parent):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "--out <folder inside the project>"):
+                    snow.out_folder(bad, link)
 
     def test_install_treats_null_as_no_added_files(self):
         root = self.project(dict(added=None))

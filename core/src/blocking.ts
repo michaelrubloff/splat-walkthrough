@@ -117,6 +117,7 @@ export const PORTAL_LOOK: PortalLook | null = {
 //   { kind: "night", at: 3.0, fall: 2.5, stars: { count: 2500, radius: 400 } }
 //   { kind: "builtSnow", at: 0.5, grow: 3 }  // after tools/snowbuild.py --install
 //   { kind: "snow", at: 1.0, grow: 4.0 }
+//   { kind: "fog", at: 1.0, grow: 3.0, reach: 25 }
 //   { kind: "unroll", at: 0.5, from: [0.0, 0.0, 1.4], dir: [1, 0], speed: 5 }
 //   { kind: "ripple", at: { a: ["arr", 1], o: 0.3 }, from: [4.0, 0.0, 0.0], speed: 3.2, amp: 0.2, wave: 2.1, life: 3.4 }
 //   { kind: "pattern", mode: "girihDecagon", at: 1, back: 8, ramp: 2, from: [4, 0, 1.5], settings: { frequency: 2.5 } }

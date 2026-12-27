@@ -5,10 +5,9 @@ description: Use when making a video from a Gaussian splat, 3DGS or radiance-fie
 
 # Splat walkthrough: from scan to finished video
 
-This skill keeps what each review has taught about these films, independent of any one capture, so every new scan
-starts where the last one ended and adds one thing. Read `story.md` (the principles of a good walkthrough story) at
-the start of a film. The lessons (the rules and checks that serve the principles) are read stage by stage, never all
-at once: "What to read when" below says which. Add to both at the end.
+Keep what each review teaches that applies to other captures, so each new scan starts where the last one
+ended and adds one thing. Read `story.md` at the start of a film and the lessons stage by stage ("What to
+read when" below). Add to both at the end.
 
 Skill folder: where this skill is installed, usually `~/.claude/skills/splat-walkthrough` (`<skill>` below). Beside
 `story.md` and the lessons it holds `diagnose.md` (the user's words → the fix), `stages/` (each stage's steps), the
@@ -26,6 +25,8 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 | Any session | This file; then only the stage or feature in hand: its section below says what to read first. Continuing a project: its `STATE.md` and README first. |
 | Any session, if `lessons/my-lessons.md` exists | Its index (the list at its top). Whenever you read a topic file from `lessons/`, read the section of the same name in `my-lessons.md` too. |
 | Before anything is sent to the user (every stage) | `lessons/review.md`. |
+| Practice film | `tutorial/README.md` |
+| Many clips from one approved HyperFrames move | `factory/README.md` |
 | Motion preview and fixes after approval | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
 | Review window | Notes: `review/mcp/instructions.md`. Route check/setup: `review/README.md` Commands/The MCP server. |
 | Voice, subtitles and branding (Stage 3, and whenever `src/brand.json` is written, in a film with no voice too) | `story.md` 7–8; `lessons/voice.md` (it holds `[brand-research]` and `[brand-layer]`). |
@@ -133,8 +134,9 @@ first: `guide-portals.md`, the README's Scene notes (one block per place), `stor
 `lessons/sound.md` (`[place-sound]`) for their sound.
 
 ## Effects: a place turned into something else
-For part of a walk a place can dissolve, show as bare points, fall to night, take snow, build itself ahead of the
-walker or move like water; on Radix it can bend (`pattern`) or be revealed across a portal (`morph`). Read first:
+A place can dissolve, show as bare points, fall to night, fill with fog, take falling snow or built snow with
+tracks, build itself ahead of the walker or move like water. On Radix it can bend (`pattern`) or appear across
+a portal (`morph`). Read first:
 `guide-effects.md`, the README's Scene notes, `story.md` 11–13, `lessons/effects.md`, `[pure-time]` `[glow-key]`
 `[frozen-people]`.
 

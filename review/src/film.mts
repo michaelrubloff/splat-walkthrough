@@ -431,7 +431,12 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
         };
 
   const total = motion.DURATION_IN_FRAMES;
-  const focusSource = motion.FOCUS_SOURCE ?? "unknown (the motion model does not say)";
+  const focus = motion.FOCUS_SOURCE ?? "unknown (the motion model does not say)";
+  // The practice film uses its subject points until someone measures focus for it.
+  const origin = resolve(root, ".forked_from");
+  const practice = focus.startsWith("subject points: afdepth.json is stale (frames 0 vs ") &&
+    existsSync(origin) && readFileSync(origin, "utf8").split(/\r?\n/).includes("tutorial: queensboro-tutorial");
+  const focusSource = practice ? "subject points (tutorial)" : focus;
 
   let poseSum = 0;
   for (let f = 0; f < total; f++) {
@@ -726,7 +731,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     marks,
   });
 
-  const staleFocus = focusSource.startsWith("center autofocus") ? null : focusSource;
+  const staleFocus = practice || focusSource.startsWith("center autofocus") ? null : focusSource;
   const staleExposure =
     Array.isArray(expo.ev) && expo.ev.length > 0 && expo.ev.length !== total
       ? `exposure.json has ${expo.ev.length} frames, walk has ${total}`
