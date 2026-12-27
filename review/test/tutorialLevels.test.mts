@@ -76,6 +76,20 @@ test("the tutorial film exports without its scan and lasts 10 to 12 seconds", SL
   assert.ok(film.background && "sky" in film.background);
   assert.equal(film.track.fx, undefined);
   assert.equal(film.track.scene.scale, 1);
+  assert.equal(film.stale.focus, null);
+  assert.equal(film.track.focusSource, "subject points (tutorial)");
+  assert.doesNotMatch(readFileSync(join(dir, "src/blocking.ts"), "utf8"), /\b(EYE_HEIGHT_M|PUPIL|AUTOFOCUS)\b/);
   assert.doesNotMatch(readFileSync(resolve(REPO, "tutorial/film/scene.json"), "utf8"), /"ply"|"sky"|[A-Za-z]:[\\/]/);
   checkEffects(dir);
+});
+
+test("only the tutorial's empty focus file is intentional", SLOW, async t => {
+  const ordinary = tutorialProject(t);
+  writeFileSync(join(ordinary, ".forked_from"), "engine: remotion\n");
+  const measured = tutorialProject(t);
+  put(measured, "src/generated/afdepth.json", JSON.stringify({ fps: 30, frames: 1, checksum: 0, depth: [5] }));
+  for (const dir of [ordinary, measured]) {
+    const { film } = await writeFilm(dir);
+    assert.match(film.stale.focus ?? "", /afdepth\.json is stale .*run tools\/afdepth\.py/);
+  }
 });

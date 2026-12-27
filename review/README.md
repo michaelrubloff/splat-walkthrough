@@ -101,7 +101,7 @@ Writes a folder with a small viewer page: play, scrub, and one button for each l
 | `--title` | The page's heading. The project's own name is never used. |
 
 - **What leaves the project:** the camera's path, the effects, the background, and each look's name and note. The project's name, subjects, notes, drafts, brand and paths stay behind. `pack.json` lists every file with its size and SHA-256.
-- **What is refused:** films with graphics, portals, morphs, fog, a gathered word, several places or a sky that is not a PLY, PlayCanvas and Spark projects, and projects with an older engine.
+- **What is refused:** films with graphics, portals, morphs, fog, built snow, a gathered word, several places or a sky that is not a PLY, PlayCanvas and Spark projects, and projects with an older engine.
 - **Address:** `?look=<id>&t=<seconds>` opens a look at a time. Keys: `Space`, the arrows (with `Shift`, one second), and `L` for the next look.
 - The page starts at 720p and offers 1080p. Without WebGPU it uses the slower way and says so.
 
@@ -255,7 +255,7 @@ In `review/out/film.json`, `stale` holds `null` when current or these exact stri
 
 | Field | Exact value when out of date |
 |---|---|
-| `stale.focus` | The project's `FOCUS_SOURCE` string whenever it does not start with `"center autofocus"`, or `"unknown (the motion model does not say)"` when `src/motion.ts` does not export `FOCUS_SOURCE`. |
+| `stale.focus` | The project's `FOCUS_SOURCE` string whenever it does not start with `"center autofocus"`, or `"unknown (the motion model does not say)"` when `src/motion.ts` does not export `FOCUS_SOURCE`. The tutorial uses subject points by design, so its empty focus file gives no warning. |
 | `stale.exposure` | `"exposure.json has <N> frames, walk has <total>"` when `src/generated/exposure.json` has a non-empty `ev` array whose length differs from `DURATION_IN_FRAMES`. |
 | `stale.sound` | When `tools/out/timeline.json` exists and does not match the walk: `"sound was built for an earlier walk (tools/out/timeline.json duration differs)"`, `"sound was built for an earlier walk (tools/out/timeline.json step count differs)"`, `"sound was built for an earlier walk (tools/out/timeline.json step times differ)"`, or `"sound was built for an earlier walk (tools/out/timeline.json could not be read)"`. |
 

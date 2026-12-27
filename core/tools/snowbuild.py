@@ -1131,16 +1131,19 @@ def claim(folder, original=None):
 
 def out_folder(path, scan):
     folder = path.resolve()
+    source = scan.resolve()
+    project = ROOT.resolve()
+    # The project can sit beside the scan. Protect both ends of a linked scan.
+    beside = {scan.parent.resolve(), source.parent}
+    if folder == source or folder in beside or (beside.intersection(folder.parents) and project not in folder.parents):
+        raise ValueError(f"--out {folder} would write over or beside the scan. Use --out <folder inside the project>.")
     for top in (folder, *folder.parents):
-        if top != ROOT.resolve() and not any((top / name).is_file() for name in ("src/scene.json", "package.json")):
+        if top != project and not any((top / name).is_file() for name in ("src/scene.json", "package.json")):
             continue
         inside = [part.lower() for part in folder.relative_to(top).parts]
         if not inside or inside[0] in ("public", "src") or inside[0] == "tools" and inside[1:2] != ["out"]:
             raise ValueError(f"--out {folder} is part of the project {top}. Use a folder of its own, such as "
                              "tools/out/snow.")
-    beside = scan.parent.resolve()
-    if folder == beside or beside in folder.parents:
-        raise ValueError(f"--out {folder} lies in {beside}. Snow is never written beside the scan.")
     return folder
 
 
@@ -1364,9 +1367,6 @@ def build(args):
         raise ValueError("src/scene.json changed. Run again.")
     claim(folder, original)
     route, steps = read_walk(ROOT / "tools/out/timeline.json")
-    if not scene.CFG.get("extSplats"):
-        print('warning: src/scene.json has no "extSplats": true. Positions are then rounded to about 1.6 cm at 16 m, '
-              "as large as a print's detail.", file=sys.stderr)
     key = scene.capture_key(scan)
     s = near_walk(scene, scanin, route, args.range)
     g = ground(s, route, args.range)

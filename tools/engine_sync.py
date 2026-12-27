@@ -86,6 +86,31 @@ def graphics_upgrade_hint(path):
         print("\n".join("  " + field for field in missing))
 
 
+NUMBER = rb"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+AF_SETTING = re.compile(rb"(?m)^[ \t]*const\s+AF_MAX_M\s*(?::\s*number\s*)?=\s*(" + NUMBER + rb")(?=[ \t]*(?:;|//|\r?$))")
+
+
+def with_focus_range(content, target, grid):
+    """Keep the project's range while updating the rest of motion.ts."""
+    current = target.read_bytes() if target.is_file() else b""
+    old = AF_SETTING.search(current)
+    if not old and re.search(rb"(?m)^[ \t]*const\s+AF_MAX_M\b", current):
+        raise ValueError("Cannot keep AF_MAX_M in src/motion.ts. Set it to a number before syncing.")
+    starter = AF_SETTING.search(content)
+    if not starter:
+        raise ValueError("Cannot find AF_MAX_M in the starter's src/motion.ts.")
+    value = old[1] if old else starter[1]
+    if value != starter[1]:
+        content = content[:starter.start(1)] + value + content[starter.end(1):]
+        print(f"Kept src/motion.ts AF_MAX_M = {value.decode()}.")
+    if grid.is_file():
+        reach = re.search(rb"(?m)^MAXD\s*=\s*(" + NUMBER + rb")(?=[ \t]*(?:#|\r?$))", grid.read_bytes())
+        if reach and float(reach[1]) != float(value):
+            print(f"Warning: src/motion.ts AF_MAX_M = {value.decode()} and tools/depthgrid.py MAXD = "
+                  f"{reach[1].decode()} disagree. Keep them equal.")
+    return content
+
+
 def sync(project, dry_run):
     if not project.is_dir():
         raise ValueError("The project folder does not exist")
@@ -115,6 +140,8 @@ def sync(project, dry_run):
         content = source.read_bytes()
         if relative.as_posix() in PACKAGE_NAMES and name:
             content = with_package_name(content, relative.name, name)
+        if relative.as_posix() == "src/motion.ts":
+            content = with_focus_range(content, target, project / "tools/depthgrid.py")
         if target.is_file() and target.read_bytes() == content:
             continue
         if not dry_run:

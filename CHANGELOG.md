@@ -25,6 +25,7 @@ likely to matter there; `MAC.md` has the tests to run on your own machine.
 
 - New effect `fog`: distance fog and low mist that follows the ground, on Radix with WebGPU, for films of one place without graphics. Run `tools/airmap.py` after exporting the track so the air knows the ground and the roofs. Under a roof the distance fog is 60 % thinner by default, and low mist is not changed. The review window's inspector sets the fog's amounts, distances and fade times live.
 - Build snow with footprints and tire tracks on a one-place walk. After exporting the timeline, run `python -I tools/snowbuild.py`. Add `--install` after checking the map. Use `--under` to override the depth under shelter.
+- Where the scan has no ground, built snow has a hole. Close to the lens, the edges of a tire track look pale until the snow is about halfway up. Checked on one open street and one enclosed station.
 - Remotion and HyperFrames draw a place's `added` splat files. The `builtSnow` cue raises and melts the installed layer. See `guide-effects.md`.
 - Open streets take snow between parked cars and facades. The builder compares open edges with tall walls. Unsure roofs and open patches enclosed by interiors stay bare. Use `--full` for a courtyard. Confirm each labeled region on `map.png` or correct its U,V bounds with `--dry` or `--full` before installing. Snow tapers at the edges. Rebuild after route changes. `fxcheck` warns about mismatches on new builds.
 - Metering follows snow growth and melt. Meter again after changing the snow. Snow keeps its depth over painted graphics. Survey views and fixed light probes omit added files.
@@ -54,7 +55,7 @@ likely to matter there; `MAC.md` has the tests to run on your own machine.
 - A film made with `--from` on the same linked scan also shares the review window's saved decoded scan, if there is one, so its first open is fast.
 - A second film made with `new_scan.py --from` on the same scan now keeps the source film's sky file and further places: each is hard-linked into its `public/`. A file that is missing in the source is named in a warning, and the project is still made.
 - New: a [tutorial](tutorial/README.md) on Queensboro Plaza. `node tutorial/start.mjs --scan <file>` makes a practice film and opens the review window. It needs Node and the downloaded scan, no Python or ffmpeg. The start page and the snow level are open; `--list` shows which levels your copy can do.
-- New: `node review/review.mts pack <project> --out <folder> --credit "<text>" --license "<text>"` writes a folder that shows a film in a browser with its looks and no editing. `node serve.mjs` in that folder opens it on this computer. Nothing is uploaded. Films with graphics, portals or several places are refused for now. Not yet drawn on a graphics card in a test.
+- New: `node review/review.mts pack <project> --out <folder> --credit "<text>" --license "<text>"` writes a folder that shows a film in a browser with its looks and no editing. `node serve.mjs` in that folder opens it on this computer. Nothing is uploaded. Films with graphics, portals, built snow or several places are refused for now. In a browser test on a graphics card, the page drew the film and switched to the Blue night look with no console errors.
 - New `factory/`: many short vertical, portrait or square clips from one surveyed scan (HyperFrames). Approve a camera move once per scan and shape, combine it with looks, and let a queue render the clips with nobody at the computer. The queue renders only scans on a private list that the owner fills. See `factory/README.md`. Films that do not use it are unchanged.
 - New `tools/previewscan.py` writes a reduced copy of a big scan (3 million splats by default) for looking at it on a small computer. It works on the CPU. Renders always use the whole scan. The review window cannot open the copy yet. `tools/clean.py --caches` removes it. Untested on a Mac.
 - Experimental: `tools/capture.py` reads the cameras a scan was made from (a COLMAP model, fisheye lenses included), checks that they lie on the scan, and lists the render camera that shows the same view as each chosen photo. It makes no renders yet. Projects without the capture's photos and poses are not affected.
@@ -76,6 +77,7 @@ likely to matter there; `MAC.md` has the tests to run on your own machine.
   a film file by writing a temporary copy and renaming it.
 - The review window skips temporary files during outside saves, so Undo goes straight to the previous edit.
 - Connected review-note sessions start from the request instructions. Survey setup and explicit view inspection can be tracked with `survey_status.py`; `fixplan.py` plans a fix's comparison without running it or overwriting masters.
+- An agent's edit made straight after its own undo or edit is no longer refused now and then as a conflict: the window answers a write once the rebuilt film is ready. The check against a file changed by you or another program is unchanged.
 
 **Placing and checking graphics**
 
@@ -108,12 +110,13 @@ likely to matter there; `MAC.md` has the tests to run on your own machine.
 - `export-look` and `export-track` no longer refuse a good `--out` now and then on Windows with "Choose --out outside the input file". Run `tools/engine_sync.py` to update an existing project.
 - On a Mac or Linux, renders started from the review window now use the Python that setup installed; they asked for `python`, which a Mac does not have. A window started from a desktop app on a Mac also finds Homebrew's `ffmpeg` and `node`. Untested on a Mac.
 - The computer no longer goes to sleep by itself during a render, on Windows and macOS (untested on a Mac). Closing a laptop's lid still puts it to sleep. `ENGINE.md` now shows how to start a detached render on each system. Run `tools/engine_sync.py` to update an existing project.
+- `tools/engine_sync.py` keeps a project's `AF_MAX_M` in `src/motion.ts` (the focus range `tools/depthgrid.py` asks you to set); it used to reset it to 30 without saying so, which could leave a synced film soft. It warns when that value and the depth grid's range disagree.
 
 **For contributors**
 
 - For contributors: `tools/parity.py` renders a set of test films with a base and a branch and compares every frame byte for byte, with the review window's frames, keys and frame times. `tools/gpulock.py` lets one GPU job run at a time on a machine. See `CONTRIBUTING.md`, "The render check".
 - For contributors: `tools/parity.py` writes its report, marked NOT COMPLETE, as soon as a run starts, so a run that is killed before its first comparison leaves one too. Two all-black or empty pictures now count as failed and not as identical (a film can name frames that are meant to be black), and so does a review window key that is missing on both sides. Only `compileKey` and `walkKey` would then be noted as "not compared"; every version this check can open has all six keys.
-- PlayCanvas graphics proof sheets batch sparse frames within each graphics state. Original film-frame inputs and requested output order are preserved; GPU pixel parity and throughput still need measurement before release.
+- PlayCanvas graphics proof sheets batch sparse frames within each graphics state. Original film-frame inputs and requested output order are preserved. GPU pixel parity and throughput have not been measured.
 - HyperFrames and PlayCanvas accept opt-in render profiles; Radix graphics report per-piece construction, lighting-probe and animation timings. `profile_report.py` separates first and warm samples. These diagnostics do not establish end-to-end runtime or token savings.
 
 ## 1.3.0 (signage in the scan, timeline edits your agent carries out, and a shorter SKILL.md)

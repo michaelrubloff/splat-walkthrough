@@ -940,10 +940,14 @@ async function run(request: AddRequest) {
     const retimed = existing ? { ...existing, ...times } as GfxItem : undefined;
     const advice = saved[input.name]?.focusTiming;
     const appliedFocusTiming = !!(retimed && advice && times.t0 === advice.t0 && times.until === advice.until && !("wake" in times));
+    // A new string with --set is built twice to keep the fitted sag. Report only the final span.
+    const provisional = kind === "festoon" && !input.rebuild && edits.length > 0;
     if (kind === "festoon" && !retimed) {
       const piece = request.pieces.find(p => p.note !== undefined && pieceName(p.note, p.kind, 0) === input.name);
       input = await measureString(input, piece ? [`note ${piece.note}`, `note ${piece.toNote}`] : ["its first end", "its second end"]);
-      const { held, floor, samples, unmeasured } = input.span!;
+    }
+    if (kind === "festoon" && !provisional && (!retimed || completed.has(input.name)) && input.span) {
+      const { held, floor, samples, unmeasured } = input.span;
       reportFor(input.name, headings)(`${input.name}  ends hold on ${held[0]} and ${held[1]} (${SPAN_HELD} is the least); `
         + (floor === null ? "ground not captured under it." : `highest ground ${floor.toFixed(3)} m (${samples - unmeasured} of ${samples} samples).`));
     }
@@ -967,7 +971,7 @@ async function run(request: AddRequest) {
     film.validate({ ...GFX, items: [item] });
     const src = entrySource(built);
     const result = insertEntries(updated, [{ name: input.name, src }], imports);
-    if (request.dryRun) {
+    if (request.dryRun && !provisional) {
       const preview = [...imports, src].join("\n");
       console.log(preview);
     }
@@ -978,6 +982,7 @@ async function run(request: AddRequest) {
     saved[input.name] = { ...kept, ...(sized && { sized }) };
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
+    if (provisional) return;
     const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
     reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
     // Older entries have no sized record. Compare the new fit to the dimensions of the actual piece.

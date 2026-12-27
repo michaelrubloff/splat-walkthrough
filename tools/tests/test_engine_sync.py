@@ -146,6 +146,45 @@ engine_sync.sync(Path(sys.argv[2]).resolve(), sys.argv[4] == "preview")
         self.assertIn("0", second[0])
         self.assertEqual((project / "tsconfig.json").stat().st_mtime_ns, stamp)
 
+    def test_sync_keeps_focus_range_but_updates_motion(self):
+        project = self.make_project("remotion")
+        motion, grid = project / "src/motion.ts", project / "tools/depthgrid.py"
+        expected = motion.read_bytes().replace(b"const AF_MAX_M = 30;", b"const AF_MAX_M = 75.5;")
+        local = b"// const AF_MAX_M = 10;\n" + expected.replace(b"AF_MAX_M = 75.5", b"AF_MAX_M=75.5")
+        motion.write_bytes(local)
+        depth = grid.read_bytes().replace(b"MAXD = 30.0", b"MAXD = 75.50  # street")
+        grid.write_bytes(depth)
+        for args in (["--dry-run"], []):
+            report = self.run_tool("engine_sync.py", project, *args).stdout
+            self.assertIn("Kept src/motion.ts AF_MAX_M = 75.5", report)
+            self.assertNotIn("Warning", report)
+            self.assertEqual(motion.read_bytes(), local if args else expected)
+            self.assertEqual(grid.read_bytes(), depth)
+        self.assertIn("0 files changed", self.run_tool("engine_sync.py", project).stdout)
+
+    def test_sync_warns_about_mismatched_focus_even_when_nothing_changes(self):
+        project = self.make_project("hyperframes")
+        grid = project / "tools/depthgrid.py"
+        grid.write_bytes(grid.read_bytes().replace(b"MAXD = 30.0", b"MAXD = 90"))
+        motion = project / "src/motion.ts"
+        for value in (b"30", b"60"):
+            local = motion.read_bytes().replace(b"AF_MAX_M = 30;", b"AF_MAX_M = " + value + b";")
+            motion.write_bytes(local)
+            report = self.run_tool("engine_sync.py", project).stdout
+            self.assertIn("0 files changed", report)
+            self.assertIn(f"Warning: src/motion.ts AF_MAX_M = {value.decode()} and tools/depthgrid.py MAXD = 90", report)
+            self.assertEqual(motion.read_bytes(), local)
+
+    def test_sync_does_not_silently_replace_a_focus_expression(self):
+        project = self.make_project("playcanvas")
+        motion = project / "src/motion.ts"
+        local = motion.read_bytes().replace(b"AF_MAX_M = 30;", b"AF_MAX_M = 30 * 2;")
+        motion.write_bytes(local)
+        result = self.run_tool("engine_sync.py", project, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot keep AF_MAX_M", result.stderr)
+        self.assertEqual(motion.read_bytes(), local)
+
     def test_sync_preserves_graphics_and_adds_missing_place_sheet(self):
         project = self.make_project("remotion")
         items = project / "src/gfxItems.ts"

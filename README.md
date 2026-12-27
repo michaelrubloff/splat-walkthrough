@@ -375,6 +375,8 @@ pieces (neon, lightboxes, marquees, screens) light the scan around them. A film 
 | `pylon` | a totem rising from the ground: transit enamel, park timber, glass and steel, or a digital screen |
 | `marquee` | bulb letters on a wall that come on, then chase |
 | `screen` | your own clip or picture, frame-exact, on a wall or hung; it lights the scan |
+| `festoon` | string lights hung between two pinned notes, with bulbs that light one by one |
+| `lantern` | a lantern hung overhead or on a wall bracket |
 
 `sign`, `label` and `ticker` also have newer designs: lightbox and enamel signs, callout and placard labels, and
 full-color and news-crawl tickers.
@@ -456,6 +458,7 @@ large workstation card; measure on yours.
 | `adapters/` | One thin adapter per engine (`remotion`, `hyperframes`, `playcanvas`), each with an `ENGINE.md`. `adapters/README.md` says what an adapter must do and how one is proved. |
 | `review/` | The review window: a browser preview of a project's walk, timeline, sound and notes, whose timeline you can edit, and (`review/mcp/`) the MCP server your coding agent uses to carry out your notes. `review/README.md` has its commands. |
 | `tools/new_scan.py` | Makes a new project from `core/` plus one adapter. |
+| [`factory/`](factory/README.md) | Makes short clips with different looks from one approved camera move in HyperFrames. |
 | `tools/preflight.py` | Lints a project for known pitfalls. |
 | `tools/vidqa.py` | Checks a video before it is sent. |
 | `tools/setup.py` | One-command setup: the Python environments, `projects.local.md`, the checks, an optional 2 s test render, and a verdict. |

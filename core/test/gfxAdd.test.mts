@@ -1977,7 +1977,8 @@ test("CLI hangs a string of lights between two notes and a lantern from one, and
       if (args[1] === "tools/spanclear.py") {
         fs.appendFileSync("spans.txt", args.slice(2).join(" ") + "\\n");
         const air = String(args[3]).split(",")[1] === "1";
-        return JSON.stringify({ held: [30, air ? 0.2 : 44], hits: [], floor: Number(process.env.FLOOR || 0.1), unmeasured: 1, samples: 13, sag: Number(args[5]) }) + "\\n";
+        const hits = [{ what: "bulbs", from: 2.1, to: 2.4 }];
+        return JSON.stringify({ held: [30, air ? 0.2 : 44], hits, floor: Number(process.env.FLOOR || 0.1), unmeasured: 1, samples: 13, sag: Number(args[5]) }) + "\\n";
       }
       if (args[1] === "tools/vclear.py") return args.slice(2, 8).reduce((s, _, i, l) => i % 2 ? s : s
         + "UV (" + l[i] + ", " + l[i + 1] + ") r 0.35: 900 splats; ground +0.100 m; underside overhead 3.40 m; clear 3.30 m; opacity in the gap 0.0 (near 0 = nothing hangs between)\\n"
@@ -2003,6 +2004,12 @@ test("CLI hangs a string of lights between two notes and a lantern from one, and
   const low = run("--note", "1", "--kind", "festoon", "--to-note", "2", "--design", "shaded", "--set", "note1-festoon.on=4");
   assert.equal(low.status, 0, low.stderr);
   assert.match(low.stdout, /on: 4/);
+  for (const result of [string, low, run("--note", "1", "--kind", "festoon", "--to-note", "2", "--set", "note1-festoon.t0=1")]) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.match(/ends hold on/g)?.length, 1);
+    assert.equal(result.stderr.match(/something in the scan is in the way of the bulbs/g)?.length, 1);
+    assert.equal(result.stdout.match(/kind: "festoon"/g)?.length, 1);
+  }
   const sag = Number(/sag: (0\.\d+)/.exec(low.stdout)![1]);
   assert.ok(sag < 0.36);
   assert.ok(spans().includes(sag), `${spans()} has ${sag}`);
