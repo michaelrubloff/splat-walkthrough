@@ -102,7 +102,7 @@ likely to matter there; `MAC.md` has the tests to run on your own machine.
   `tools/clean.py --shared-caches --older-than 30`. Add `--apply` to delete the listed items.
 - `deps.py install` and `prune` lock the store while linking or removing an engine. Other projects can still
   install packages while a new engine is being built.
-- Radix is updated to release 0.0.2, which rejects cut-off gzip SPZ files and fixes a texture error on WebGL2 in Chrome. The first time the review window opens a scan after the update it decodes it again, so that open is slower. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
+- Radix is updated to release 0.0.2, which rejects cut-off gzip SPZ files and fixes a texture error on WebGL2 in Chrome. The first time the review window opens a scan after the update it decodes it again, so that open is slower. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and then `python -I tools/deps.py install <project>`.
 - `engine_sync.py` removes unchanged copies of the old Radix archive. Updated and fresh projects share an engine install even when the project keeps extra files in `vendor/`.
 - HyperFrames renders of more than one frame no longer stop after the first frame on a machine without WebGPU
   ("capture_disk stalled ... stuck at 1") `[hf-timers]`. Run `tools/engine_sync.py` to update an existing project.

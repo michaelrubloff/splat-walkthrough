@@ -27,8 +27,8 @@ none of this and renders exactly as it always did.
   film of several places each names its `place`. Moments that undo an effect (`back`, `dawn`, `melt`) are optional.
 - **Check them:** `node scripts/fxcheck.mts` (preflight runs it): each starts inside the film, the stars are inside
   the far plane and nearer than a sky file's dome, and a night has a sky to darken (`[fx-far-field]`).
-  The distance-from-origin warning (`[fx-precision]`) comes from Spark's packed positions. On Radix,
-  `extSplats` controls the final color and opacity clamp.
+  It no longer warns about distance from the origin (`[fx-precision]`): that came from Spark's packed positions. On
+  Radix, `extSplats` controls only the final color and opacity clamp.
 - **Look before rendering:** stills of each effect at three or four moments (`debug.shots`), at 1080p final. Tune
   on stills. A full render comes last, after the two-still test (Working habits).
 - **Glow.** Some effects light things: a dissolve's edge, a scan's wall, what a night picks, the brightest stars.

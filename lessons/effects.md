@@ -73,7 +73,7 @@ into the core and proved through the phone camera. 2026-11-18.
     phone lifts a night back up and takes the blue out of snow.
   - Rule: the metering render uses `debug.noFx` (a night's sky backdrop stays, as it is by day). Scouting stills too.
   - *Enforced: preflight (`[fx-meter]`, Remotion's `Meter` composition); the HyperFrames flag is habit.*
-- **[fx-precision] Splat positions are 16-bit unless the scene asks for more.**
+- **[fx-precision] In an older Spark project, splat positions are 16-bit unless the scene asks for more.**
   - Measured 10-15 m from the world's origin, with a ripple and with falling snow: frame-to-frame change
     and its jerk were the same with 16-bit positions as with extended precision (22.9 against 24.8 levels rms on the
     ripple). Nothing steps at room scale.
@@ -81,7 +81,9 @@ into the core and proved through the phone camera. 2026-11-18.
     makes 3 cm steps beyond 32 m and 6 cm beyond 64 m: that follows from the format and was not measured. What an
     effect moves there is expected to step: set `"extSplats": true` in `src/scene.json`, as a capture that large
     needs anyway.
-  - *Enforced: `fxcheck.mts` warns beyond 32 m.*
+  - Radix (Remotion and HyperFrames projects since 1.1.0) keeps positions as 32-bit floats, so none of this applies
+    there. On Radix `extSplats` only changes how bright colors and opacity are clamped: do not set it for precision.
+  - *Enforced: nothing. An older Spark project's own `fxcheck.mts` warns beyond 32 m; the current one does not.*
 - **[fx-layers] An effect's own splats belong to a place.**
   - In a film with portals each place is gathered alone, by which meshes are visible. Stars or flakes outside a
     place's layer would be drawn in both passes: snow from the far place on the near side of the disc.
