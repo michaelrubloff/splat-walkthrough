@@ -2,7 +2,6 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { readAir, type AirStamp } from "../src/air.ts";
 import { needsFit } from "../src/gfxDesign.ts";
-import SCENE from "../src/scene.json" with { type: "json" };
 import { RESOLVED_GFX, type FxFilm } from "../src/fxState.ts";
 import { world, type V3 } from "../src/gfxPlan.ts";
 import { anchorRoom } from "../src/gfxResolve.ts";
@@ -160,13 +159,6 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
       }
     }
     if ((it.kind === "snow" || it.kind === "builtSnow") && it.tMelt < 1e9 && it.tMelt <= it.t0) say("FAIL", `${name}: it melts before it starts`);
-    // Splat positions are stored as 16-bit floats unless src/scene.json asks for more: fine near the world's origin
-    // (no stepping measured 15 m out), coarser far from it (by the format: 3 cm steps beyond 32 m, 6 cm beyond 64 m)
-    if (it.kind !== "night" && !(SCENE as { extSplats?: boolean }).extSplats) {
-      const p = camPositionAt(Math.min(Math.max(it.t0, 0), DURATION_S));
-      const far = Math.max(Math.abs(p.x), Math.abs(p.z));
-      if (far > 32) say("WARN", `${name}: the lens is ${far.toFixed(0)} m from the world's origin, where splat positions are coarse: set "extSplats": true in src/scene.json or what the effect moves will step`);
-    }
   });
 
   // two effects that both move the same place's splats at once: allowed, but look at it

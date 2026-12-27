@@ -77,7 +77,7 @@ likely to matter there; `MAC.md` has the tests to run on your own machine.
   a film file by writing a temporary copy and renaming it.
 - The review window skips temporary files during outside saves, so Undo goes straight to the previous edit.
 - Connected review-note sessions start from the request instructions. Survey setup and explicit view inspection can be tracked with `survey_status.py`; `fixplan.py` plans a fix's comparison without running it or overwriting masters.
-- An agent's edit made straight after its own undo or edit is no longer refused now and then as a conflict: the window answers a write once the rebuilt film is ready. The check against a file changed by you or another program is unchanged.
+- An agent's edit made straight after its own undo, value edit or timing edit is no longer refused now and then as a conflict: the window answers such a write once the rebuilt film is ready. After deleting a list entry an agent still has to read the film again. The check against a file changed by you or another program is unchanged.
 
 **Placing and checking graphics**
 
@@ -110,7 +110,7 @@ likely to matter there; `MAC.md` has the tests to run on your own machine.
 - `export-look` and `export-track` no longer refuse a good `--out` now and then on Windows with "Choose --out outside the input file". Run `tools/engine_sync.py` to update an existing project.
 - On a Mac or Linux, renders started from the review window now use the Python that setup installed; they asked for `python`, which a Mac does not have. A window started from a desktop app on a Mac also finds Homebrew's `ffmpeg` and `node`. Untested on a Mac.
 - The computer no longer goes to sleep by itself during a render, on Windows and macOS (untested on a Mac). Closing a laptop's lid still puts it to sleep. `ENGINE.md` now shows how to start a detached render on each system. Run `tools/engine_sync.py` to update an existing project.
-- `tools/engine_sync.py` keeps a project's `AF_MAX_M` in `src/motion.ts` (the focus range `tools/depthgrid.py` asks you to set); it used to reset it to 30 without saying so, which could leave a synced film soft. It warns when that value and the depth grid's range disagree.
+- `tools/engine_sync.py` keeps a project's `AF_MAX_M` in `src/motion.ts` (the focus range `tools/depthgrid.py` asks you to set); it used to reset it to 30 without saying so, which could leave a synced film soft. It warns when that value and the depth grid's range disagree, and a sync it has to refuse now changes nothing.
 
 **For contributors**
 

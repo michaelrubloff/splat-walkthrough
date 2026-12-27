@@ -1980,6 +1980,12 @@ test("CLI hangs a string of lights between two notes and a lantern from one, and
         const hits = [{ what: "bulbs", from: 2.1, to: 2.4 }];
         return JSON.stringify({ held: [30, air ? 0.2 : 44], hits, floor: Number(process.env.FLOOR || 0.1), unmeasured: 1, samples: 13, sag: Number(args[5]) }) + "\\n";
       }
+      if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
+        const items = [{ name: "note1-festoon", kind: "festoon", f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1), rows: [] }];
+        const file = args[1] === "scripts/export-gfx.mts" ? "tools/out/gfx_projection.json" : args[3];
+        fs.writeFileSync(file, JSON.stringify({ fps: 30, frames: 20, step: 8, items }));
+        return "";
+      }
       if (args[1] === "tools/vclear.py") return args.slice(2, 8).reduce((s, _, i, l) => i % 2 ? s : s
         + "UV (" + l[i] + ", " + l[i + 1] + ") r 0.35: 900 splats; ground +0.100 m; underside overhead 3.40 m; clear 3.30 m; opacity in the gap 0.0 (near 0 = nothing hangs between)\\n"
         + "   opacity by height above 2 m: 3.4:60\\n", "");
@@ -1987,8 +1993,9 @@ test("CLI hangs a string of lights between two notes and a lantern from one, and
     };
     require("node:module").syncBuiltinESMExports();`);
   let FLOOR = "0.1";
-  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args, "--dry-run"],
+  const cli = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
     { cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, PYTHON: "fixture-python", FLOOR } });
+  const run = (...args: string[]) => cli(...args, "--dry-run");
   const string = run("--note", "1", "--kind", "festoon", "--to-note", "2", "--design", "opal");
   assert.equal(string.status, 0, string.stderr);
   assert.match(string.stdout, /kind: "festoon"/);
@@ -2029,4 +2036,32 @@ test("CLI hangs a string of lights between two notes and a lantern from one, and
   assert.equal(bracket.status, 0, bracket.stderr);
   assert.match(bracket.stdout, /at: \{"u":5\.98,"v":0,"y":3\},\n {2}mount: "wall",\n {2}normal: \{"u":-1,"v":0\}/);
   assert.match(run("--note", "4", "--kind", "lantern").stderr, /a lantern needs one\. Pin the note on the wall itself/);
+
+  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
+  const before = items();
+  const edit = (field: string, mode: string) =>
+    cli("--note", "1", "--kind", "festoon", "--to-note", "2", "--set", "note1-festoon." + field, mode);
+  const preview = edit("bogus=4", "--dry-run");
+  const invalid = edit("wind=2", "--dry-run");
+  assert.equal(items(), before);
+  const saved = edit("bogus=4", "--no-stills");
+  assert.equal(items().match(/kind: "festoon"/g)?.length, 1);
+  assert.doesNotMatch(items(), /bogus/);
+  for (const result of [preview, invalid]) {
+    assert.equal(result.stdout.match(/kind: "festoon"/g)?.length, 1);
+    assert.doesNotMatch(result.stdout, /wind: 2/);
+  }
+  for (const result of [saved, preview, invalid]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, result === invalid ? /wind must be between/ : /Unknown festoon field "bogus"/);
+  }
+  const success = edit("on=4", "--no-stills");
+  assert.equal(success.status, 0, success.stderr);
+  assert.match(items(), /on: 4/);
+  for (const result of [saved, preview, invalid, success]) {
+    const output = result.stdout + result.stderr;
+    for (const line of [/ends hold on 30 and 44/g, /anchor \(/g, /something in the scan is in the way of the bulbs/g]) {
+      assert.equal(output.match(line)?.length, 1, output);
+    }
+  }
 });
