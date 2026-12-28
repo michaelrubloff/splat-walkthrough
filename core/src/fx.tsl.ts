@@ -240,13 +240,18 @@ const GRADE_NODES: GradeMath<N> = {
   min: (a, b) => min(a, b), max: (a, b) => max(a, b), keep: a => a.toVar(),
 };
 
+/** The stored RGB transform shared by the capture and fitted surfaces. */
+export function gradeColorNode(color: N, grade: Grade, weight: N) {
+  const c = color.toVar();
+  return vec3(...gradeFormula(GRADE_NODES, [c.r, c.g, c.b], grade, weight));
+}
+
 /** Only the color changes. src/fxMath.ts gradeFormula is the arithmetic, shared with the CPU. */
 export function fxGradeSplat(t: N, t0: N, grow: N, tClear: N, clearS: N, grade: Grade, fields: FxFields) {
   const { rgba } = fields;
   const w = weatherWeight(t, t0, grow, tClear, clearS).toVar();
   If(w.greaterThan(0), () => {
-    const c = rgba.rgb.toVar();
-    rgba.rgb.assign(vec3(...gradeFormula(GRADE_NODES, [c.r, c.g, c.b], grade, w)));
+    rgba.rgb.assign(gradeColorNode(rgba.rgb, grade, w));
   });
   return fields;
 }

@@ -137,9 +137,10 @@ snow look. Use the same camera positions and exposure settings throughout.
 4. Show the actual renders beside the reference for approval. Keep a separate comparison without the grade.
    A smaller distance can still mean flat shadows or lost highlights `[ref-look]`.
 
-The grade reaches the splats and any sky file. Fitted graphics keep their own lighting. A grade cannot
-place a lamp, build snow, add mist or replace the sky. Effects apply in list order, so a grade after
-`dissolve`, `scan` or `unroll` can darken their glow.
+The grade reaches the scan, any sky file and the surfaces of fitted graphics. Paint, metal and reflections
+follow the same color adjustment as the scan. Lamps and screens keep their own emitted light. The grade
+cannot place a lamp, build snow, add mist or replace the sky. Effects apply in list order, so a grade
+after `dissolve`, `scan` or `unroll` can darken their glow.
 
 ## Choosing a pattern or morph
 

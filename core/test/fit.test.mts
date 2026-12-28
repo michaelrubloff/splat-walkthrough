@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { GfxConfig } from "../src/gfxPlan.ts";
+import type { Grade, SceneLight } from "../src/fxMath.ts";
 import type { Engine, PlaceObject } from "../src/phone.ts";
 import type { FilmState, FxDef } from "../src/track.ts";
 import type { GpuArrays } from "@sparkjsdev/radix";
@@ -79,7 +80,7 @@ test("the film's ninth piece light names its piece, even when all lights are off
 
 // Evaluate the small arithmetic subset in the actual TSL color expressions. This
 // lets the CPU reference check their results without a browser or GPU readback.
-type Expr = { value?: number | { toArray(): number[] }; node?: Expr; op?: string; method?: string; isCubeTextureNode?: boolean;
+type Expr = { value?: number | { toArray(): number[] }; node?: Expr; nodes?: Expr[]; op?: string; method?: string; isCubeTextureNode?: boolean;
   aNode?: Expr; bNode?: Expr; cNode?: Expr; components?: string; condNode?: Expr; ifNode?: Expr; elseNode?: Expr };
 function channel(e: Expr, i: number, distance = 0): number {
   const read = (n: Expr, j = i) => channel(n, j, distance);
@@ -91,6 +92,7 @@ function channel(e: Expr, i: number, distance = 0): number {
     const c = e.components.length === 1 ? e.components : e.components[i];
     return read(e.node!, Math.max("xyzw".indexOf(c), "rgba".indexOf(c)));
   }
+  if (e.nodes) return read(e.nodes[i], 0);
   if (e.node) return read(e.node); // scalar-to-vector conversion
   const a = read(e.aNode!);
   const b = e.bNode && read(e.bNode);
@@ -179,6 +181,67 @@ for (const language of ["WGSL", "GLSL"] as const) test(`pre-lit diffuse uses onl
       const expected = night(snowy, n).map((v, i) => (v + emissive[i] * (1 - blend * haze)) * trim[i]);
       checkColor(graph.nodes[0], expected, distance);
     }
+  }
+});
+
+const photo: Grade = { tone: [0.03, 0.21, 0.3, 0.42, 0.59, 0.66, 0.81, 0.88, 1], saturation: 0.75,
+  shadows: [0.05, -0.01, -0.02], mids: [-0.01, 0.02, -0.07], highlights: [0, 0, 0], amount: 0.7 };
+
+for (const language of ["WGSL", "GLSL"] as const) test(`fitted surfaces use the scan's grade once, keeping emission separate in ${language}`, limit, async t => {
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const { gradeColor } = await import("../src/fxMath.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
+  const { build } = shaderHarness(language);
+  const probe = new THREE.CubeTexture(), geometry = new THREE.PlaneGeometry();
+  t.after(() => { probe.dispose(); geometry.dispose(); });
+  const color: [number, number, number] = [0.71, 0.39, 0.24], emissive = [0.18, 0.09, 0.03];
+  const readSurface = (material: InstanceType<typeof THREE.MeshBasicNodeMaterial>) => {
+    const shader = build(new THREE.Mesh(geometry, material), new THREE.PerspectiveCamera());
+    assert.doesNotMatch(shader.fragmentShader, /NaN|undefined/);
+    return (shader as unknown as { getNodeProperties(n: unknown): { outputNode: { outputNode: { nodes: Expr[] } } } })
+      .getNodeProperties(material.colorNode).outputNode.outputNode.nodes[0];
+  };
+  for (const haloOnly of [true, false]) {
+    const lamp = [1.45, 1, 0.4];
+    const { material, setLight } = fittedMaterial({ color, roughness: 1, metalness: 0, emissive: lamp, haloOnly }, probe);
+    t.after(() => material.dispose());
+    setLight({ time: 0, cues: [{ kind: "grade", grade: photo, weight: 1 }] });
+    const reflected = gradeColor([0, 0, 0], photo, 1);
+    checkColor(readSurface(material), haloOnly ? lamp : [1.45, 1, 0.4 + reflected[2]]);
+  }
+  for (const prelit of [true, false]) {
+    const { material, setLight } = fittedMaterial({ color, prelit, roughness: 1, metalness: 0, emissive }, probe);
+    t.after(() => material.dispose());
+    const render = () => readSurface(material);
+    const base: typeof color = prelit ? color : [0, 0, 0]; // the test probe is black
+    const apply = (weight: number, grade = photo) => setLight({ time: 0, cues: [{ kind: "grade", grade, weight }] });
+    const lit = (rgb: number[]) => rgb.map((v, i) => v + emissive[i]);
+    apply(0);
+    const node = material.colorNode, graph = render();
+    for (const weight of [0, 0.5, 1, 0.5, 0]) {
+      apply(weight);
+      assert.equal(material.colorNode, node);
+      checkColor(graph, lit(gradeColor(base, photo, weight)));
+    }
+    const edited = { ...photo, amount: 0.35 };
+    apply(1, edited);
+    assert.notEqual(material.colorNode, node);
+    checkColor(render(), lit(gradeColor(base, edited, 1)));
+    setLight({ time: 2, cues: [] });
+    checkColor(render(), lit(base));
+    const evening: SceneLight["cues"][number] = { kind: "night", weight: 0.7 };
+    const match: SceneLight["cues"][number] = { kind: "grade", grade: photo, weight: 1 };
+    setLight({ time: 2, cues: [evening, match] });
+    checkColor(render(), lit(gradeColor(night(base, evening.weight) as typeof color, photo, 1)));
+    setLight({ time: 2, cues: [match, evening] });
+    checkColor(render(), lit(night(gradeColor(base, photo, 1), evening.weight)));
+    const snow = { kind: "snow" as const, weight: 1, fog: 0.05 };
+    setLight({ time: 3, cues: [snow, match] });
+    const distance = 4, transmission = Math.exp(-distance * snow.fog);
+    const lum = base[0] * 0.299 + base[1] * 0.587 + base[2] * 0.114;
+    const snowy = base.map((v, i) => transmission * (v + (lum * [0.86, 0.92, 1.05][i] - v) * 0.55)
+      + (1 - transmission) * [0.8, 0.84, 0.9][i]) as typeof color;
+    checkColor(render(), gradeColor(snowy, photo, 1).map((v, i) => v + transmission * emissive[i]), distance);
   }
 });
 

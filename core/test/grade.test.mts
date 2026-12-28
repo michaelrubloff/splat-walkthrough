@@ -81,7 +81,24 @@ test("a held grade is full at the first frame, adds no glow and reaches the sky 
   assert.deepEqual(fxWindow({ ...item, tClear: 8 }), [2, 9]);
   assert.equal(fxItemGlows(item), false);
   assert.ok(FX_ON_SKY.includes("grade"));
-  assert.deepEqual(sceneLightAt({ items: [item], glow: 0, glowKey: 1 }, 5).cues, []);
+  assert.deepEqual(sceneLightAt({ items: [held], glow: 0, glowKey: 1 }, 0).cues,
+    [{ kind: "grade", grade: held, weight: 1 }]);
+});
+
+test("scene grades follow the capture clock, place, cue order and reverse seeks", { timeout: 5000 }, () => {
+  const grade = { ...item, tClear: 6, clearS: 2 };
+  const def = { glow: 0, glowKey: 1, items: [
+    { ...grade, place: 1 }, grade,
+    { kind: "night" as const, place: 0, t0: 1, fall: 1, tDawn: 7, rise: 1, pick: null, stars: null, sky: null },
+    item,
+  ] };
+  for (const [t, w] of [[2, 0], [3.25, 0.5], [5, 1], [7, 0.5], [8, 0], [3.25, 0.5]]) {
+    const { cues } = sceneLightAt(def, t);
+    assert.deepEqual(cues.map(c => c.kind), ["grade", "night", "grade"]);
+    assert.equal(cues[0].weight, w);
+    assert.ok(cues[0].kind === "grade" && cues[0].grade === grade);
+    assert.equal(sceneLightAt(def, t, 1).cues.length, 1);
+  }
 });
 
 const look = (effect: object) => readLook({ format: "splat-walkthrough-look", version: 1, id: "ref", name: "Ref", view: 4, effects: [effect] }, "ref.json");

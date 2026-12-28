@@ -327,12 +327,12 @@ const NUMBERS: GradeMath<number> = {
 };
 export const gradeColor = (c: readonly [number, number, number], grade: Grade, w: number) => gradeFormula(NUMBERS, c, grade, w);
 
-/** Film seconds and an ordered, fixed list of capture cues for one place. Weight is
- * the fall/grow envelope times the remaining dawn/melt envelope. Fog is per meter.
- * Color coefficients stay in FX_NIGHT and FX_SNOW and are constants in both shaders. */
+/** Film seconds and ordered capture cues for one place. The immutable grade supplies
+ * the same shader constants as the scan. Only the envelope changes each frame. */
 export type SceneLight = { time: number; cues: (
   | { kind: "night"; weight: number }
   | { kind: "snow"; weight: number; fog: number }
+  | { kind: "grade"; weight: number; grade: Grade }
 )[] };
 
 /** Same expression for scalar film time and shader nodes; each backend supplies its own arithmetic. */
@@ -357,10 +357,12 @@ export function sceneLightAt(def: FxDef, t: number, place = 0): SceneLight {
     portalSmooth(Math.fround(Math.fround(time - Math.fround(start)) / Math.fround(span)));
   const fade = (up: number, down: number) => Math.fround(up * Math.fround(1 - down));
   for (const it of def.items) {
-    if (it.place !== place || (it.kind !== "night" && it.kind !== "snow")) continue;
+    if (it.place !== place || (it.kind !== "night" && it.kind !== "snow" && it.kind !== "grade")) continue;
     const [a, b] = fxWindow(it);
     const active = time > Math.fround(a) && time < Math.fround(b);
-    if (it.kind === "night") {
+    if (it.kind === "grade") {
+      cues.push({ kind: it.kind, grade: it, weight: active ? weatherEnvelope(it.t0, it.grow, it.tClear, it.clearS, ramp, fade) : 0 });
+    } else if (it.kind === "night") {
       cues.push({ kind: it.kind, weight: active ? weatherEnvelope(it.t0, it.fall, it.tDawn, it.rise, ramp, fade) : 0 });
     } else {
       cues.push({ kind: it.kind, weight: active ? weatherEnvelope(it.t0, it.grow, it.tMelt, it.melt, ramp, fade) : 0, fog: it.fog });

@@ -160,9 +160,9 @@ test("gateWear shuts wear per mesh: a tube or uv-less mesh gets a twin without w
   const { applyTreatments, gateWear } = await import("../src/gfxTreat.ts");
   const { shaderHarness } = await import("./shaderBuilder.mts");
   const cube = new THREE.CubeTexture();
-  const worn = () => { const { material } = fittedMaterial({ color: [0.8, 0.8, 0.8], roughness: 0.5, metalness: 0 }, cube);
-    applyTreatments(material, ["grime", "rust"], 7); return material; };
-  const steel = worn(), clean = fittedMaterial({ color: [1, 1, 1], roughness: 0.5, metalness: 0 }, cube).material;
+  const { material: steel, setLight } = fittedMaterial({ color: [0.8, 0.8, 0.8], roughness: 0.5, metalness: 0 }, cube);
+  applyTreatments(steel, ["grime", "rust"], 7);
+  const clean = fittedMaterial({ color: [1, 1, 1], roughness: 0.5, metalness: 0 }, cube).material;
   const tubeGeometry = new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(1, 0, 0)), 4, 0.1, 6);
   // one steel material on a plate, a box, a tube and a mesh with no uv, as builders share it between plates and rods
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), steel), box = new THREE.Mesh(new THREE.BoxGeometry(), steel);
@@ -191,6 +191,14 @@ test("gateWear shuts wear per mesh: a tube or uv-less mesh gets a twin without w
   const camera = new THREE.PerspectiveCamera();
   const shader = (mesh: InstanceType<typeof THREE.Mesh>) => build(new THREE.Mesh(mesh.geometry, mesh.material as typeof steel), camera).fragmentShader;
   assert.equal(shader(new THREE.Mesh(tubeGeometry, twin)), shader(new THREE.Mesh(tubeGeometry, steel)));
+  const original = tube.material.colorNode;
+  setLight({ time: 1, cues: [{ kind: "grade", weight: 1, grade: {
+    tone: [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], amount: 0.7, saturation: 1,
+    shadows: [0, 0, 0], mids: [0, 0, 0], highlights: [0, 0, 0],
+  } }] });
+  assert.notEqual(tube.material.colorNode, original);
+  assert.equal(tube.material.colorNode, steel.colorNode);
+  assert.equal(shader(tube), shader(new THREE.Mesh(tubeGeometry, steel)));
 });
 
 test("the wear gate is the drawn material's userData.wearGate (three's materialReference reads the dotted path)", limit, async () => {

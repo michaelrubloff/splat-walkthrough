@@ -70,7 +70,10 @@ function twinWithoutWear(mat: Material): Material {
     twin = mat.clone();
     twin.userData.wearGate = 0;
     const s = fitSurfaces.get(mat);
-    if (s) fitSurfaces.set(twin, s);
+    if (s) {
+      s.materials.push(twin as import("three/webgpu").NodeMaterial);
+      fitSurfaces.set(twin, s);
+    }
     unworn.set(mat, twin);
   }
   return twin;
