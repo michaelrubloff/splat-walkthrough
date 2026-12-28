@@ -637,7 +637,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       if (line) console.log(`gfx-${line}`);
       for (const light of budgeted) console.log(lightLine(light));
       const groups = built.flatMap(({ it, b }) => b.lamps && !lampsOff(it)
-        ? [{ name: it.name, bulbs: b.lamps, wall: b.lampWall }] : []);
+        ? [{ name: it.name, bulbs: b.lamps, wall: b.lampWall,
+          downReach: it.kind === "festoon" || it.kind === "lantern" ? it.nightDownReach : undefined }] : []);
       // A rebuild can keep the same number of ordinary lights but change the bulbs and shader.
       if (groups.length || e.pieceLights?.night) e.pieceLights = undefined;
       setPieceLights(e, budgeted, 0);

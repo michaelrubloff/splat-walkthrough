@@ -1075,6 +1075,7 @@ const recipes = {
       on: "Sets how many seconds after t0 the bulbs start to light, one after another. With t0 0 the string hangs dark from the first frame until then. Without it they light behind the cable as it draws out.",
       wind: "Sets how much the string sways, from 0 (still) to 1. Defaults to 0.3.",
       color: "Sets every bulb's glow as #rrggbb. Defaults to warm white by design.",
+      nightDownReach: "Sets how far light reaches straight down from each bulb's center at night, from 0.1 to 6 m. Defaults to 1.5 m, or 3.2 m for shaded bulbs.",
     },
     measures: [], // gfx-add measures the span itself (tools/spanclear.py) and each end's wall
     needsText: false,
@@ -1149,6 +1150,7 @@ const recipes = {
       on: "Sets how many seconds after t0 its lamp comes on. With t0 0 it is there, dark, from the first frame until then. Without it the lamp comes on once it is in place.",
       wind: "Sets how much it swings, from 0 (still) to 1. Defaults to 0.3. A globe on a wall is stiff.",
       color: "Sets the lamp's glow as #rrggbb. Defaults to warm white by design.",
+      nightDownReach: "Sets how far light reaches straight down from the lamp's center at night, from 0.1 to 6 m. The default is 3 m at the design's usual size, scaled with lantern height up to 6 m.",
     },
     measures: ["wall", "underside"], // gfx-add measures one or the other, by the mount
     needsText: false,

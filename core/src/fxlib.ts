@@ -103,11 +103,18 @@ export function spillGainNode(state: PieceLightState, position: TslNode): TslNod
 // Like a night pick, add light even on a dark receiver. Fade to zero at the lamp's reach.
 // The shade on a string bulb cuts the light above its rim. Rough splat normals get the same
 // allowance as daylight spill.
-export function nightPoolNode(sphere: TslNode, tint: TslNode, position: TslNode, normal: TslNode, wall?: TslNode) {
+export function nightPoolNode(sphere: TslNode, tint: TslNode, position: TslNode, normal: TslNode, wall?: TslNode, downReach?: number) {
   const v = sphere.xyz.sub(position), d2 = v.dot(v);
-  const q = d2.div(sphere.w.mul(sphere.w));
-  const edge = q.oneMinus().max(0);
   const toward = v.div(d2.max(1e-6).sqrt());
+  // Blend to the requested reach directly below the bulb. Squaring the cosine
+  // keeps the transition smooth at the horizontal and leaves the ceiling alone.
+  let radius = sphere.w;
+  if (downReach !== undefined) {
+    const down = toward.y.max(0);
+    radius = mix(sphere.w, float(downReach), down.mul(down));
+  }
+  const q = d2.div(radius.mul(radius));
+  const edge = q.oneMinus().max(0);
   const facing = normal.dot(toward).mul(1 - SPILL_WRAP).add(SPILL_WRAP);
   // Shaded bulbs reach full strength 30 degrees below horizontal and stop at horizontal.
   const shade = tint.w.mul(TSL.smoothstep(0, 0.5, toward.y).oneMinus()).oneMinus();
@@ -172,12 +179,12 @@ export function spillOnCapture(source: AnySplatObject, state: PieceLightState): 
         const tints = uniformArray(night.lamps.map(l => l.tint), "vec4");
         If(night.weight.greaterThan(0), () => {
           const pool = vec3(0).toVar();
-          for (const { low, high, first, count, wall } of night.bounds) {
+          for (const { low, high, first, count, wall, downReach } of night.bounds) {
             const inside = position.sub(low).min(high.sub(position));
             If(inside.x.min(inside.y).min(inside.z).greaterThan(0), () => {
               const normal = surfaceNormal();
               Loop({ start: first, end: first + count }, ({ i }) => {
-                pool.addAssign(nightPoolNode(spheres.element(i), tints.element(i), position, normal, wall));
+                pool.addAssign(nightPoolNode(spheres.element(i), tints.element(i), position, normal, wall, downReach));
               });
             });
           }

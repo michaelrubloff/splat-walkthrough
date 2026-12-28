@@ -1412,6 +1412,21 @@ const spans = {
 const RF = RECIPES.festoon, RL = RECIPES.lantern;
 const layoutOf = (item: Record<string, unknown>) => festoonLayout({ ...item } as unknown as FestoonItem);
 
+test("nightDownReach stays optional and accepts only 0.1 to 6 meters for strings and lanterns", timeout, () => {
+  const lamp = { ...note, name: "note1-lantern", ground: 0, faceToward, mount: "hang" as const, underside: 4.8,
+    design: "opalGlobe", set: { size: 0.45 } };
+  for (const [recipe, input] of [[RF, spans.columnToWall], [RL, lamp]] as const) {
+    assert.match(recipe.fields.nightDownReach, /straight down/);
+    const { item } = recipe.build(input);
+    assert.ok(!Object.hasOwn(item, "nightDownReach"), "keep the design and size dependent default");
+    const setReach = (value: unknown) => recipe.build(applySet(input, "nightDownReach", value)).item;
+    for (const nightDownReach of [0.1, 3.5, 6]) assert.deepEqual(setReach(nightDownReach), { ...item, nightDownReach });
+    for (const value of [0, 0.099, 6.001, NaN, Infinity, "3.5", null]) {
+      assert.throws(() => setReach(value), /nightDownReach must be between 0\.1 and 6 m/);
+    }
+  }
+});
+
 test("a string of lights hangs 6 % of its run, flatter where a walker passes beneath, and says when even that is low", timeout, () => {
   // 5.385 m and 9.966 m at 6 % hang 0.32 and 0.60 m: their lowest glass is well over 2.1 m
   for (const [input, sag] of [[spans.poleToColumn, 0.32], [spans.columnToColumn, 0.6]] as const) {
