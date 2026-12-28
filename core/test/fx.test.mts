@@ -34,6 +34,8 @@ const items: FxItem[] = [
   { ...base, kind: "ripple", anchor: origin, speed: 1, amp: 0.2, wave: 2, life: 4 },
 ];
 const def: FxDef = { items, glowKey: 2, glow: 0.5 };
+const grade: FxItem = { ...base, kind: "grade", grow: 2, tClear: 6, clearS: 1, amount: 0.7, saturation: 1.5,
+  tone: [0, 0.067, 0.085, 0.134, 0.154, 0.169, 0.177, 0.186, 0.201], shadows: [-0.02, -0.01, 0.12], mids: [-0.07, 0.02, 0.1], highlights: [0, 0, 0] };
 
 test("piece spill faces the light and ends at its radius", { timeout: 5000 }, () => {
   const light = { at: [1, 0, 0] as [number, number, number], radius: 2 };
@@ -118,6 +120,7 @@ test("capture and sky effects retain film order within their place", () => {
   assert.deepEqual(modifiersFor(pair, 0, "sky"), [items[0]]);
   assert.deepEqual(modifiersFor(def, 0, "sky"), [items[0], items[3]]);
   assert.deepEqual(modifiersFor(pair, 1, "capture"), []);
+  assert.deepEqual(modifiersFor({ ...def, items: [items[1], grade] }, 0, "sky"), [grade]);
 });
 
 test("index hash matches the GLSL unsigned words and normalized floats", () => {
@@ -483,3 +486,27 @@ test("classic signs and ribbon routes block fog by line but leave other effects 
     assert.match(report([{ kind: "fog", at: 0 }]), /effects\[0\].*graphics.*Remove the fog or the graphics/i);
   }
 });
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`a grade builds to ${language}, writes only the color, and leaves no trace in a stack without one`, { timeout: 20000 }, () => {
+    const compile = shaderBuilder(language);
+    const { vec3, vec4, uint, float, Fn, uniform } = TSL;
+    const clock = uniform(0), lens = uniform(new THREE.Vector3());
+    const shaderOf = (stack: FxItem[], field: string) => compile(Fn(() => {
+      const s = createWorldModifier(stack, 2, clock, lens, new THREE.Matrix4())(
+        GpuSplats.Splat(vec3(1), vec3(0.01), vec4(0, 0, 0, 1), vec3(0.4), float(1), uint(0)));
+      return field === "rgb" ? vec4(s.get("rgb"), s.get("opacity")) : vec4(s.get(field), 1);
+    })());
+    // The first step of the grade's tone curve (0.067 - 1/8) appears in no other effect here.
+    for (const stack of [[grade], [items[0], grade], [grade, items[3]]]) {
+      const shader = shaderOf(stack, "rgb");
+      assert.match(shader, /-0\.05(8|79999)/);
+      assert.doesNotMatch(shader, /undefined|NaN/);
+    }
+    assert.doesNotMatch(shaderOf(items, "rgb"), /-0\.05(8|79999)/);
+    // Position, size and turn stay as stored; the unroll shows that the pattern finds a write.
+    const writes = (it: FxItem) => ["center", "scales", "quaternion"].filter(f => new RegExp(`\\.${f}\\s*=[^=]`).test(shaderOf([it], f)));
+    assert.deepEqual(writes(items[4]), ["center", "scales", "quaternion"]);
+    assert.deepEqual(writes(grade), []);
+  });
+}

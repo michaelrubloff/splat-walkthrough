@@ -5,7 +5,7 @@ import { Color, DataTexture, FloatType, Matrix4, Quaternion, RedFormat, Vector3 
 import { GpuSplats, SplatGenerator, SplatProjector, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
 import { FX_LUMA, FX_NIGHT, FX_ON_SKY, builtSnowAt, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
-  builtSnowHaze, fxDissolveSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
+  builtSnowHaze, fxDissolveSplat, fxGradeSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
 } from "./fx.tsl.ts";
 import type { PlaceObject } from "./phone.ts";
@@ -246,6 +246,8 @@ function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNod
     case "snow":
       if (onSnow) return builtSnowHaze(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
       return fxSnowSettleSplat(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
+    case "grade":
+      return fxGradeSplat(t, t0, float(it.grow), float(it.tClear), float(it.clearS), it, s);
     case "unroll":
       return fxUnrollSplat(i, t, t0, v3(it.from), v3(it.dir), float(it.speed), float(it.lead), it.zone,
         it.twist, it.reach, key, s);

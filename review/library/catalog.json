@@ -175,6 +175,24 @@
     },
     {
       "group": "Effects",
+      "id": "grade",
+      "name": "Grade",
+      "description": "The scan's colors move toward a chosen light: darker or lighter, stronger or weaker color, and a tint for shadows, mids and highlights. It lights no lamps.",
+      "settings": {
+        "grow": "Sets the time the grade takes to arrive in seconds.",
+        "clear": "Starts the return to the scan's own colors. Omit it to keep the grade.",
+        "clearS": "Sets the time the grade takes to leave in seconds.",
+        "amount": "Sets how much of the grade shows. Zero leaves the scan as it is and 1 applies all of it.",
+        "tone": "Sets the brightness out for brightness in at 0, 1/8 and so on to 1, as nine numbers from 0 to 1 that never fall.",
+        "saturation": "Sets the color strength. Zero is gray, 1 keeps the scan's own and 2 doubles it.",
+        "shadows": "Shifts the color of dark areas as [red, green, blue], each from -0.5 to 0.5. Brightness stays.",
+        "mids": "Shifts the color of middle tones in the same way.",
+        "highlights": "Shifts the color of bright areas in the same way."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"grade\", at: 1, grow: 2.5, amount: 0.7, saturation: 0.8, shadows: [-0.02, 0, 0.06] },"
+    },
+    {
+      "group": "Effects",
       "id": "unroll",
       "name": "Unroll",
       "description": "The scene ahead starts twisted and thinned out. A traveling front unwinds it into place.",

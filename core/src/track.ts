@@ -155,6 +155,9 @@ export type FxItem =
   // on what faces up over `grow` seconds, with a haze of `fog` per meter; it goes from tMelt over `melt` seconds.
   // ground: the world height of that place's floor datum
   | { kind: "snow"; place: number; t0: number; grow: number; tMelt: number; melt: number; fog: number; flakes: number; box: number[]; ground: number }
+  // colors move toward a grade over `grow` seconds and back from tClear over clearS: `tone` is nine brightnesses out for
+  // brightness in at 0, 1/8 ... 1; the three shifts hold no brightness; src/fxMath.ts gradeFormula is the arithmetic
+  | { kind: "grade"; place: number; t0: number; grow: number; tClear: number; clearS: number; amount: number; tone: number[]; saturation: number; shadows: number[]; mids: number[]; highlights: number[] }
   // along `dir` from `from` (a point on the axis the place turns about) everything beyond a front is wrung round the
   // axis by up to `twist` radians, flung outward and thinned to nothing over `zone` meters; the front starts `lead`
   // meters out at t0 and runs away at `speed` m/s until it has passed `reach`
@@ -196,6 +199,8 @@ export const fxWindow = (it: FxItem): [number, number] => {
     case "builtSnow":
     case "snow":
       return [it.t0, it.tMelt >= FX_NEVER ? FX_NEVER : it.tMelt + it.melt];
+    case "grade":
+      return [it.t0, it.tClear >= FX_NEVER ? FX_NEVER : it.tClear + it.clearS];
     case "unroll":
       // at work before it starts too: the place is not built until the front has passed
       return [-FX_NEVER, it.t0 + (it.reach - it.lead) / it.speed + 1.1];

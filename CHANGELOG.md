@@ -10,6 +10,12 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Fit a look to a reference picture with `python -I tools/reflook.py <picture> --still <png> --id <id>`.
+  Use `--base` to keep an existing night or snow look. Use `--refine` with matched renders to correct the grade
+  up to twice. Photos stay local and out of the film `[ref-look]`.
+- The new `grade` effect adjusts brightness, color strength and tint in shadows, midtones and highlights.
+  Remotion and HyperFrames draw it, and `save_splat.py` can save it into a scan. PlayCanvas cannot draw it.
+
 ## 1.4.0 (weather and snow built into the scan, objects, a clip factory, and a first tutorial)
 
 **After updating.** A film keeps the code it was made with. To give an existing project this version, run

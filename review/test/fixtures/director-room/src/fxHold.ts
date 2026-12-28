@@ -11,6 +11,7 @@ export const FX_HOLD = {
   fog: { type: "steady", rise: "grow", factor: 1, end: "tClear", cueEnd: "clear" },
   builtSnow: { type: "steady", rise: "grow", factor: 1, end: "tMelt", cueEnd: "melt" },
   snow: { type: "steady", rise: "grow", factor: 1, end: "tMelt", cueEnd: "melt" },
+  grade: { type: "steady", rise: "grow", factor: 1, end: "tClear", cueEnd: "clear" },
   pattern: { type: "steady", rise: "ramp", factor: 1, end: "tBack", cueEnd: "back" },
   dissolve: { type: "passes", sentence: "The dissolve passes once." },
   scan: { type: "passes", sentence: "The scan passes once." },

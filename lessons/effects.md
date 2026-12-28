@@ -107,6 +107,17 @@ into the core and proved through the phone camera. 2026-11-18.
   - Snowfall arrived as a wall: the number that placed a flake across the box also decided when it appeared, so at
     half strength every lit flake lay in one half of the box.
   - Rule: a splat's place, its timing, its speed and its size each take their own hash of its index.
+- **[ref-look] A perfect match with a reference picture's numbers is a flat filter.**
+  - A grade was fitted on the CPU from day stills of two places to night and snow pictures. With the whole grade applied
+    the brightness and color numbers matched almost exactly, and at night the place's contrast fell to a sixth of its
+    own on one scan and a quarter on the other: a navy filter. Bright lamps in a night picture also pulled the place's pale walls up with them.
+  - Rule: fit the whole grade, show 0.7 of it (`amount`), leave lamps out of the match, and judge rendered stills by eye.
+    A grade adds no light, snow or fog.
+  - A scan stores some splats far over white (4% of one station's). The first grade added the part over white back
+    after grading, so a night would have left ceiling tubes lit; stills are already clipped, so the sheet could not
+    show it. A grade now lets go of that part as soon as it moves the color.
+  - *Enforced: `tools/reflook.py` writes 0.7, leaves lamps and lit windows out, says when it is not sure of them, and warns when contrast falls below 40% of the place's
+    own; judging the stills is habit.*
 - **[fx-exports] `src/blocking.ts` must export `EFFECTS` and `FX_LOOK`, even when empty.**
   - Reading them through a namespace import, to forgive an older project, compiled and ran in Node, and the
     bundler still refused the build: it checks the member against the module's exports.

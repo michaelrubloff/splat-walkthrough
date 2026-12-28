@@ -158,6 +158,7 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
         say("FAIL", `${name}: use one builtSnow cue per place`);
       }
     }
+    if (it.kind === "grade" && it.tClear < FX_NEVER && it.tClear <= it.t0) say("FAIL", `${name}: it clears before it starts`);
     if ((it.kind === "snow" || it.kind === "builtSnow") && it.tMelt < 1e9 && it.tMelt <= it.t0) say("FAIL", `${name}: it melts before it starts`);
   });
 

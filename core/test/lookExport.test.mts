@@ -548,3 +548,53 @@ test("a film with a fault of its own still takes none, and other looks name the 
   assert.doesNotMatch(r.stderr, /Look blue: EFFECTS/);
   assert.ok(!existsSync(file("tools/out/track.blue.json")));
 });
+
+const graded = { ...blue, id: "ref", name: "Ref", effects: [{ kind: "grade", amount: 0.7, saturation: 1.2,
+  tone: [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4], shadows: [0, 0, 0.1] }] };
+
+test("a graded look keeps the camera and the exposure, and PlayCanvas refuses it by name", { timeout: 45000 }, async t => {
+  const { pass, write, read, json, file, load } = await project(t);
+  write("src/blocking.ts", read("src/blocking.ts").replace(/export const EFFECTS:[^]*?\n\];/, "export const EFFECTS = [];"));
+  write("src/gfxItems.ts", "export const GFX = { items: [] };\n");
+  const { places, portals, ...one } = json("src/scene.json");
+  write("src/scene.json", one);
+  pass("export-track", "--out", "plain.json");
+  write("ref.json", graded);
+  pass("export-track", "--look", "ref.json", "--held", "--out", "graded.json");
+  const plain = json("plain.json"), track = json("graded.json");
+  assert.equal(plain.fx, undefined);
+  assert.deepEqual(track.frames.map(({ t, ...rest }: { t: number }) => rest), plain.frames);
+  assert.equal(track.fx.items.length, 1);
+  assert.equal(track.fx.items[0].kind, "grade");
+  pass("export-look", "ref.json", "--held", "--out", "out.json");
+  const result = json("out.json");
+  assert.deepEqual(result.engines, ["remotion", "hyperframes"]);
+  assert.equal(result.needsMetering, false);
+  assert.equal(result.perPixel, false);
+  assert.deepEqual(result.notSaved, []);
+  // The adapter's file is laid over a project, so it finds the engine one folder up. Lay it over this one.
+  mkdirSync(file("src/pc"));
+  write("src/pc/fx-scope.ts", readFileSync(join(import.meta.dirname, "../../adapters/playcanvas/src/pc/fx-scope.ts"), "utf8")
+    .replace("../gfxDesign.ts", new URL("../src/gfxDesign.ts", import.meta.url).href));
+  const { fxScope } = await load("src/pc/fx-scope.ts");
+  assert.throws(() => fxScope(track.fx, undefined, { items: [] }, { dof: "off", width: 1, height: 1 }), /grade.*Radix/);
+});
+
+test("fxcheck refuses a grade that clears before it starts", { timeout: 30000 }, async t => {
+  const { read, write, run } = await project(t);
+  const src = read("src/blocking.ts");
+  const check = (cue: object) => {
+    write("src/blocking.ts", src.replace(/export const EFFECTS:[^]*?\n\];/, `export const EFFECTS = ${JSON.stringify([cue])};`));
+    return run("fxcheck");
+  };
+  assert.equal(check({ kind: "grade", at: 2, clear: 5 }).status, 0);
+  assert.match(check({ kind: "grade", at: 2, clear: 1 }).stdout, /FAIL  EFFECTS\[0\] grade.*clears before/);
+  assert.match(check({ kind: "grade", at: 2, tone: [0, 1] }).stderr, /grade.*tone must be 9 numbers/);
+});
+
+test("a look written before the grade existed keeps its hash", { timeout: 20000 }, async t => {
+  const { write, load, file } = await project(t);
+  write("blue.json", blue);
+  const { resolveLook } = await load("scripts/lookFiles.mts");
+  assert.equal(resolveLook(file("blue.json"), { when: "held" }).lookHash, "7dbfae4853202f204aa764cf795c6f6e3ecabb056114be6b1ee8bd3a4b69e580");
+});

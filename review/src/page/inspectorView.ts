@@ -49,6 +49,7 @@ const EFFECT_NUMBERS: Record<string, string[]> = {
   pattern: ["ramp"],
   morph: ["dur", "radius", "softness"],
   fog: ["amount", "reach", "low", "top", "drift", "halo", "grow", "clearS"],
+  grade: ["grow", "clearS", "amount", "saturation"],
 };
 const LIVE_KEYS: Record<string, string[]> = { morph: ["radius", "softness"], fog: EFFECT_NUMBERS.fog }; // read every frame
 const MORPH_LAB_SETTINGS = "settings";
