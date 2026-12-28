@@ -60,6 +60,28 @@ test("shared look engine files in director-room match core byte for byte", { tim
   }
 });
 
+test("the fitted lamp radius stays in meters in held looks and tracks, and is optional", { timeout: 30000 }, async t => {
+  const { pass, file, write, json, load } = await project(t);
+  mkdirSync(file("src/looks"));
+  write("src/looks/blue.json", { ...blue, view: 1, effects: [{ kind: "night", fall: 2, pick: { reach: 3 } }] });
+  const set = { "effects.0.pick.at": [1, 2, 3], "effects.0.pick.rgb": [1, 1, 1], "effects.0.pick.reach": 3 };
+  write("src/looks/looks.json", fits({ set }));
+  pass("export-look", "blue", "--held", "--out", "original.json");
+  const lamp = (name: string) => json(name).fx.items.find((it: { kind: string }) => it.kind === "night").pick;
+  const original = lamp("original.json");
+  assert.ok(original && !("radius" in original));
+  write("src/looks/looks.json", fits({ set: { ...set, "effects.0.pick.radius": 0.35 } }));
+  for (const [script, ...args] of [["export-track", "--look", "blue"], ["export-look", "blue"]]) {
+    pass(script, ...args, "--held", "--out", "bounded.json");
+    assert.deepEqual(lamp("bounded.json"), { ...original, radius: 0.35 });
+  }
+  const { resolve } = await load("src/fxState.ts");
+  for (const radius of [0, NaN, -1, null]) {
+    const pick = { at: [1, 2, 3], rgb: [1, 1, 1], radius };
+    assert.throws(() => resolve({ kind: "night", at: 0, fall: 1, pick }, 0), /pick.radius/);
+  }
+});
+
 test("named CLI start works without a fit and neither CLI accepts unused or missing moments", { timeout: 45000 }, async t => {
   const { pass, run, file, write, json } = await project(t);
   mkdirSync(file("src/looks"));

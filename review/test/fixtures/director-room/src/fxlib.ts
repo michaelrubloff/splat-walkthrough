@@ -186,7 +186,7 @@ function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNod
       const p = it.pick;
       const zero = [0, 0, 0];
       return fxNightSplat(t, t0, it.fall, it.tDawn, it.rise, !!p, v3(fxUnitColor(p?.rgb ?? zero)),
-        float(p?.tol ?? 0), p?.minY ?? 0, v3(p?.at ?? zero), !!p?.normal, v3(p?.normal ?? zero), p?.half ?? 0,
+        float(p?.tol ?? 0), p?.minY ?? 0, v3(p?.at ?? zero), !!p?.normal, v3(p?.normal ?? zero), p?.half ?? 0, p?.radius,
         v3(fxUnitColor(p?.lit ?? zero)), float(p?.gain ?? 0), p?.reach ?? 1, key, s);
     }
     case "snow":

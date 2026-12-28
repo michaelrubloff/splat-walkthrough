@@ -92,7 +92,8 @@ export type FxCue =
   | (FxOn & { kind: "scan"; from: number[]; dir: number[]; speed: number; depth: number; reach?: number; colors?: [number[], number[]]; colours?: [number[], number[]] })
   // Night: day falls to night over `fall` seconds (dawn + rise: and returns). pick: what lights up at night, chosen
   // by color (`rgb`, within `tol`), by height (`above`) and, with `facing`, by lying within `half` meters of the
-  // upright plane through `at` that faces `facing`; it is lit in the color `lit` (default: rgb), `gain` times the
+  // upright plane through `at` that faces `facing`. Optional radius limits emission to a sphere around `at` in meters.
+  // The chosen surface is lit in the color `lit` (default: rgb), `gain` times the
   // glow's key (default 3), and throws its light about `reach` meters. stars: a dome of `count` points `radius` meters from the
   // lens: beyond everything in the capture, and nearer than a sky file's dome, which would hide them
   // (scripts/fxcheck.mts checks both ends). sky: a backdrop for a capture that has no sky file: [zenith, horizon]
@@ -103,7 +104,7 @@ export type FxCue =
       fall: number;
       dawn?: Cue;
       rise?: number;
-      pick?: { rgb: number[]; tol?: number; above?: number; at: number[]; facing?: number[]; half?: number; lit?: number[]; gain?: number; reach?: number };
+      pick?: { rgb: number[]; tol?: number; above?: number; at: number[]; facing?: number[]; half?: number; radius?: number; lit?: number[]; gain?: number; reach?: number };
       stars?: { count: number; radius: number };
       sky?: { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: boolean };
     })

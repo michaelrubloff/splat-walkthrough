@@ -582,6 +582,7 @@ void fxNightSplat(
   bool hasPickNormal,
   vec3 pickNormal,
   float pickHalf,
+  float pickRadius,
   vec3 pickUnitLit,
   float pickGain,
   float pickReach,
@@ -604,6 +605,7 @@ void fxNightSplat(
         match *= step(abs(dot(pos - pickAt, pickNormal)), pickHalf);
       }
       float dS = length(pos - pickAt);
+      if (pickRadius > 0.0) match *= step(dS, pickRadius);
       dark += n * ${glFloat(N.pickSpillStrength)} / (1.0 + pow(dS / pickReach, 2.0)) * pickUnitLit * (${glFloat(N.pickSpillLumBase)} + lum);
       float flick = ${glFloat(N.pickFlickBase)} + ${glFloat(N.pickFlickAmp)} * sin(t * ${glFloat(N.pickFlickFreq1)} + pos.x * ${glFloat(N.pickFlickPosX)}) * sin(t * ${glFloat(N.pickFlickFreq2)});
       lit = fxLit(pickUnitLit, pickGain * flick, glowKey);

@@ -115,6 +115,7 @@
         "pick.at": "Centers the spill light and the optional selection plane at [u, v, height] in meters.",
         "pick.facing": "Sets the horizontal normal [du, dv] of the selection plane.",
         "pick.half": "Sets the allowed distance from either side of that plane in meters.",
+        "pick.radius": "Limits the glowing surface to this distance from pick.at in meters. Leave it out for no distance limit. The cast light still follows pick.reach.",
         "pick.lit": "Sets the hue of the light and its spill.",
         "pick.gain": "Sets the brightness of the selected light relative to the glow threshold.",
         "pick.reach": "Sets the distance scale of the light spill in meters.",

@@ -16,6 +16,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - The new `grade` effect adjusts brightness, color strength and tint in shadows, midtones and highlights.
   Fitted paint, metal and reflections follow the grade. Lamps and screens keep their emitted light.
   Remotion and HyperFrames draw it, and `save_splat.py` can save it into a scan. PlayCanvas cannot draw it.
+- A night pick can limit the glowing surface to a sphere around `pick.at`. Set `pick.radius` in meters
+  to isolate one lamp from matching lights and nearby tiles. Existing picks keep their original selection.
 
 ## 1.4.0 (weather and snow built into the scan, objects, a clip factory, and a first tutorial)
 

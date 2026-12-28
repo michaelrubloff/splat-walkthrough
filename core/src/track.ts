@@ -135,7 +135,7 @@ export type FxItem =
   | { kind: "scan"; place: number; t0: number; from: number[]; dir: number[]; speed: number; reach: number; depth: number; low: number[]; high: number[] }
   // day falls to night over `fall` seconds and returns from tDawn over `rise`. pick: what lights up (splats within
   // `tol` of the color `rgb`, above `minY`, and within `half` meters of the plane through `at` with normal `normal`
-  // when one is given), in the color `lit`, `gain` times the glow's key, lighting what is within about `reach` meters.
+  // when one is given, inside the optional radius around `at`), in the color `lit`, `gain` times the glow's key, lighting what is within about `reach` meters.
   // stars: a dome of points round the lens. sky: a backdrop for a capture with none, [zenith, horizon] by day and by night
   | {
       kind: "night";
@@ -144,7 +144,7 @@ export type FxItem =
       fall: number;
       tDawn: number;
       rise: number;
-      pick: null | { rgb: number[]; tol: number; minY: number; at: number[]; normal: number[] | null; half: number; lit: number[]; gain: number; reach: number };
+      pick: null | { rgb: number[]; tol: number; minY: number; at: number[]; normal: number[] | null; half: number; radius?: number; lit: number[]; gain: number; reach: number };
       stars: null | { count: number; radius: number };
       sky: null | { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: true };
     }

@@ -17,6 +17,7 @@ export const FIELD_CLASS = {
   night: {
     ...common, fall: "portable", dawn: "fact", rise: "portable",
     "pick.rgb": "fact", "pick.at": "fact", "pick.facing": "fact", "pick.above": "fact", "pick.half": "fact",
+    "pick.radius": "fact",
     "pick.tol": "portable", "pick.lit": "portable", "pick.gain": "portable", "pick.reach": "sized",
     "stars.count": "portable", "stars.radius": "fact", "sky.day": "portable", "sky.night": "portable", "sky.dayFlat": "fact",
   },

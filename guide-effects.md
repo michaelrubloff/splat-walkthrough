@@ -40,6 +40,13 @@ none of this and renders exactly as it always did.
   color above white and bloom above the usual glow key. Set `"extSplats": true` in `src/scene.json` to request
   them (`film.extSplats` in the track). Effects write their light as a multiple of the key (`[fx-light]`).
   In a film with portals the rings' look sets the glow.
+- **Picking one lamp at night.** If a second lamp or a stripe of wall also glows, add `radius` to the
+  night cue’s `pick`. For example, `radius: 0.35` restricts emission to matching splat centers within
+  35 cm of `pick.at`. The height and plane checks still apply. Use `pick.reach` separately for the light
+  falling on nearby surfaces. Omit `radius` to keep the original selection.
+  For a shared look, set `"effects.0.pick.radius": 0.35` beside `effects.0.pick.at` and `effects.0.pick.rgb`
+  in the project's `src/looks/looks.json` fit. Replace 0 with the night effect's index. The radius is a
+  physical measurement, so fitting a different view leaves it unchanged. Use at least 0.01 m.
 - **Metering** (auto-exposure and white balance) runs without the effects, or the phone lifts a night back up and
   takes the blue out of snow (`[fx-meter]`). Remotion's `Meter` composition does this by itself; in HyperFrames and
   PlayCanvas add `--debug-opts noFx=true` to the metering render.

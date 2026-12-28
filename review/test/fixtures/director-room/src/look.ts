@@ -139,6 +139,7 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
     case "flakes": return count(value, path, 0, MAX_PARTICLES_PER_EFFECT);
     case "stars.count": return count(value, path, 1, MAX_PARTICLES_PER_EFFECT);
     case "stars.radius": return number(value, path, 10, MAX_LOOK_SIZE);
+    case "pick.radius": return number(value, path, 0.01, MAX_LOOK_SIZE);
     case "reach": case "speed": case "depth": case "zone": case "lead": case "wave": case "amp":
     case "pick.reach": case "pick.half": return number(value, path, 0, MAX_LOOK_SIZE);
     case "above": case "pick.above": return number(value, path, -MAX_LOOK_SIZE, MAX_LOOK_SIZE);

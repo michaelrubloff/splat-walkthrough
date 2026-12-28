@@ -148,7 +148,7 @@ export function snowSurfaceWeights(w: N, distance: N, fog: N) {
 
 // GLSL twin: fxNightSplat.
 export function fxNightSplat(t: N, t0: N, fall: N, tDawn: N, rise: N, hasPick: boolean, pickUnitRgb: N,
-  pickTol: N, pickMinY: N, pickAt: N, hasPickNormal: boolean, pickNormal: N, pickHalf: N, pickUnitLit: N,
+  pickTol: N, pickMinY: N, pickAt: N, hasPickNormal: boolean, pickNormal: N, pickHalf: N, pickRadius: number | undefined, pickUnitLit: N,
   pickGain: N, pickReach: N, glowKey: N, fields: FxFields) {
   const { pos, rgba } = fields;
   const n = weatherWeight(t, t0, fall, tDawn, rise);
@@ -164,6 +164,8 @@ export function fxNightSplat(t: N, t0: N, fall: N, tDawn: N, rise: N, hasPick: b
         .oneMinus().mul(step(Night.pickMinMax, mx)).mul(step(pickMinY, pos.y)));
       if (hasPickNormal) match.mulAssign(step(abs(dot(pos.sub(pickAt), pickNormal)), pickHalf));
       const distance = length(pos.sub(pickAt));
+      // Only the emitter is bounded. The light it casts still follows pickReach.
+      if (pickRadius !== undefined) match.mulAssign(step(distance, float(pickRadius)));
       dark.addAssign(n.mul(Night.pickSpillStrength).div(pow(distance.div(pickReach), 2).add(1))
         .mul(pickUnitLit).mul(lum.add(Night.pickSpillLumBase)));
       const flick = sin(t.mul(Night.pickFlickFreq1).add(pos.x.mul(Night.pickFlickPosX))).mul(Night.pickFlickAmp)

@@ -141,6 +141,7 @@ export const resolve = (c: FxCue, i: number): FxItem => {
               at: point("pick.at", p.at),
               normal: p.facing ? dir("pick.facing", p.facing) : null,
               half: num("pick.half", p.half ?? 3, 0.05),
+              ...(p.radius === undefined ? {} : { radius: num("pick.radius", p.radius, 0.01) }),
               lit: rgb("pick.lit", p.lit, p.rgb),
               gain: num("pick.gain", p.gain ?? 3.0, 1.2), // under the key it would darken what it lights; near it, flicker
               reach: num("pick.reach", p.reach ?? 15, 0.1),

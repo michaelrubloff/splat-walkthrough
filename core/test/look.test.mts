@@ -63,6 +63,15 @@ test("strict entry fields, modes, finite numbers and film facts identify the loo
   }
 });
 
+test("a lamp radius belongs to the local fit and must be a positive distance", { timeout: 1000 }, () => {
+  const fit = (radius: unknown) => fits({ set: { "effects.0.pick.radius": radius } });
+  assert.deepEqual(readLooks(fit(0.35)), fit(0.35));
+  for (const bad of [0, -1, null, Infinity, "35cm", 10001]) {
+    assert.throws(() => readLooks(fit(bad)), /pick.radius/);
+  }
+  assert.throws(() => readLook({ ...blue, effects: [{ ...night, pick: { radius: 0.35 } }] }, blue.id), /radius/);
+});
+
 test("fit paths, values, snapshots and nested times are strict", { timeout: 1000 }, () => {
   for (const [fit, error] of [
     [{ when: { at: { share: 0.2, extra: true } } }, /extra/], [{ places: "every" }, /places/],
