@@ -96,6 +96,8 @@ class RefLookTests(unittest.TestCase):
         with Image.open(self.project / "tools/out/reference/ref-night/sheet.jpg") as sheet:
             self.assertGreater(sheet.width, 3 * 360)
         self.assertIn("render_look.py ref-night", said)
+        self.assertIn("fitted paint, metal and reflections", said)
+        self.assertIn("Lamps and screens keep their emitted light", said)
         self.node("export-look.mts", "ref-night", "--held", "--out", "tools/out/a.json")
         self.node("export-track.mts", "--look", "ref-night", "--held", "--out", "tools/out/b.json")
 
@@ -120,6 +122,19 @@ class RefLookTests(unittest.TestCase):
         self.assertEqual(errors, [25.5])
         np.testing.assert_allclose(prediction[0].rgb, 0.45)
         np.testing.assert_allclose(apply_grade(still.rgb, adjusted), 0.55)
+
+    def test_haze_needs_every_reading_and_a_gap_above_one_tenth(self):
+        from reflook import limits
+
+        def view(amount, sure=True):
+            return {"haze": {"amount": amount, "sure": sure}, "paleGround": 0,
+                    "lights": {"leftOut": False}, "sky": {"sure": False}}
+
+        stills = [view(0.125), view(0.375)]
+        self.assertEqual(limits(view(0.35), stills, False), [])
+        self.assertIn("Possible haze", limits(view(0.351), stills, False)[0])
+        self.assertEqual(limits(view(0.6, False), stills, False), [])
+        self.assertEqual(limits(view(0.6), [stills[0], view(0.375, False)], False), [])
 
     def test_a_dry_run_and_a_still_that_matches_write_nothing(self):
         before = self.files()

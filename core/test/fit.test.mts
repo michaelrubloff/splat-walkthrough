@@ -187,8 +187,10 @@ for (const language of ["WGSL", "GLSL"] as const) test(`pre-lit diffuse uses onl
 const photo: Grade = { tone: [0.03, 0.21, 0.3, 0.42, 0.59, 0.66, 0.81, 0.88, 1], saturation: 0.75,
   shadows: [0.05, -0.01, -0.02], mids: [-0.01, 0.02, -0.07], highlights: [0, 0, 0], amount: 0.7 };
 
-for (const language of ["WGSL", "GLSL"] as const) test(`fitted surfaces use the scan's grade once, keeping emission separate in ${language}`, limit, async t => {
-  const { fittedMaterial } = await import("../src/fitLight.ts");
+for (const engine of ["core", "director-room"] as const)
+for (const language of ["WGSL", "GLSL"] as const) test(`${engine} fitted surfaces use the scan's grade once, keeping emission separate in ${language}`, limit, async t => {
+  const { fittedMaterial } = engine === "core" ? await import("../src/fitLight.ts")
+    : await import("../../review/test/fixtures/director-room/src/fitLight.ts");
   const { gradeColor } = await import("../src/fxMath.ts");
   const { shaderHarness } = await import("./shaderBuilder.mts");
   const { build } = shaderHarness(language);

@@ -142,6 +142,14 @@ follow the same color adjustment as the scan. Lamps and screens keep their own e
 cannot place a lamp, build snow, add mist or replace the sky. Effects apply in list order, so a grade
 after `dissolve`, `scan` or `unroll` can darken their glow.
 
+**Checking haze at night.** The reference tool flags possible haze only when every reading is confident
+and the reference exceeds the stills' mean by more than 0.10. It leaves fog settings alone. To compare
+distance fog, use a separate single-place Radix project without graphics on WebGPU. Keep the camera,
+exposure and grade fixed. Build the air map as described above and set `low` and `halo` to zero for the trial.
+The map takes its colors from the capture. A daytime capture can make the distance glow at night.
+Try the reference photo's average color as an alternative. Convert the report's sRGB `reference.average`
+to linear RGB before setting `fog.color`.
+
 ## Choosing a pattern or morph
 
 In the review window, open **Library → Effects → Pattern** or **Morph**. Expand a family such as `girih` or

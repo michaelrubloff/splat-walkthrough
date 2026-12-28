@@ -434,7 +434,7 @@ def main(argv=None):
     print("\nIn the reference, and out of a grade's reach:" if cannot else "\nA grade changes color only. It adds no light, snow or fog.")
     for line in cannot:
         print(f"- {line}")
-    print("Signs and other graphics fitted into the scan keep their own light: a grade does not reach them yet.")
+    print("The grade also changes fitted paint, metal and reflections. Lamps and screens keep their emitted light.")
     if checked.get("needsMetering"):
         print("The film's background is graded too, so a render of this look meters its exposure first.")
     if args.dry_run:
