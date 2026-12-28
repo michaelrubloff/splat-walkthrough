@@ -105,6 +105,22 @@ class RefLookTests(unittest.TestCase):
         self.run_tool("--replace", look_id="report")
         self.assertEqual(self.look("report")["id"], "report")
 
+    def test_a_correction_predicts_the_change_from_the_last_render(self):
+        from unittest.mock import patch
+        import reflook
+        from lookgrade import NEUTRAL, apply_grade
+        from lookstats import Picture
+
+        mask = np.ones((2, 3), bool)
+        still = Picture(np.full((2, 3, 3), 0.5), mask)
+        measured = Picture(np.full((2, 3, 3), 0.4), mask)
+        adjusted = {**NEUTRAL, "tone": [min(1, x + 0.05) for x in NEUTRAL["tone"]]}
+        with patch.object(reflook.lookgrade, "refine_grade", return_value=(adjusted, [])):
+            _, _, errors, prediction = reflook.correct([still], [measured], NEUTRAL, NEUTRAL)
+        self.assertEqual(errors, [25.5])
+        np.testing.assert_allclose(prediction[0].rgb, 0.45)
+        np.testing.assert_allclose(apply_grade(still.rgb, adjusted), 0.55)
+
     def test_a_dry_run_and_a_still_that_matches_write_nothing(self):
         before = self.files()
         self.assertIn("nothing was written", self.run_tool("--dry-run"))
@@ -127,7 +143,7 @@ class RefLookTests(unittest.TestCase):
         actual = self.save(street() * [0.55, 0.6, 0.75], "actual.png")
         flags = ["--refine", "ref-night", "--render", str(actual)]
         before = self.files()
-        self.assertIn("Previous prediction vs render", self.run_tool(*flags, "--dry-run"))
+        self.assertIn("First prediction vs render", self.run_tool(*flags, "--dry-run"))
         self.assertEqual(before, self.files())
         self.run_tool(*flags)
         second = self.look()
@@ -138,7 +154,7 @@ class RefLookTests(unittest.TestCase):
         report = self.project / "tools/out/reference/ref-night/report.json"
         data = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(data["base"], "lamps")
-        self.assertGreater(data["refinements"][0]["predictionError255"][0], 0)
+        self.assertGreater(data["refinements"][0]["targetError255"][0], 0)
         self.assertEqual(len(data["lastRender"]), 1)
         self.assertNotIn("actual.png", report.read_text(encoding="utf-8"))
         self.assertIn("already been used", self.run_tool(*flags, ok=False))

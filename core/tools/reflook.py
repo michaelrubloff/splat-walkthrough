@@ -211,17 +211,23 @@ def png_size(path):
 
 
 def correct(stills, renders, original, current):
-    """Evaluate the previous prediction at corresponding pixels, then adjust its single grade."""
+    """Keep the first prediction as the target. Predict only the change from the measured render."""
     errors, inputs, outputs = [], [], []
     for k, (still, render) in enumerate(zip(stills, renders), 1):
         if still.rgb.shape != render.rgb.shape or not np.array_equal(still.mask, render.mask):
             ff.fail(f"Render {k} must have the same dimensions and coverage as still {k}.")
         inputs.append(still.pixels)
         outputs.append(render.pixels)
-        predicted = np.clip(lookgrade.apply_grade(still.pixels, current), 0, 1)
-        errors.append(round(float(np.abs(predicted - render.pixels).mean() * 255), 2))
+        target = np.clip(lookgrade.apply_grade(inputs[-1], original), 0, 1)
+        errors.append(round(float(np.abs(target - outputs[-1]).mean() * 255), 2))
     next_grade, warnings = lookgrade.refine_grade(inputs, outputs, original, current)
-    return next_grade, warnings, errors
+    predictions = []
+    for still, render in zip(stills, renders):
+        # Reapplying the whole grade to the still would discard the camera and
+        # blending error we just measured. Only the incremental response is new.
+        delta = graded(still, next_grade).rgb - graded(still, current).rgb
+        predictions.append(Picture(np.clip(render.rgb + delta, 0, 1), render.mask))
+    return next_grade, warnings, errors, predictions
 
 
 def install(files):
@@ -340,16 +346,21 @@ def main(argv=None):
     grade, warnings = lookgrade.fit_grade(samples, lookstats.surfaces(reference))
     grade["amount"] = round(args.amount, 3)
     if renders:
-        grade, notes, errors = correct(stills, renders, grade, saved["effects"][-1])
+        grade, notes, errors, results = correct(stills, renders, grade, saved["effects"][-1])
         warnings.extend(notes)
-        history.append({"renders": hashes, "predictionError255": errors, "lookSha256": previous["lookSha256"]})
-        print("Previous prediction vs render, mean absolute RGB error out of 255: " + ", ".join(map(str, errors)))
-    results = [graded(s, grade) for s in stills]
+        history.append({"renders": hashes, "targetError255": errors, "lookSha256": previous["lookSha256"]})
+        print("First prediction vs render, mean absolute RGB error out of 255: " + ", ".join(map(str, errors)))
+    else:
+        results = [graded(s, grade) for s in stills]
     ref_stats = lookstats.measure(reference)
     still_stats, result_stats = [[lookstats.measure(p) for p in group] for group in (stills, results)]
     goal = lookstats.pixel_stats(lookstats.surfaces(reference))
     plain = lookgrade.pool(samples)
-    place, result = lookstats.pixel_stats(plain), lookstats.pixel_stats(np.clip(lookgrade.apply_grade(plain, grade), 0, 1))
+    if renders:
+        prediction = lookgrade.pool([lookstats.surfaces(r) if night else r.pixels for r in results])
+    else:
+        prediction = np.clip(lookgrade.apply_grade(plain, grade), 0, 1)
+    place, result = lookstats.pixel_stats(plain), lookstats.pixel_stats(prediction)
     before, after = lookstats.distance(place, goal), lookstats.distance(result, goal)
     if before < 1:
         print("The stills already match the reference. There is nothing to fit, so no look was written.")
