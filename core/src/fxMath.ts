@@ -568,8 +568,18 @@ void fxScanSplat(
 `.trim();
 };
 
-/** One shared fade and color mix per cue. A separate scope keeps consecutive night cues independent. */
+/** Preserve the original call and literal precision for films with at most one light. */
 export function fxNightCall(it: FxItemOf<"night">, key: number, time = "t") {
+  if (!it.morePicks?.length) {
+    const f = (x: number) => (Number.isInteger(x) ? x.toFixed(1) : x.toPrecision(9));
+    const v3 = (p: readonly number[]) => `vec3(${f(p[0])}, ${f(p[1])}, ${f(p[2])})`;
+    const p = it.pick;
+    const unitRgb = p ? fxUnitColor(p.rgb) : [0, 0, 0];
+    const unitLit = p ? fxUnitColor(p.lit) : [0, 0, 0];
+    const hasNorm = !!(p && p.normal);
+    return `fxNightSplat(${time}, ${f(it.t0)}, ${f(it.fall)}, ${f(it.tDawn)}, ${f(it.rise)}, ${p ? "true" : "false"}, ${v3(unitRgb)}, ${f(p?.tol ?? 0)}, ${f(p?.minY ?? 0)}, ${v3(p?.at ?? [0, 0, 0])}, ${hasNorm ? "true" : "false"}, ${v3(p?.normal ?? [0, 0, 0])}, ${f(p?.half ?? 0)}, ${f(p?.radius ?? 0)}, ${v3(unitLit)}, ${f(p?.gain ?? 0)}, ${f(p?.reach ?? 1)}, ${f(key)}, pos, rgba);`;
+  }
+  // A separate scope keeps consecutive lists independent.
   const f = glFloat, v = glVec3;
   const calls = nightLights(it).map(p =>
     `fxNightPick(${time}, pos, rgba.rgb, ${v(fxUnitColor(p.rgb))}, ${f(p.tol)}, ${f(p.minY)}, ${v(p.at)}, ` +
@@ -587,9 +597,58 @@ export function fxNightCall(it: FxItemOf<"night">, key: number, time = "t") {
   }`;
 }
 
-export const fxNightGlsl = (): string => {
+/** Emit only the overloads used by the film. The standalone math library includes both. */
+export const fxNightGlsl = (items?: readonly FxItem[]): string => {
   const N = FX_NIGHT;
-  return /* glsl */ `
+  const nights = items?.filter(it => it.kind === "night");
+  const single = /* glsl */ `
+void fxNightSplat(
+  float t,
+  float t0,
+  float fall,
+  float tDawn,
+  float rise,
+  bool hasPick,
+  vec3 pickUnitRgb,
+  float pickTol,
+  float pickMinY,
+  vec3 pickAt,
+  bool hasPickNormal,
+  vec3 pickNormal,
+  float pickHalf,
+  float pickRadius,
+  vec3 pickUnitLit,
+  float pickGain,
+  float pickReach,
+  float glowKey,
+  vec3 pos,
+  inout vec4 rgba
+) {
+  float n = fxSmooth((t - t0) / fall) * (1.0 - fxSmooth((t - tDawn) / rise));
+  if (n > 0.0) {
+    vec3 base = rgba.rgb;
+    float lum = min(fxLum(base), 1.0);
+    vec3 dark = vec3(lum) * ${glVec3(N.darkLumTint)} + min(base, vec3(1.0)) * ${glVec3(N.darkBaseTint)};
+    float match = 0.0;
+    vec3 lit = vec3(0.0);
+    if (hasPick) {
+      float mx = max(base.r, max(base.g, base.b));
+      match = (1.0 - smoothstep(${glFloat(N.pickTolInner)} * pickTol, pickTol, length(base / max(mx, 0.001) - pickUnitRgb)))
+        * step(${glFloat(N.pickMinMax)}, mx) * step(pickMinY, pos.y);
+      if (hasPickNormal) {
+        match *= step(abs(dot(pos - pickAt, pickNormal)), pickHalf);
+      }
+      float dS = length(pos - pickAt);
+      if (pickRadius > 0.0) match *= step(dS, pickRadius);
+      dark += n * ${glFloat(N.pickSpillStrength)} / (1.0 + pow(dS / pickReach, 2.0)) * pickUnitLit * (${glFloat(N.pickSpillLumBase)} + lum);
+      float flick = ${glFloat(N.pickFlickBase)} + ${glFloat(N.pickFlickAmp)} * sin(t * ${glFloat(N.pickFlickFreq1)} + pos.x * ${glFloat(N.pickFlickPosX)}) * sin(t * ${glFloat(N.pickFlickFreq2)});
+      lit = fxLit(pickUnitLit, pickGain * flick, glowKey);
+    }
+    rgba.rgb = mix(mix(base, min(dark, vec3(1.0)), n), mix(base, lit, n), match);
+  }
+}
+`.trim();
+  const multiple = /* glsl */ `
 void fxNightPick(
   float t, vec3 pos, vec3 base, vec3 pickUnitRgb, float pickTol, float pickMinY, vec3 pickAt,
   bool hasPickNormal, vec3 pickNormal, float pickHalf, float pickRadius,
@@ -616,6 +675,8 @@ void fxNightSplat(float n, vec3 spill, float match, vec3 lit, inout vec4 rgba) {
   dark += spill * (${glFloat(N.pickSpillLumBase)} + lum);
   rgba.rgb = mix(mix(base, min(dark, vec3(1.0)), n), mix(base, lit, n), match);
 }
+`.trim();
+  const stars = /* glsl */ `
 void fxNightStarSplat(
   int i,
   float t,
@@ -642,6 +703,11 @@ void fxNightStarSplat(
   outRgba = vec4(mix(col, fxLit(col, ${glFloat(N.starsBigGain)}, glowKey), big) * tw, n);
 }
 `.trim();
+  return [
+    (!nights || nights.some(it => !it.morePicks?.length)) && single,
+    (!nights || nights.some(it => it.morePicks?.length)) && multiple,
+    stars,
+  ].filter(Boolean).join("\n");
 };
 
 const STAR_FALL_DELAY = f32(FX_NIGHT.starsFallDelay);

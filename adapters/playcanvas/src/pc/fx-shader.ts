@@ -20,7 +20,7 @@ const radixOnly = (kind: string) => (): never => {
   throw new Error(`${kind} effects need the Radix engine`);
 };
 
-const KIND_GLSL: Record<FxItem["kind"], () => string> = {
+const KIND_GLSL: Record<FxItem["kind"], (items: readonly FxItem[]) => string> = {
   dissolve: fxDissolveGlsl,
   scan: fxScanGlsl,
   night: fxNightGlsl,
@@ -107,7 +107,7 @@ export function buildFxShader(fx: FxDef): FxShaderPatch {
     "uniform int fxCapOffset;",
     ...(procUniformDecls ? [procUniformDecls] : []),
     fxCommonGlsl(),
-    ...kinds.map((k) => KIND_GLSL[k]()),
+    ...kinds.map((k) => KIND_GLSL[k](fx.items)),
   ].join("\n");
 
   const captureCalls = fx.items
