@@ -13,6 +13,7 @@ usage: python -I tools/parity.py run --base <ref|folder> --branch <ref|folder> -
     --base, --branch  a commit, branch or tag of this repository, or a checkout folder (uncommitted changes included)
     --kit             the kit's folder; default: the SPLAT_PARITY_KIT environment variable
     --quick           three films instead of all: plain, night and fitted graphics
+    --offline         require matching local packages and HYPERFRAMES_BROWSER_PATH. Never install missing packages
     --films, --kinds  only these, separated by commas (`list` names them)
     --adapters        hyperframes,remotion (default: both)
     --backends        webgpu (default), webgl2, or both. webgl2 forces the fallback that machines without WebGPU use
@@ -115,7 +116,7 @@ def behind(base, branch, repo=ROOT):
             f"To see the branch's own, use --base {start}, where it started.") if count else ""
 
 
-def ready_review(root, exported, own=ROOT / "review"):
+def ready_review(root, exported, own=ROOT / "review", *, offline=False):
     """Give an exported checkout's review window its packages: this checkout's, when the lockfiles match. A folder that
     someone named is never written to."""
     review = root / "review"
@@ -126,18 +127,28 @@ def ready_review(root, exported, own=ROOT / "review"):
     lock = lambda folder: (folder / "package-lock.json").read_bytes().replace(b"\r\n", b"\n")
     if (own / "node_modules").is_dir() and lock(own) == lock(review):
         deps.make_link(own / "node_modules", review / "node_modules")
+    elif offline:
+        raise ParityError("offline: the installed Review lockfile does not match")
     else:
         deps.run_npm_ci(review)
 
 
-def make_project(film_folder, checkout, adapter, project):
+def make_project(film_folder, checkout, adapter, project, *, offline=False, review_only=False):
     """A copy of a kit film with one side's engine: its own files copied, its scans linked, engine files synced."""
     shutil.copytree(film_folder / "src", project / "src")
     for scan in (film_folder / "public").iterdir():
         kit.link(scan, project / "public" / scan.name)
     kit.write(project / "package.json", json.dumps({"name": "parity-check", "dependencies": {adapter: "*"}}))
     run_tool([sys.executable, "-I", checkout / "tools/engine_sync.py", project])
-    run_tool([sys.executable, "-I", checkout / "tools/deps.py", "install", project])
+    if review_only:  # The window uses Review's packages for both film export and playback.
+        return
+    if offline:
+        install = deps.install_folder(project, deps.store_path())
+        if not deps.is_complete(install) or deps.install_key(install) != deps.install_key(project):
+            raise ParityError(f"offline: missing matching engine at {install}")
+        deps.link_project(install, project)
+    else:
+        run_tool([sys.executable, "-I", checkout / "tools/deps.py", "install", project])
 
 
 def remove(folder, attempts=20):
@@ -236,8 +247,13 @@ class Run:
 
     def save(self, stopped=None):
         """Write the report of what is compared so far. `stopped` says why that is not all."""
+        waiting = []
+        for unit in self.units:
+            frames = self.films[unit["film"]]["frames"]
+            if missing := compare.unmade(unit, frames, self.found.get(id(unit))):
+                waiting.append(missing)
         info = {**self.info, "seconds": round(time.monotonic() - self.started, 1), "retries": self.retries,
-                "notCompared": [unit for unit in self.units if id(unit) not in self.found]}
+                "notCompared": waiting}
         if stopped:
             info["stopped"] = stopped
         compare.write_report(self.out, info, self.rows)
@@ -251,17 +267,21 @@ class Run:
         """Make every project before the GPU lock is taken. The first of each engine and side makes its install."""
         wanted = {self.project(side, unit): (side, unit) for unit in self.units for side in SIDES}
         first = {(path.parent): path for path in reversed(wanted)}
+        options = {"offline": True} if self.a.offline else {}
 
         def make(path):
             side = wanted[path][0]
-            make_project(self.kit / "films" / path.name, self.checkouts[side], path.parent.name, path)
+            args = dict(options)
+            if self.a.offline and not any(u["check"] == "frames" and self.project(side, u) == path for u in self.units):
+                args["review_only"] = True
+            make_project(self.kit / "films" / path.name, self.checkouts[side], path.parent.name, path, **args)
         for path in first.values():
             make(path)
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(make, wanted.keys() - set(first.values())))
         if any(unit["check"] != "frames" for unit in self.units):
             for root in self.checkouts.values():
-                ready_review(root, self.work in root.parents)
+                ready_review(root, self.work in root.parents, **options)
 
     def job(self, unit, side, bench=0, retry=True):
         self.count += 1
@@ -270,6 +290,10 @@ class Run:
         temp.mkdir(parents=True)
         spec = {"project": str(self.project(side, unit)), "backend": unit["backend"], "out": str(self.pictures(unit, side)),
                 "frames": self.films[unit["film"]]["frames"], "env": {name: str(temp) for name in ("TEMP", "TMP", "TMPDIR")}}
+        if self.a.offline:
+            spec["browser"] = str(Path(os.environ["HYPERFRAMES_BROWSER_PATH"]).resolve())
+            spec["env"].update(npm_config_offline="true", HF_TELEMETRY_DISABLED="1",
+                               HYPERFRAMES_BROWSER_PATH=spec["browser"])
         if unit["check"] == "frames":
             spec.update(adapter=unit["engine"], look=bool(self.films[unit["film"]].get("look")))
         else:
@@ -387,6 +411,8 @@ def names(text, allowed=None):
 
 
 def check(a):
+    if a.offline and not Path(os.environ.get("HYPERFRAMES_BROWSER_PATH", "")).is_file():
+        raise ParityError("offline: set HYPERFRAMES_BROWSER_PATH to a local browser")
     if not a.kit:
         raise ParityError("name the kit with --kit or SPLAT_PARITY_KIT (python -I tools/parity.py kit makes one)")
     films = kit.select(kit.read_manifest(Path(a.kit) / "manifest.json"), quick=a.quick, names=a.films, kinds=a.kinds)
@@ -430,7 +456,7 @@ def check(a):
             print(f"{out / 'report.md'}\n{compare.markdown(info, run.rows).splitlines()[2]}", flush=True)
         finally:
             clean(run)
-    return compare.verdict(run.rows)
+    return compare.report_verdict(info, run.rows)
 
 
 def clean(run):
@@ -460,6 +486,7 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--kit", default=os.environ.get("SPLAT_PARITY_KIT"))
     r.add_argument("--quick", action="store_true")
+    r.add_argument("--offline", action="store_true")
     r.add_argument("--films", type=names, default=[])
     r.add_argument("--kinds", type=names, default=[])
     r.add_argument("--adapters", type=lambda t: names(t, kit.ADAPTERS), default=list(kit.ADAPTERS))

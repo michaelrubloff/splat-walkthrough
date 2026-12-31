@@ -95,10 +95,33 @@ def compare_times(base, branch, slower_percent):
             "changePercent": round(change, 1), "note": f"{a:.2f} ms, then {b:.2f} ms a frame ({change:+.1f}%)"}
 
 
-def verdict(rows, stopped=None):
+def unmade(unit, frames, rows):
+    """Describe the planned comparison, or the part of it, that produced no result."""
+    if not rows:
+        return unit
+    if any(row["status"] == "failed" for row in rows):
+        return None  # The report already names this failure. Do not count it twice.
+    check = unit["check"]
+    expected = [("time", None)] if check == "time" else [(check, f) for f in frames]
+    if check == "window":
+        expected.append(("keys", None))
+    done = {(row["check"], row.get("frame")) for row in rows
+            if all(row.get(k) == unit[k] for k in ("film", "engine", "backend"))}
+    missing = [kind if f is None else f"frame {f}" for kind, f in expected if (kind, f) not in done]
+    return {**unit, "missing": missing} if missing else None
+
+
+def verdict(rows, stopped=None, not_compared=()):
     """0 when all is identical, 1 for any difference, 2 when something could not be compared or the run `stopped` early."""
     states = {row["status"] for row in rows}
-    return 2 if stopped or not rows or "failed" in states else 1 if "different" in states else 0
+    if stopped or not_compared or not rows or "failed" in states:
+        return 2
+    return 1 if "different" in states else 0
+
+
+def report_verdict(run, rows):
+    """Use the same evidence for Markdown, JSON and the command's exit code."""
+    return verdict(rows, run.get("stopped"), run.get("notCompared"))
 
 
 def cell(row):
@@ -126,7 +149,7 @@ def markdown(run, rows):
     count = lambda state: sum(row["status"] == state for row in rows)
     frames = any(row["check"] != "time" for row in rows)
     stopped, retries, waiting = run.get("stopped"), run.get("retries", []), run.get("notCompared", [])
-    result = {0: "all identical" if frames else "not slower", 1: "DIFFERENT", 2: "NOT COMPLETE"}[verdict(rows, stopped)]
+    result = {0: "all identical" if frames else "not slower", 1: "DIFFERENT", 2: "NOT COMPLETE"}[report_verdict(run, rows)]
     named = lambda unit: f"{unit['check']} {unit['film']} {unit['engine']} {unit['backend']}"
     plain = lambda text: " ".join(text.split())[:300]
     lines = ["# Render check", "", f"**{result}**: {count('identical')} identical, {count('different')} different, "
@@ -139,7 +162,8 @@ def markdown(run, rows):
     if stopped:
         lines[4:4] = [f"**The run stopped early: {plain(stopped)}** The table holds what it compared until then.", ""]
     if waiting:
-        lines[-2:-2] = ["Not compared:", "", *(f"- {named(unit)}" for unit in waiting), ""]
+        detail = lambda unit: f" (missing {', '.join(unit['missing'])})" if unit.get("missing") else ""
+        lines[-2:-2] = ["Not compared:", "", *(f"- {named(unit)}{detail(unit)}" for unit in waiting), ""]
     if retries:
         lines[-2:-2] = ["Tried a second time, because the browser or the server did not start:", "",
                         *(f"- {named(retry)}, {retry['side']}: {plain(retry['reason'])} ([log]({retry['log']}))" for retry in retries), ""]
@@ -152,4 +176,4 @@ def write_report(folder, run, rows):
     folder = Path(folder)
     jobs.write_text(folder / "report.md", markdown(run, rows))
     jobs.write_text(folder / "results.json",
-                    json.dumps({**run, "exitCode": verdict(rows, run.get("stopped")), "results": rows}, indent=2) + "\n")
+                    json.dumps({**run, "exitCode": report_verdict(run, rows), "results": rows}, indent=2) + "\n")

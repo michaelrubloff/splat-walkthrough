@@ -62,6 +62,31 @@ def status_lines(stdout: str, tag: str) -> list[str]:
 
 
 class PreflightEngineTests(unittest.TestCase):
+    def test_preview_marker_in_a_referenced_ply_header_stops_preflight(self):
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "scripts/hf-build.mts", "// build\n")
+        write(project / "src/places.ts", "")
+        write(project / "src/generated/floors.json", "[]")
+        write(project / "src/scene.json", json.dumps({"sky": "sky.ply", "added": ["extra.ply"],
+                                                      "places": [{"name": "B", "file": "next.ply"}]}))
+        mark = b"comment splat-walkthrough preview copy, not for final renders\n"
+        header = b"ply\nformat binary_little_endian 1.0\n"
+        end = b"element vertex 0\nend_header\n"
+        files = [project / "public" / name for name in ("scene.ply", "next.ply", "sky.ply", "extra.ply")]
+        for p in files:
+            p.write_bytes(header + mark.rstrip() + b" (sample)\n" + end + mark)
+        (project / "public/unrelated.ply").write_bytes(header + mark + end)
+        self.assertEqual(status_lines(run_preflight(project).stdout, "[preview-copy]"), [])
+        for i, p in enumerate(files):
+            p.write_bytes((header + mark + end).replace(b"\n", b"\r\n" if i % 2 else b"\n"))
+        result = run_preflight(project)
+        self.assertEqual(result.returncode, 1)
+        refused = status_lines(result.stdout, "[preview-copy]")
+        self.assertEqual(len(refused), len(files), result.stdout)
+        for p in files:
+            self.assertTrue(any(s.startswith("FAIL") and p.name in s for s in refused))
+
     def test_spark_fixture_refuses_fitted_graphics(self) -> None:
         project = self.make_dir()
         shutil.copytree(ROOT / "review/test/fixtures/spark-minimal", project, dirs_exist_ok=True)

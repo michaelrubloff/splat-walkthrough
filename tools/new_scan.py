@@ -11,7 +11,7 @@ Runs on Windows, macOS and Linux.
 
 usage: python -I new_scan.py --name <scan> --scan <capture> [--lod <n>] [--engine remotion|hyperframes|playcanvas]
                              [--shape 16:9|9:16|1:1|4:5] [--parent <folder>] [--install | --install-local]
-                             [--from <project folder>] [--tts-venv <folder>]
+                             [--timeline] [--from <project folder>] [--tts-venv <folder>]
   --name      folder name and output prefix (letters, digits, - and _), e.g. kitchen -> out/kitchen_master_v1.mp4
   --scan, --ply  PLY, SPZ, SOG (bundle or meta.json), .splat, .ksplat, LCC or LCC2. Plain PLYs are hard-linked
               directly. Other binary formats are converted beside the project before linking.
@@ -30,6 +30,12 @@ usage: python -I new_scan.py --name <scan> --scan <capture> [--lod <n>] [--engin
               project of an engine installs in about a second and costs no disk space
   --install-local  run npm ci in the project instead, so it has its own copy of the packages (for a project that
               patches its packages, or a file system without links)
+  --timeline  open the interactive Review timeline after setup and print its local URL. Use for the first
+              walkthrough prompt with a trusted scan or source project. Leave off for unattended jobs
+  --brief     original direction for this film. Saved locally as data in walk-brief.json, before Review opens.
+              With --brief, use --duration (seconds), --start and --end (standing positions), --subject
+              (first gaze), --reveal (final gaze) and --shape for explicit requests. Use names for places.
+              Confirm their coordinates separately after calibration and view inspection in Review.
   --from      copy the code from this project instead of the starter (e.g. a sibling film of the same capture, whose
               shared files must stay identical: [multi-film]); its blocking, script and branding come along to rewrite.
               When --ply is the same scan as the source's public/scene.ply, its room calibration (src/scene.json) and
@@ -354,6 +360,11 @@ def carry_sky(src, dest, unchanged):
     return f"  WARNING: this film has no sky: {why}. To add one: python -I tools/addplace.py --sky <sky.ply>"
 
 
+def retry_command(command):
+    return ("& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
+            if WINDOWS else shlex.join(command))
+
+
 def attach_sky(dest, sky):
     command = [sys.executable, "-I", os.path.join(dest, "tools", "addplace.py"), "--sky", str(sky)]
     try:
@@ -365,9 +376,25 @@ def attach_sky(dest, sky):
         problem = result.stderr.strip() or f"exit {result.returncode}"
     except OSError as exc:
         problem = str(exc)
-    retry = ("& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
-             if WINDOWS else shlex.join(command))
+    retry = retry_command(command)
     print(f"Warning: the project is ready but the sky could not be linked ({problem}).\nRun again:\n{retry}")
+
+
+def open_timeline(skill, dest):
+    """A launch failure leaves a usable project. A retry should only open that project."""
+    command = ["node", os.path.join(skill, "review", "review.mts"), "timeline", dest]
+    try:
+        result = subprocess.run(command, timeout=105)
+        if result.returncode == 0:
+            return
+        problem = f"exit {result.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        problem = str(exc)
+    print(f"Warning: the project was created but the timeline could not open ({problem}).", file=sys.stderr)
+    if not os.path.isdir(os.path.join(skill, "review", "node_modules")):
+        setup = [sys.executable, "-I", os.path.join(skill, "tools", "setup.py"), "--review"]
+        print(f"To set up Review, run {retry_command(setup)}", file=sys.stderr)
+    print(f"Retry with the existing project:\n{retry_command(command)}", file=sys.stderr)
 
 
 def main(argv=None):
@@ -387,9 +414,28 @@ def main(argv=None):
     ap.add_argument("--parent", "-Parent")
     ap.add_argument("--install", "-Install", action="store_true")
     ap.add_argument("--install-local", action="store_true")
+    ap.add_argument("--timeline", action="store_true")
+    ap.add_argument("--brief")
+    ap.add_argument("--duration", type=float)
+    for role in ("start", "end", "subject", "reveal"):
+        ap.add_argument("--" + role)
     ap.add_argument("--from", "-From", dest="src")
     ap.add_argument("--tts-venv", "-TtsVenv")
     a = ap.parse_args(argv)
+
+    intent = {k: v for k, v in vars(a).items()
+              if k in ("brief", "duration", "start", "end", "subject", "reveal") and v is not None}
+    if intent:
+        if "brief" not in intent:
+            ap.error("include --brief when supplying the walk's duration or landmarks")
+        for key, value in intent.items():
+            if key == "duration":
+                if not 0 < value < float("inf"):
+                    ap.error("--duration must be a positive number of seconds")
+            elif not value.strip() or len(value) > (8192 if key == "brief" else 160):
+                ap.error(f"--{key} must contain text up to {8192 if key == 'brief' else 160} characters")
+        if a.shape:
+            intent["shape"] = a.shape
 
     skill = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     name, engine, src = a.name, a.engine, a.src
@@ -529,6 +575,10 @@ def main(argv=None):
     if shape != source_shape:
         start, end = shape_match.span(1)
         write(os.path.join(dest, "src", "blocking.ts"), blocking[:start] + shape + blocking[end:])
+    if intent:
+        if starter:
+            intent["starterHash"] = hashlib.sha256((Path(dest) / "src/blocking.ts").read_bytes()).hexdigest()
+        write(os.path.join(dest, "walk-brief.json"), json.dumps(intent, indent=2, ensure_ascii=False) + "\n")
 
     # 3. scene frame: keep calibrated src/scene.json when --from uses the same scan; else neutral placeholder
     sky_note = None
@@ -603,13 +653,14 @@ def main(argv=None):
         review = "1080p, `python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4`"
     if engine == "playcanvas":
         review = "1080p, `python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4`"
+    brief_note = "- See `walk-brief.json` for the initial request and confirmed landmarks.\n" if intent else ""
     write(os.path.join(dest, "README.md"), f"""# {name}: handheld phone walkthrough of a Gaussian splat ({engine_name})
 
 {origin} on {datetime.date.today().isoformat()}, with the splat-walkthrough skill (`{skill_f}`).
 `TOOLS.md` lists every tool and `ENGINE.md` the render commands; this README records what is specific to this scan.
 
 ## The brief
-- Who the film is for, and its one promise (the skill's story.md):
+{brief_note}- Who the film is for, and its one promise (the skill's story.md):
 - Output shape (`src/blocking.ts` `SHAPE`): {shape}
 - Length limit, branding, voice:
 
@@ -734,6 +785,8 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
     # the interpreter that ran this script: the tools' venv when it was run as the skill says (projects.local.md, venv:)
     py = fwd(sys.executable) if sys.executable else "python"
     py = f'"{py}"' if " " in py else py
+    if a.timeline:
+        open_timeline(skill, dest)
     print(f'Next: {py} -I {fwd(os.path.join(skill, "tools", "preflight.py"))} "{dest}"')
 
 

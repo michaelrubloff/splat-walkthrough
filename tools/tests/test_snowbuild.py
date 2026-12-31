@@ -1024,6 +1024,20 @@ class Surface(Timed):
         self.assertLess(out.op[near].mean(), 0.4)
         self.assertGreater(out.op[np.abs(out.pos[:, 2]) < 3].mean(), 0.9)
 
+    def test_optional_relief_is_local_and_does_not_change_the_surface(self):
+        g, _, _, sf = built(patch(-8, 8, -7, 7), tires=[((-3, 2), (3, 2))], vary=0)
+        before = snow.floor_splats(g, sf, np.ones(g.shape))
+        after = snow.floor_splats(g, sf, np.ones(g.shape), relief=1)
+        for field in ("pos", "normal", "wide", "thin", "op", "rise"):
+            np.testing.assert_array_equal(getattr(before, field), getattr(after, field))
+        x, _, z = before.pos.T
+        pressed = (abs(x) < 2) & (abs(z - 1.25) < .02)
+        self.assertLess(after.rgb[pressed].mean(), before.rgb[pressed].mean() * .8)
+        # Outside the ruts and the reach fade (which also creates a local step).
+        undisturbed = (abs(x) < 2) & (z < -2) & (z > -4)
+        self.assertGreater(undisturbed.sum(), 1000)
+        np.testing.assert_array_equal(before.rgb[undisturbed], after.rgb[undisturbed])
+
     def test_tire_contrast_across_a_walking_view(self):
         g, c, blocked, sf = built(patch(-8, 8, -7, 7), tires=[((-3, 2), (3, 2))], vary=0)
         out = snow.floor_splats(g, sf, np.ones(g.shape))

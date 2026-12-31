@@ -41,6 +41,8 @@ SECTION_PHRASES = {
     "Commands": ["**Which Python:**"],
     "Engines": ["`stages/0-setup.md`", "Don't cut between a PlayCanvas render and another engine's within one film"],
     "Stage 0:": [
+        "On the first walkthrough prompt, open the interactive timeline once before survey",
+        "Respect headless and no-browser requests",
         "Ask which shape the user wants if the brief leaves it open",
         "Ask which engine only if the user has named none",
         "Fix every preflight FAIL before the first render",
@@ -181,6 +183,16 @@ def tracked_text_files() -> list[Path]:
 
 
 class SkillCoreTest(unittest.TestCase):
+    def test_timeline_start_commands(self):
+        """The assistant must be able to launch either kind of project from a normal desktop setup."""
+        stage = (ROOT / STAGE_PAGES[0]).read_text(encoding="utf-8")
+        self.assertRegex(stage, r'(?m)^    python -I .*tools/new_scan\.py.*--install --timeline$')
+        self.assertIn('    node "<skill>/review/review.mts" timeline "<project>"', stage)
+        for guide in ("INSTALL-mac.md", "INSTALL-windows.md"):
+            with self.subTest(guide=guide):
+                instructions = (ROOT / guide).read_text(encoding="utf-8")
+                self.assertRegex(instructions, r'(?m)^(?:py -3\.12|python3\.12) .*setup\.py"? --review$')
+
     def test_core_size(self):
         size = len(skill_text())
         self.assertLessEqual(size, CORE_LIMIT, f"SKILL.md is {size} characters; the core's limit is {CORE_LIMIT}")

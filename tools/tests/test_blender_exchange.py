@@ -219,6 +219,17 @@ class BlenderExchangeTests(unittest.TestCase):
         done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(MODULE), str(SAMPLE)], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "False"), done.stderr)
 
+    def test_send_back_publishes_a_complete_file_only_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "exchange.returned.json"
+            ex.save(self.doc, path, replace=False)
+            self.assertEqual(ex.load(path), self.doc)
+            modified = self.move("looks", 1, 12, 12)
+            with self.assertRaises(FileExistsError):
+                ex.save(modified, path, replace=False)
+            self.assertEqual(ex.load(path), self.doc)
+            self.assertEqual(list(Path(temp).iterdir()), [path])
+
     @unittest.skipUnless(shutil.which("node") and (ROOT / "review/node_modules/typescript").exists(), "needs node and review's npm ci")
     def test_the_importer_takes_exactly_what_python_changed(self):
         positions, frames = moves(self.doc)

@@ -20,6 +20,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core/tools"))
+import scanin
+
 results = []
 SKIP_DIRS = {"node_modules", "out", "public", ".venv", ".venv-tts", "tts", "__pycache__", ".git", "build", "dist"}
 TEXT_EXT = {".ts", ".tsx", ".mts", ".js", ".mjs", ".json", ".py", ".ps1", ".md", ".txt", ".env", ".cfg", ".ini", ".yaml",
@@ -305,10 +308,26 @@ def check_secrets(root):
         report("PASS", "[elevenlabs]", "no API keys in project files")
 
 
+def check_preview_copy(ply):
+    """Only inspect the bounded header. A preview can be moved or linked under any filename."""
+    if not ply.is_file():
+        return False
+    try:
+        lines = scanin._header(ply) or ()
+    except (OSError, scanin.ScanError):
+        return False  # Missing files and incompatible headers are separate checks.
+    if any(line.rstrip(b"\r\n") == scanin.PREVIEW_MARK.rstrip(b"\n") for line in lines):
+        report("FAIL", "[preview-copy]", f"public/{ply.name} is a reduced preview copy. Restore the full scan before rendering.")
+        return True
+    return False
+
+
 def check_scene(root):
     ply = root / "public" / "scene.ply"
     if not ply.exists():
         report("FAIL", "scene", "public/scene.ply missing (new_scan.py hard-links it)")
+        return
+    if check_preview_copy(ply):
         return
     st = ply.stat()
     note = "hard link" if st.st_nlink > 1 else "plain copy (a hard link saves the disk space)"
@@ -455,6 +474,9 @@ def check_places(root, use_node, engine="remotion"):
             files.extend(("added file", f) for f in added)
     for pl in places:
         files += [(f"place {pl.get('name', '?')}", pl.get("file")), (f"place {pl.get('name', '?')}'s sky", pl.get("sky"))]
+    for _, name in files:
+        if isinstance(name, str) and re.fullmatch(r"[\w-][\w.-]*\.ply", name, re.I):
+            check_preview_copy(root / "public" / name)
     missing = [f"{what}: public/{f}" for what, f in files if f and not (root / "public" / f).exists()]
     for pl in places:
         if not pl.get("file"):

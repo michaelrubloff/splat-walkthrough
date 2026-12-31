@@ -79,7 +79,8 @@ def render(job):
         with open(log, "wb") as stream:
             code = job.start([sys.executable, "-I", "tools/prio.py", "--", "npx", "remotion", "render", "Walkthrough",
                               "tools/out/parity", "--sequence", "--image-format=png", f"--frames=0-{len(frames) - 1}",
-                              "--concurrency=1", "--props=tools/out/parity-props.json", "--log=verbose"],
+                              "--concurrency=1", "--props=tools/out/parity-props.json", "--log=verbose",
+                              *([f"--browser-executable={spec['browser']}"] if spec.get("browser") else [])],
                              project, stream).wait()
         text = log.read_text(encoding="utf-8", errors="replace")
         print(text)
@@ -97,7 +98,7 @@ def window(job):
     log, request, result = records / "server.log", records / "request.json", records / "window.json"
     with open(log, "wb") as stream:
         server = job.start(["node", Path(spec["review"]) / "review.mts", "serve", spec["project"], "--port", "0", "--res", "1080p",
-                            "--no-open", "--no-scan-cache"], stdout=stream)
+                            "--no-open", "--no-scan-cache"], cwd=spec["review"], stdout=stream)
     try:
         while not (url := re.search(r"http://[\w.]+:(\d+)\s", log.read_text(encoding="utf-8", errors="replace"))):
             if server.poll() is not None:

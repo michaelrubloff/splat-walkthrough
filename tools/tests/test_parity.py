@@ -134,6 +134,24 @@ class KitTests(Folder):
         with self.assertRaisesRegex(kit.KitError, "no such file"):
             kit.build(self.folder / "kit", {"queensboro": self.folder / "none.ply", "chambers": None})
 
+    def test_offline_window_preparation_never_installs(self):
+        kit.build(self.folder / "kit", self.scans())
+        film = self.folder / "kit/films/plain-chambers"
+        project = self.folder / "project"
+        with mock.patch.object(parity.deps, "run_npm_ci", side_effect=AssertionError("unexpected install")), \
+                mock.patch.object(parity.deps, "store_path", return_value=self.folder/"absent"):
+            parity.make_project(film, ROOT, "hyperframes", project, offline=True, review_only=True)
+            self.assertTrue((project / "public/scene.ply").samefile(film / "public/scene.ply"))
+            self.assertFalse((project / "node_modules").exists())
+            with self.assertRaisesRegex(parity.ParityError, "missing matching engine"):
+                parity.make_project(film, ROOT, "hyperframes", self.folder/"second", offline=True)
+            own, other = self.folder / "own", self.folder / "other"
+            (own / "node_modules").mkdir(parents=True)
+            kit.write(own / "package-lock.json", "{}")
+            kit.write(other / "review/package-lock.json", '{"different":true}')
+            with self.assertRaisesRegex(parity.ParityError, "lockfile"):
+                parity.ready_review(other, True, own, offline=True)
+
     def test_project_gets_this_checkouts_engine_and_no_other_files(self):
         kit.build(self.folder / "kit", self.scans())
         film = self.folder / "kit/films/night-chambers"
@@ -259,6 +277,35 @@ class CompareTests(Folder):
         text = (self.folder / "report.md").read_text(encoding="utf-8")
         self.assertIn("max 3, mean 0.2500, 50.00% of pixels; [crop](crops/x.png)", text)
         self.assertIn("**FAILED**: base: a / b c", text)
+
+    def test_unmade_comparisons_override_matches_and_differences_even_without_a_stop(self):
+        unit = {"check": "frames", "film": "plain", "engine": "remotion", "backend": "webgpu"}
+        missing = {**unit, "engine": "hyperframes"}
+        run = {"base": "main", "branch": "new", "gpu": "none", "seconds": 1, "notCompared": [missing]}
+        for status in ("identical", "different"):
+            rows = [{**unit, "frame": 5, "status": status}]
+            compare.write_report(self.folder, run, rows)
+            result = json.loads((self.folder / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual((result["exitCode"], result["results"]), (2, rows))
+            self.assertIn("**NOT COMPLETE**", (self.folder / "report.md").read_text(encoding="utf-8"))
+
+    def test_window_needs_its_keys_row_and_time_needs_only_one_measurement(self):
+        film = {**FILM, "window": True}
+        units = parity.plan([film], ["frames", "window", "time"], ["remotion"], ["webgpu", "webgl2"])
+        # The film supports only HyperFrames over WebGPU. No unsupported unit should be expected.
+        window, timing = units
+        args = mock.Mock(kit=self.folder, base="a", branch="b", quick=False, checks=["frames", "window", "time"],
+                         backends=["webgpu", "webgl2"])
+        run = parity.Run(args, [film], units, self.folder)
+        run.found[id(window)] = [{**window, "frame": f, "status": "identical"} for f in film["frames"]]
+        run.found[id(timing)] = [{**timing, "status": "identical", "note": "1 ms"}]
+        self.assertEqual([u["check"] for u in run.save()["notCompared"]], ["window"])
+        old = {**WINDOW_KEYS, "compileKey": None, "walkKey": None}
+        run.found[id(window)].append({**window, "check": "keys", **compare.compare_keys(old, old)})
+        self.assertEqual(run.save()["notCompared"], [])
+        self.assertIn("**all identical**", (self.folder / "report.md").read_text(encoding="utf-8"))
+        run.found[id(timing)] = []
+        self.assertEqual([u["check"] for u in run.save()["notCompared"]], ["time"])
 
 
 class ActionTests(Folder):
@@ -501,6 +548,32 @@ class RunTests(Folder):
         self.assertEqual([row["status"] for row in self.results()], ["identical"] * 9)
         self.assertFalse((self.out / "frames").exists())
 
+    def test_command_requires_each_planned_comparison_and_every_named_frame(self):
+        def execute(run):
+            first, second = run.units
+            for unit in (first, second):
+                frames = run.films[unit["film"]]["frames"]
+                if unit is second:
+                    if mode == "absent":
+                        continue
+                    if mode == "duplicate":
+                        frames = frames[:-1] + [frames[0]]
+                    if mode == "empty":
+                        frames = []
+                run.found[id(unit)] = [{**unit, "frame": f, "status": "identical"} for f in frames]
+
+        for mode, code in (("absent", 2), ("empty", 2), ("duplicate", 2), ("complete", 0)):
+            with self.subTest(mode), mock.patch.object(parity.Run, "execute", execute):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.assertEqual(self.check("--films", "plain-chambers,plain-queensboro"), code)
+                record = self.record()
+                self.assertEqual(record["exitCode"], code)
+                self.assertEqual(len(record["notCompared"]), int(code == 2))
+                self.assertNotIn("stopped", record)
+                self.assertIn("**NOT COMPLETE**" if code else "**all identical**", self.report())
+                if mode == "duplicate":
+                    self.assertIn("missing frame", self.report())
+
     def test_a_difference_is_reported_with_its_pictures(self):
         self.assertEqual(self.check("--films", "plain-chambers", branch_pixel=101), 1)
         row = self.results()[0]
@@ -727,16 +800,6 @@ class SideTests(Folder):
         self.assertEqual(root, self.repo)
         self.assertIn("uncommitted changes", label)
 
-    def test_temporary_folders_of_ended_runs_are_deleted(self):
-        root = self.folder / "temp"
-        mine = parity.claim_temp(root)
-        for name in ("1234567-5", f"{os.getpid()}-5"):
-            (root / name / "profile").mkdir(parents=True)
-        (mine / "profile").mkdir()
-        self.assertEqual(parity.claim_temp(root), mine)
-        self.assertEqual([path.name for path in root.iterdir()], [mine.name])
-        self.assertTrue((mine / "profile").is_dir())
-
     def test_a_branch_behind_its_base_is_said(self):
         self.git("branch", "feature")
         self.assertEqual(parity.behind("HEAD", "feature", self.repo), "")
@@ -746,6 +809,18 @@ class SideTests(Folder):
         self.assertEqual(parity.behind(str(self.repo), "feature", self.repo), "")
         info = {"base": "a", "branch": "b", "gpu": "c", "seconds": 1, "note": note}
         self.assertIn(f"- GPU at the start: c\n\n**{note}**\n\n| Check |", compare.markdown(info, []))
+
+
+class WorkFolderTests(Folder):
+    def test_temporary_folders_of_ended_runs_are_deleted(self):
+        root = self.folder / "temp"
+        mine = parity.claim_temp(root)
+        for name in ("1234567-5", f"{os.getpid()}-5"):
+            (root / name / "profile").mkdir(parents=True)
+        (mine / "profile").mkdir()
+        self.assertEqual(parity.claim_temp(root), mine)
+        self.assertEqual([path.name for path in root.iterdir()], [mine.name])
+        self.assertTrue((mine / "profile").is_dir())
 
     def test_review_packages(self):
         own, root = self.folder / "own", self.folder / "exported"

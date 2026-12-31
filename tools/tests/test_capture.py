@@ -1,6 +1,7 @@
 """core/tools/capture.py on a made-up project: add, check and pairs, what they leave alone, and the camera arithmetic."""
 import contextlib
 import faulthandler
+import hashlib
 import importlib.util
 import io
 import json
@@ -21,7 +22,7 @@ from test_capture_align import align, pose, poses, quaternion, room
 from test_capture_poses import write_bin, write_txt
 from test_placesheet import ROOT, write_ply
 
-TOOLS = ("capture.py", "capture_align.py", "capture_poses.py", "scene.py")
+TOOLS = ("capture.py", "capture_align.py", "capture_poses.py", "scene.py", "scanin.py")
 PLAIN = {"scale": 1.0, "flipX": False, "rot": [-math.pi / 2, 0, 0], "floor": 0,
          "room": {"C": [0, 0], "A": [1, 0], "N": [0, 1]}}
 
@@ -119,6 +120,8 @@ class RoomTests(Project):
         self.assertNotIn("dropped", out)
         record = self.record()
         self.assertEqual(record["check"]["state"], "aligned")
+        self.assertEqual(record["ply"], {"size": self.ply.stat().st_size,
+                                          "digest": hashlib.sha256(self.ply.read_bytes()).hexdigest()})
         self.assertEqual(record["poseToPly"], {"scale": 1.0, "quat": [0, 0, 0, 1], "t": [0, 0, 0], "from": "identity"})
         self.assertEqual(set(record["check"]["checks"]), set(align.LIMITS))
         for name, check in record["check"]["checks"].items():
@@ -191,6 +194,30 @@ class RoomTests(Project):
         path.write_bytes(data[:40] + b"\7" + data[41:])  # one color value
         self.assertIn("the pose files changed", self.run_tool("pairs", "--unchecked"))
         self.assertEqual((self.record()["check"]["state"], self.pairs()["alignment"]), ("unchecked", "unchecked"))
+
+    def test_recheck_replaces_legacy_large_scan_digest_and_retires_pairs(self):
+        solid = room()[1].solid
+        pad = np.zeros((20000, 3))
+        write_ply(self.ply, np.zeros((len(solid) + len(pad), 3)), np.r_[np.ones(len(solid)), np.zeros(len(pad))],
+                  xyz=np.vstack((solid, pad)))
+        payload = self.ply.read_bytes()
+        edge = 4 * 1024 * 1024
+        self.assertGreater(len(payload), 2 * edge)
+        self.run_tool("add", self.model, "--photos", self.photos)
+        self.run_tool("pairs", "--views", 1)
+        original = self.record()
+        self.assertEqual(original["ply"]["digest"], hashlib.sha256(payload).hexdigest())
+        for file in ("capture/capture.json", "tools/out/capture/pairs.json"):
+            path = self.project / file
+            data = json.loads(path.read_bytes())
+            data["ply"]["digest"] = hashlib.sha256(payload[:edge] + payload[-edge:]).hexdigest()
+            path.write_text(json.dumps(data))
+        self.assertIn("the scan changed", self.run_tool("check"))
+        self.assertEqual(self.record()["ply"], original["ply"])
+        self.assertEqual(self.record()["poseToPly"], original["poseToPly"])
+        self.assertEqual(self.pairs()["alignment"], "unchecked")
+        self.run_tool("pairs", "--views", 1)
+        self.assertEqual(self.pairs()["alignment"], "aligned")
 
 
 CAMERA = poses.Camera(1, "THIN_PRISM_FISHEYE", 3840, 3840, (1054.0, 1055.0, 1921.0, 1918.0, 0.03, -0.008, 0.001, -0.001,
@@ -390,6 +417,10 @@ class InputTests(Shots):
         self.refuses('"room"')
         self.scene(ply=str(self.folder / "gone.ply"))
         self.refuses("cannot be read")
+        self.scene()
+        for contents in (self.ply.read_bytes()[:-1], b"ply\n"):
+            self.ply.write_bytes(contents)
+            self.assertIn("not a splat PLY", self.run_tool("add", self.model, "--photos", self.photos, code=2))
         self.assertFalse((self.project / "capture").exists())
 
     def test_a_broken_record(self):
