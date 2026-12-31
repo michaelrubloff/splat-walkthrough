@@ -86,6 +86,7 @@ async function request(path: string, body?: unknown) {
 
 export function bindProgress(options: {
   preview: () => Preview;
+  markPoint: (point: Point | null) => void;
   pick: (clientX: number, clientY: number) => Promise<Point | null>;
 }): void {
   const intro = document.getElementById("timeline-intro");
@@ -129,10 +130,11 @@ export function bindProgress(options: {
   }));
 
   function draw() {
+    options.markPoint(picking?.point ?? null);
     const p = progress;
     const b = p?.brief;
     const preview = lastPreview = options.preview();
-    bar.hidden = !b && !p?.invalidBrief && !(timeline && (!intro!.hidden || offline));
+    bar.hidden = !b && !p?.invalidBrief && !(timeline && (!intro!.hidden || offline || p?.calibrated === false));
     if (bar.hidden) {
       stage!.classList.remove("walk-picking");
       expand(false);
@@ -156,7 +158,7 @@ export function bindProgress(options: {
     phase.title = next || help || p?.issue || route?.message || line;
     phase.dataset.warn = String(!!next || !!picking || state === "blocked" || state === "stale" || preview === "failed" || !!p?.missing.length);
     stage!.classList.toggle("walk-picking", !!picking && !picking.point && !busy);
-    const markable = p?.inspectionComplete && preview === "ready" && !loading && !picking && !offline;
+    const markable = p?.calibrated && p.inspectionComplete && preview === "ready" && !loading && !picking && !offline;
     pin.hidden = !markable || !p?.missing.length;
     el("cancel").hidden = !picking;
     el("confirm").hidden = !picking?.point;
@@ -179,7 +181,7 @@ export function bindProgress(options: {
       ...labels.flatMap(([role, name]) => {
         if (!name) return [];
         const point = b?.anchors && Object.hasOwn(b.anchors, name) && b.anchors[name];
-        return [role + " · " + name + (point && !p.staleAnchors ? " · " + point.map(x => x.toFixed(2)).join(", ") + " m" : " · unconfirmed")];
+        return [role + " · " + name + (point && p.calibrated && !p.staleAnchors ? " · " + point.map(x => x.toFixed(2)).join(", ") + " m" : " · unconfirmed")];
       }),
     ] : []);
     el("result").textContent = route?.message || (p?.canPlan ? "Ready to measure a first draft." : "Waiting for survey and landmarks.");

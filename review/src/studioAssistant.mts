@@ -115,8 +115,11 @@ export async function propose(root: string, film: FilmDoc, body: unknown): Promi
   }
   const context = directionContext(root, film, frame, range, point);
   const p: Proposal = { context, text, base, choices: [] };
-  const ask = (question: string): Proposal => ({ ...p, question });
+  const ask = (question: string): Proposal => ({ ...p, choices: [], question });
   const line = text.toLowerCase();
+  // Recognize pace before "slow" can soften a turn or "at" can target a gaze.
+  if (/\b(slower|faster|slow\s+down|speed\s+up|pace|speed|slow(?:ly)?)\b/.test(line))
+    return ask("Direct can change turns, holds and warmth, and you can set walking speed in Route → Time → Set pace.");
   if (/^@/.test(line)) return ask("Use @ in the timeline bar to open the Library.");
   if (/\b(don't|don’t|do not|never|without)\b/.test(line)) return ask("Describe just the change to make. Use Lock to protect a range.");
   if (/\b(undo|revert|take back)\b/.test(line)) return { ...p, undo: true };
@@ -129,11 +132,12 @@ export async function propose(root: string, film: FilmDoc, body: unknown): Promi
   }
   const two = /\b(two|2|both)\s+(different\s+)?(endings?|versions?|alternatives?|cuts?|options?|takes?)\b/.test(line);
   const earlier = /\b(earlier|sooner|advance)\b/.test(line);
-  const gentle = /\b(gentler?|soften|slow(?:ly|er)?|ease|easier|smoother?)\b/.test(line);
+  const gentle = /\b(gentler?|soften|ease|easier|smoother?)\b/.test(line);
   const light = /\b(lights?|lighting|lamps?|fixtures?)\b/.test(line);
   const warm = /\bwarm(?:th|er)?\b/.test(line) && (!light || /\b(grade|color|picture)\b/.test(line));
   const hold = !two && !earlier && /\b(hold|pause|stay|linger|wait)\b/.test(line);
-  const look = two || earlier || gentle || /\b(turn|look|face|aim|point|pan)\b/.test(line);
+  const aim = /\b(turn(?:ing)?|look(?:ing)?|face|aim|point|pan)\b/.test(line);
+  const look = two || aim;
   if (!look && !warm && !hold) {
     return ask(light ? "Lighting changes need a fixture. Would a warm color grade work instead?"
       : "Try an earlier turn, a longer hold, a warmer picture or two endings.");
@@ -158,6 +162,8 @@ export async function propose(root: string, film: FilmDoc, body: unknown): Promi
   const turn = named && current?.label !== named
     ? turns.find(s => s.label === named && s.t1 >= t) ?? current : current;
   const subject = named ?? turn?.label;
+  if (look && !two && !earlier && !gentle && !named && !explicit && !target && !duration.test(line))
+    return ask("Describe the turn, a confirmed subject, a longer hold or a warmer picture.");
   if (look && (!subject || !names.includes(subject) || (!named && (candidates.length > 1 || explicit || !!target)))) {
     if (!names.length) return ask("Confirm the gaze target in the walk brief first.");
     return { ...ask("Which confirmed subject should the camera face?"), targets: names };
@@ -167,7 +173,8 @@ export async function propose(root: string, film: FilmDoc, body: unknown): Promi
   const until = frames / fps;
   const lockEnd = context.lock?.lo === 0 ? (context.lock.hi + 1) / fps : 0;
   const forSeconds = seconds(line.match(duration), 1);
-  const unsupported = Array.from(new Set(line.match(/\b(?:exposure|focus|blur|zoom|lens|panorama|crop|framing|music|sound|audio|mute|titles?|signs?|fog|weather|sky|people|remove|retouch)\b/g)));
+  const unsupported = /\b(?:exposure|focus|blur|zoom|lens|panorama|crop|framing|music|sound|audio|mute|titles?|fog|weather|sky|people|remove|retouch)\b/.test(line);
+  if (unsupported) return ask("Direct can change turn timing, confirmed gaze targets, holds and picture warmth.");
   for (const variant of two ? [0, 1] : [0]) {
     const soften = two ? variant === 1 : gentle;
     const early = two ? variant === 0 : earlier;
@@ -177,7 +184,6 @@ export async function propose(root: string, film: FilmDoc, body: unknown): Promi
     const warnings: string[] = [], edit: Change[] = [];
     let start = until, delta = 0;
     if (light) warnings.push("Scene lights stay unchanged. A grade adjusts picture color.");
-    if (unsupported.length) warnings.push("Unresolved · " + unsupported.join(", ") + ". Only the values below will change.");
     if (/\bopening\b/.test(line) && !lockEnd) warnings.push("Opening protection is off. Lock the opening in Cuts to verify unchanged camera samples.");
     if (hold) {
       const index = stopIndices[stop];

@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
+import type { FilmDoc } from "./film-types.ts";
 import { renderPython } from "./renderPython.mts";
 
 type World = [number, number, number];
@@ -71,11 +72,28 @@ function readBrief(root: string): WalkBrief | null {
   return b as WalkBrief;
 }
 
+// Match tools/new_scan.py's neutral_scene_json, including both prompts. A real
+// room can have identity axes or keep a TODO remark after its survey.
+export function isStarterScene(scene: unknown): boolean {
+  if (!record(scene)) return false;
+  // Capture paths, conversion metadata and an optional sky vary at creation.
+  const { ply, source, sky, skyNear, far, ...frame } = scene;
+  return typeof ply === "string" && !!ply && isDeepStrictEqual(frame, {
+    TODO: "Stage 1 survey: scale from the place's published dimensions, level the floor, fit the room frame",
+    scale: 1, flipX: false, rot: [0, 0, 0], floor: 0,
+    room: { C: [0, 0], A: [1, 0], N: [0, 1], note: "TODO: say what C is, and where A and N point" },
+  });
+}
+
+export function hasCalibrationTodo(scene: unknown): boolean {
+  return record(scene) && ("TODO" in scene ||
+    (record(scene.room) && typeof scene.room.note === "string" && /^\s*TODO\b/i.test(scene.room.note)));
+}
+
 // Survey coverage is a separate question from whether the camera coordinates are defined.
 export function calibrated(scene: unknown): scene is { scale: number; places?: unknown[]; portals?: unknown[]; added?: unknown[] } {
-  if (!record(scene) || "TODO" in scene || typeof scene.scale !== "number" || !Number.isFinite(scene.scale) ||
+  if (!record(scene) || hasCalibrationTodo(scene) || typeof scene.scale !== "number" || !Number.isFinite(scene.scale) ||
       scene.scale <= 0 || !Number.isFinite(scene.floor) || !record(scene.room) ||
-      (typeof scene.room.note === "string" && /^\s*TODO\b/i.test(scene.room.note)) ||
       (scene.rot !== undefined && !vector(scene.rot, 3))) return false;
   const { C, A, N } = scene.room;
   return vector(C, 2) && vector(A, 2) && vector(N, 2) && Math.abs(Math.hypot(...A) - 1) < 1e-3 &&
@@ -209,4 +227,28 @@ export async function confirmAnchor(root: string, body: unknown): Promise<WalkPr
     finally { rmSync(lock, { force: true }); }
   }
   return readProgress(root);
+}
+
+// One read-only worker per capture/version, shared by simultaneous timeline tabs.
+// Never write a pose into the exported film, the project or the survey ledger.
+export function previewFloor(root: string) {
+  let last: { key: string; result: Promise<unknown> } | undefined;
+  return (doc: FilmDoc | null) => {
+    const stamp = doc?.scanStamps["scene.ply"];
+    const version = doc?.sourceVersions?.["src/scene.json"];
+    if (!doc?.starterScene || doc.track.film || !stamp || !version) return null;
+    const key = JSON.stringify([stamp, version]);
+    if (last?.key === key) return last.result;
+    const result = inventory(renderPython(root, process.platform),
+      ["-I", "-B", "-X", "utf8", resolve(import.meta.dirname, "../../tools/preview_floor.py"), String(doc.track.scene.scale)],
+      { cwd: root, windowsHide: true, timeout: 20000, maxBuffer: 4096 }).then(({ stdout }) => {
+        const pose = JSON.parse(stdout);
+        const st = statSync(join(root, "public/scene.ply"));
+        if (st.size + "-" + st.mtimeMs !== stamp || !pose || !vector(pose.rot, 3) ||
+            !Number.isFinite(pose.floor) || typeof pose.flipX !== "boolean") return null;
+        return { stamp, version, pose };
+      }).catch(() => null);
+    last = { key, result };
+    return result;
+  };
 }

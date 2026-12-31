@@ -84,3 +84,28 @@ test("recipes are coordinate free, unconfirmed names and conflicting sources sto
   p.write("blocking.ts",p.text+" // later");
   await assert.rejects(p.edit({kind:"check"}),/current walk/);
 });
+
+import { angularPeak, fitAim, type AimFix } from "../src/aimTiming.ts";
+
+test("suggest the first passing Hold and Turn steps together, including the camera tail", {timeout:3000}, async()=>{
+  const timeline=(duration:number,dwell:number,rate:number)=>({
+    fps:30, frames:Math.floor(30*(5+dwell)),stops:[{wp:2,arr:5,dep:5+dwell}],
+    looks:[{t:0,dur:.01},{t:6,dur:duration}],
+    perFrame:Array.from({length:Math.floor(30*(5+dwell))},(_,i)=>({yaw:i*rate*Math.PI/5400,pitch:0})),
+  });
+  const steps:AimFix[]=[];
+  const answer=await fitAim(timeline(2,3,31),1,[0,1],async fix=>{
+    steps.push(structuredClone(fix));
+    return timeline(fix.duration??2,fix.hold!.dwell,(fix.duration??2)<2.1 ? 31 : 29.9);
+  });
+  assert.deepEqual(answer?.fix,{duration:2.1,hold:{index:2,dwell:4.4}});
+  assert.ok(steps.some(f=>f.duration===2.05));
+  assert.match(answer!.message,/Turn 1 to 2.10 s.*Hold at handle 3 to 4.40 s.*Keep total/);
+  assert.equal(answer?.automatic,false);
+  const slight=timeline(2,6,30.1);
+  assert.ok(Math.abs(angularPeak(slight)-30.1)<1e-7);
+  const rounded=await fitAim(slight,1,[0,1],async fix=>timeline(fix.duration!,6,29.95));
+  assert.equal(rounded?.automatic,true);
+  assert.match(rounded!.message,/automatically to 2.05 s/);
+  assert.equal(await fitAim(timeline(2,6,28),1,[0,1],async()=>assert.fail()),undefined);
+});

@@ -1,7 +1,8 @@
 // Studio works only on measured single-room walks. Every proposal is exported
 // and checked in an isolated transaction before the caller can install it.
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { AimAdvice } from "./aimTiming.ts";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import ts from "typescript";
@@ -397,7 +398,8 @@ async function validate(root:string,film:FilmDoc,original:string,prepared:Awaite
   try {
     const {source,keep,adjust,dwell,labels,detour}=prepared;
     writeFileSync(join(folder,"candidate.ts"),source);
-    writeFileSync(join(folder,"fit.json"),JSON.stringify({frames:keep?film.timeline.frames:0,adjust,dwell}));
+    writeFileSync(join(folder,"fit.json"),JSON.stringify({frames:keep?film.timeline.frames:0,adjust,dwell,
+      aim:edit?.kind==="look" ? edit.index : undefined}));
     try {
       await exec(process.execPath,[resolve(import.meta.dirname,"../scripts/studio-camera.mts"),folder],{cwd:root,windowsHide:true,timeout:60000});
     } catch(err:any) {
@@ -417,13 +419,22 @@ async function validate(root:string,film:FilmDoc,original:string,prepared:Awaite
       }
       throw Object.assign(Error("Frame "+issue.frame+" · "+issue.message),{status:422,issue,issues});
     }
+    const advice:AimAdvice|undefined = existsSync(join(folder,"aim.json")) ? JSON.parse(read(folder,"aim.json")) : undefined;
+    if (advice && !advice.automatic) {
+      // Only offer values that passed the complete camera and geometry checks.
+      const {duration,hold,offset}=advice.fix;
+      const actions=[{...edit,...(duration && {duration}),...(hold && {keep:false})}];
+      if (offset) actions.push({kind:"look",index:offset.index,offset:offset.value});
+      if (hold) actions.push({kind:"hold",...hold,keep:false});
+      throw Object.assign(Error(advice.message),{status:422,issue:{kind:"timing",actions}});
+    }
     metrics.stops.forEach((_,i)=>{labels[i] ||= "Stop "+(i+1);});
     const samples:Sample[]=JSON.parse(read(folder,"samples.json"));
     const cues:CueContext=JSON.parse(read(folder,"cues.json"));
-    return {source:read(folder,"result.ts"),details:[...changes(root,film,metrics,labels,samples,cues),...warnings],
+    return {source:read(folder,"result.ts"),adjustment:advice?.message,details:[...changes(root,film,metrics,labels,samples,cues),...warnings],
       frames:metrics.frames,metrics,anchorSignature,beats:beats(metrics,labels,film.timeline.fps),
       samples};
   } finally { rmSync(folder,{recursive:true,force:true,maxRetries:3}); }
 }
-type CameraResult={source:string;details:string[];frames:number;metrics:Metrics;anchorSignature:string;
+type CameraResult={source:string;adjustment?:string;details:string[];frames:number;metrics:Metrics;anchorSignature:string;
   beats:{name:string;lo:number;hi:number}[];samples:Sample[]};

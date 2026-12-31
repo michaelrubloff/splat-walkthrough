@@ -46,3 +46,26 @@ export function bindTimelineIntro(search: string, banner: HTMLElement | null): (
     banner.hidden = closed;
   };
 }
+
+export type PreviewFloor = {
+  stamp: string;
+  version: string;
+  pose: Pick<FilmDoc["track"]["scene"], "floor" | "rot" | "flipX">;
+};
+
+export function previewPose(film: FilmDoc, estimate?: PreviewFloor | null) {
+  if (!estimate || !film.starterScene || film.track.film ||
+      film.scanStamps["scene.ply"] !== estimate.stamp ||
+      film.sourceVersions?.["src/scene.json"] !== estimate.version) return;
+  return estimate.pose;
+}
+
+export function floorNotice(estimated: boolean) {
+  return estimated
+    ? "Provisional view · The floor and upright direction are estimated. This view will update automatically after the survey."
+    : "The scan isn’t set upright yet, so this may not look like your place. The view will update automatically when the survey finds the floor.";
+}
+
+export function focusAdvice(line: string, hasButton: boolean) {
+  return hasButton ? line.replace(/run tools\/afdepth\.py$/, "choose Studio → Finish → Rebuild focus") : line;
+}

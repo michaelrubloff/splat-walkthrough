@@ -21,6 +21,7 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
       #finish-shot:after {content:'';position:absolute;inset:10%;border:1px dashed #fff9;pointer-events:none}
       #finish-output details {overflow-wrap:anywhere;margin:4px 0}
       #finish-output a {color:inherit;text-decoration:underline}
+      #finish-feedback[data-active=true] {position:sticky;bottom:0;background:#171d26;padding:6px 0;z-index:1}
       #finish-progress {width:100%;accent-color:#79d9bb}
     </style>
     <strong>Check the cut</strong>
@@ -75,9 +76,10 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
       <button id="finish-render">Render range</button><button id="finish-full">Full draft</button>
       <button id="finish-cancel" hidden>Cancel</button><button id="finish-resume" hidden>Resume</button>
     </div>
+    <div id="finish-feedback">
     <progress id="finish-progress" value="0" max="1"></progress>
     <div class="finish-hint" id="finish-memory" role="alert"></div>
-    <div class="finish-hint" id="finish-status" role="status"></div>
+    <div class="finish-hint" id="finish-status" role="status"></div></div>
     <div id="finish-output" class="finish-hint"></div>
     <div class="finish-row"><button id="finish-master">Project masters · Render</button></div>
     <div class="finish-hint">Local proof files use these settings and omit unsaved effects. For engine masters use Render with the project's saved shape, look and sound. Compare 4K against the approved 1080p master before delivery.</div>`;
@@ -188,6 +190,7 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     el("shot").replaceChildren(); set("caption",""); plan(); checks();
   }
   function controls() {
+    el("feedback").dataset.active=String(!!active);
     for(const id of ["render","full","focus","meter","preview","original"]) input(id).disabled=operation || !!active;
     input("save").disabled=operation || !data || !!refused;
     el("cancel").hidden=!active;
@@ -284,6 +287,7 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     active=id; controls();
     set("memory",row.warning??"");
     progress.max=row.hi-row.lo+1;progress.value=job.next-row.lo;
+    el("feedback").scrollIntoView({block:"nearest"});
     try {
       await draw(cut,[row.width,row.height],async view=>{
         for(let f=job.next;f<=row.hi;f++) {
@@ -314,6 +318,8 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
   async function start(lo:number,hi:number,meter=false,c=selected(),audio:any=undefined,size=tier()) {
     set("memory","");
     set("status","Preparing "+(meter?"meter":size)+"…");
+    progress.value=0;
+    el("feedback").scrollIntoView({block:"nearest"});
     await render(await call({op:"start",config:c,lo,hi,meter,tier:size,audio:audio===undefined?{
       on:input("audio").checked,level:num("level"),delay:num("delay"),fade:num("fade")}:audio}));
   }

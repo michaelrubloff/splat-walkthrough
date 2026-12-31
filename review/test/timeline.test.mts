@@ -70,3 +70,11 @@ test("refs, anchors, until and wake given with the input ride on the segments; n
     { t0: 2, t1: 10, label: "b", detail: "label", wake: true },
   ]);
 });
+
+test("a provisional walk shows no measured speed", {timeout:2000}, () => {
+  const rows = rowsFromFilm({...base, starterScene:true});
+  assert.equal(row(rows,"speed"),undefined);
+  assert.doesNotMatch(JSON.stringify(rows), /m\/s/);
+  const walk = row(rows,"walk");
+  assert.equal(walk?.kind==="segments" && walk.segments[1].label,"walk");
+});

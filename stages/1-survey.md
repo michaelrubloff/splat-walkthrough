@@ -9,6 +9,49 @@ Gates (as in `SKILL.md`):
 - For people frozen in the capture, ask the user whether they may appear `[frozen-people]`.
 - Fill in the README's "Scene notes" right after the survey: every later stage reads them instead of surveying again.
 
+## Find up and level the floor
+
+Run these commands from the project folder. Keep both TODO markers while measuring.
+The timeline estimate is temporary and supplies no scale evidence.
+
+```sh
+python -I tools/plystats.py public/scene.ply
+python -I tools/proj.py public/scene.ply projection.png
+```
+
+Compare the file Y peaks with the X/Y and Z/Y side views. Find a broad walking
+surface and check which way doorposts, steps and walls rise from it. If they
+extend toward **decreasing file Y**, the scan is upside down. In `src/scene.json`
+set `"flipX": true` (a half turn around X, reversing both Y and Z). Otherwise
+use `false`. Distinguish the floor from a ceiling using the base of a doorway
+or another known object. If ambiguous, inspect more views before choosing.
+
+Start with `"rot": [0, 0, 0]`, the scale from a known length and `floor` equal
+to the file Y floor peak times scale, negated when flipped. For example, a floor
+at file Y = −5.2 with scale 1 and walls extending toward more negative Y gives
+`"flipX": true, "floor": 5.2`. Check the fit on open floor within 12 cm of this
+height. The second command below is an example of choosing a smaller box
+(U from −2 to 2, V from −1 to 3) and skipping an obstruction.
+
+```sh
+python -I tools/floorfit.py
+python -I tools/floorfit.py -2,2,-1,3 --skip 0,1,0,1
+```
+
+Use the final JSON line from the chosen box. Replace `rot`, `flipX` and `floor`
+together, preserving the other fields. These are absolute values. The tool
+divides the U and V slopes by 1000, combines them along room axes A and N
+to get slopes (a, b) in world X and Z, and rotates the normalized normal
+(−a, 1, −b) back into file coordinates. It sets that vector as the Y row of
+Rx Ry Rz, with yaw zero and the half turn accounted for separately. For a
+neutral upright frame and small slopes, `rot` in radians is approximately
+`[b, 0, -a]`. Use the printed result for a flipped or previously tilted scan.
+
+Repeat `python -I tools/floorfit.py` and check both residual slopes, corner
+heights, sample count and spread. Refit the walls after leveling, for example
+`python -I tools/walls.py 0.4,2 -2,3,2,3` for a wall near V = 3. Verify
+the orientation in the survey views before removing the TODO markers.
+
 ## Steps
 Keep the Stage 0 timeline open if available. The starter framing and scale are provisional. Preserve
 the user's notes and edits as you calibrate the scene. A local preview gives no clearance to include people.

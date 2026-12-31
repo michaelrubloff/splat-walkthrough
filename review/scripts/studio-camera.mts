@@ -4,10 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fitAim, type AimFix } from "../src/aimTiming.ts";
 import { applyToSources } from "../src/filmEdit.mts";
 
 const folder = process.argv[2];
-const plan: { frames: number; adjust: number; dwell: number } = JSON.parse(readFileSync(join(folder, "fit.json"), "utf8"));
+const plan: { aim?: number; frames: number; adjust: number; dwell: number } = JSON.parse(readFileSync(join(folder, "fit.json"), "utf8"));
 const project = (file: string) => pathToFileURL(join(process.cwd(), "src", file)).href;
 const original = project("blocking.ts");
 let candidate = "";
@@ -52,6 +53,30 @@ if (plan.frames && motion.DURATION_IN_FRAMES !== plan.frames) {
   motion = await evaluate();
   if (motion.DURATION_IN_FRAMES !== plan.frames)
     throw Error("The simulated walk needs " + (motion.DURATION_IN_FRAMES / motion.FPS).toFixed(2) + " s. Allow duration to change.");
+}
+
+if (plan.aim !== undefined) {
+  const index = plan.aim;
+  const base = code;
+  const keys = (await import(candidate)).LOOKS;
+  const advice = await fitAim(motion.timelineForTools(), index, keys.map((k:{o?:number})=>k.o ?? 0), async (fix:AimFix) => {
+    code = base;
+    function set(list:"LOOKS"|"PATH", i:number, key:string, value:number) {
+      code = applyToSources({"src/blocking.ts":code}, list==="PATH"
+        ? {op:"set",ref:{list,index:i},path:["dwell"],value}
+        : {op:"set",ref:{list,index:i},path:[key],value}).sources["src/blocking.ts"]!;
+    }
+    if (fix.duration) set("LOOKS",index,"dur",fix.duration);
+    if (fix.hold) set("PATH",fix.hold.index,"dwell",fix.hold.dwell);
+    if (fix.offset) set("LOOKS",fix.offset.index,"o",fix.offset.value);
+    motion = await evaluate();
+    return motion.timelineForTools();
+  });
+  if (advice) writeFileSync(join(folder,"aim.json"),JSON.stringify(advice));
+  else if (code!==base) {
+    code=base;
+    motion=await evaluate();
+  }
 }
 
 const tl = motion.timelineForTools();

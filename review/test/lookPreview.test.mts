@@ -102,7 +102,7 @@ test("page event, refused write, drag and saved session read the correct side of
     fetchFilm: () => incoming, player, view: { canSwapFx: true, setFilm: noop, swapFx: noop,
       applyValues: (items: unknown) => copies.push(items), setLiveValue: (i: number) => indices.push(i) },
     timing: { decision: (_: unknown, action: unknown, windows: unknown) => decisions.push([action, windows]) },
-    fatalError: null, reloading: false, ownChain: null, chainAfterFilm: noop, library: { refresh: noop },
+    deviceStopped:false, mountedPose:undefined, fatalError: null, reloading: false, ownChain: null, chainAfterFilm: noop, library: { refresh: noop },
     drawInFlight: false, currentDrawPromise: null, pendingOwnSave: null, drainPendingExact: noop,
     bgView: { setSupportsBackground: noop }, canDrawSky: noop, literalOf: JSON.stringify, sameBackground: () => true,
     describeChange: noop, fieldOps: noop, writeFilm: () => false, redrawCurrentFrame: async () => {}, showError: noop,

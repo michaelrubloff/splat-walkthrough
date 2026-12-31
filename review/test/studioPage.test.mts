@@ -34,7 +34,7 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
   }
   const noop=()=>{};
   function element():any {
-    return {querySelector:find,offsetWidth:320,append:noop,remove:noop,contains:()=>false,
+    return {scrollIntoView(){this.scrolled=true;},querySelector:find,offsetWidth:320,append:noop,remove:noop,contains:()=>false,
       setAttribute:noop,blur:noop,dataset:{},options:[],value:"",get valueAsNumber(){return Number(this.value);},
       replaceChildren(...items:unknown[]){this.options=items;},add(x:unknown){this.options.push(x);},
       addEventListener(type:string,fn:unknown){this["on"+type]=fn;},
@@ -51,6 +51,7 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
   let film={track:{camera:{hFov:64},fps:30,frames:[0,1].map(()=>({pos:[0,0,0],quat:[0,0,0,1],qTab:[]}))},
     subjects:[],perFrame:[{speed:0},{speed:0}],timeline:{fps:30,frames:2},stale:{},
     route:{waypoints:[{u:1,v:1},{u:2,v:2}]}};
+  let finishMap:(()=>void)|undefined;
   let base="first", revision="one", yaw=0, active=false;
   const requests:any[]=[];
   t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
@@ -58,6 +59,13 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
     requests.push(b);
     const ok=(data:unknown)=>({ok:true,json:async()=>({data})});
     if(url.endsWith("/state")) return ok({base});
+    if(url.endsWith("/map") && base==="editing") await new Promise<void>(done=>{finishMap=done;});
+    if(url.endsWith("/camera")) {
+      if (!Array.isArray(b.edit)) return {ok:false,status:422,json:async()=>({error:"Set Hold to 6 s.",
+        issue:{kind:"timing",actions:[b.edit,{kind:"hold",index:1,dwell:6,keep:false}]}})};
+      base="editing";
+      return ok({frames:2});
+    }
     if(url.endsWith("/map")) return ok({rows:["."],origin:[0,0],res:1,geometry:{floorSamples:1},extended:true,
       height:1.64,hfov:64,stops:[],beats:[],looks:[{target:"path",o:0,t:0,dur:1,ease:1}]});
     if(url.endsWith("/measure")) {base="next";film={...film};sync();await tick();return ok({frames:2});}
@@ -81,6 +89,15 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
   assert.match(find("#cameraStatus").textContent,/cut changed/);
   assert.equal(find("#cameraHeight").value,"1.5");
   assert.equal(find("#cameraU").value,"2.75");
+  find("#cameraAim").onclick();await tick();
+  assert.equal(find("#cameraTiming").hidden,false);
+  find("#cameraTiming").onclick();await tick();
+  assert.ok(requests.some(r=>Array.isArray(r.edit) && r.edit[1]?.dwell===6));
+  assert.match(find("#cameraStatus").textContent,/Measuring observed floor/);
+  find("#cameraMap").onpointerdown({button:0});
+  assert.match(find("#cameraStatus").textContent,/Measuring the floor.*Try again/);
+  finishMap!();await tick();
+  assert.match(find("#cameraStatus").textContent,/Floor measured/);
   const f=(id:string)=>find("#finish-"+id);
   f("tier").value="preview";
   find("#studio-tab-Finish").onclick();await tick();
@@ -96,9 +113,40 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
   f("shape").value="9:16";f("shape").onchange();
   assert.equal(f("yaw").value,"-2");
   f("full").onclick();await tick();sync();
+  assert.equal(f("feedback").scrolled,true);
   assert.equal(requests.find(b=>b.op==="start").base,"other");
   assert.equal(requests.filter(b=>b.op==="frame").length,1);
   assert.equal(requests.find(b=>b.op==="fail").reason,"Device lost at frame 1");
   assert.ok(!requests.some(b=>b.op==="end"));
   assert.match(f("status").textContent,/Device lost at frame 1/);
+});
+
+import { watchGraphics, graphicsStopped, isGraphicsLoss } from "../src/page/graphicsLoss.ts";
+
+test("idle device and context loss notify once and detach on disposal", {timeout:3000}, async t=>{
+  const canvas = new EventTarget() as HTMLCanvasElement;
+  const listen = () => {
+    let resolve!:()=>void;
+    const promise = new Promise<void>(done=>{resolve=done;});
+    const device = {promise,resolve};
+    const stopped = t.mock.fn();
+    const end = watchGraphics(canvas,{getConfiguration:()=>({device:{lost:device.promise}})},stopped);
+    t.after(end);
+    return {device,stopped,end};
+  };
+  const retired=listen();
+  retired.end();
+  const gpu=listen();
+  retired.device.resolve();
+  gpu.device.resolve();
+  await gpu.device.promise;
+  assert.equal(gpu.stopped.mock.callCount(),1);
+  const gl=listen();
+  canvas.dispatchEvent(new Event("webglcontextlost"));
+  assert.equal(gl.stopped.mock.callCount(),1);
+  assert.equal(gpu.stopped.mock.callCount(),1);
+  assert.equal(retired.stopped.mock.callCount(),0);
+  assert.equal(isGraphicsLoss(Error("A valid external Instance reference no longer exists.")),true);
+  assert.equal(isGraphicsLoss(Error("File missing")),false);
+  assert.match(graphicsStopped,/device stopped.*Reload/);
 });

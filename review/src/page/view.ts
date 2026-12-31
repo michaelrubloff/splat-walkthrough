@@ -1,3 +1,4 @@
+import { watchGraphics } from "./graphicsLoss.ts";
 import * as THREE from "three";
 import type { Comparison, ComparisonModule, Cut, VersionDef } from "@project/compare.ts";
 import * as projectFxlib from "@project/fxlib.ts";
@@ -69,6 +70,8 @@ const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhon
   typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
 >>;
 export type ViewOptions = {
+  onLoss?: () => void;
+  previewPose?: Pick<FilmDoc["track"]["scene"], "floor" | "rot" | "flipX">;
   onNotices?: (notices: string[]) => void;
   compare?: ComparisonModule;
   exactOnly?: boolean;
@@ -247,7 +250,7 @@ const createRadixView = async (
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     ...(opts?.scanCache && { scanCache: opts.scanCache }),
     fileUrl: (file) => scanUrl(file),
-    scene: currentFilm.track.scene,
+    scene: opts?.previewPose ? { ...currentFilm.track.scene, ...opts.previewPose } : currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: liveFx,
@@ -265,6 +268,7 @@ const createRadixView = async (
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
   })) as RadixEngine;
+  const stopWatching = opts?.onLoss && watchGraphics(engine.renderer.domElement, engine.renderer.getContext(), opts.onLoss);
   timing?.open("engine-ready");
   if (opts?.measure) (engine.renderer.inspector as { active?: boolean }).active = false; // until measure asks for GPU times
 
@@ -581,6 +585,7 @@ const createRadixView = async (
     },
 
     dispose: async (): Promise<void> => {
+      stopWatching?.();
       opts?.scanCache?.dispose();
       sharpener.stop();
       runner.cancelPending();
@@ -634,11 +639,12 @@ const createSparkView = async (
     plyUrl: scanUrl("scene.ply"),
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     fileUrl: (file) => scanUrl(file),
-    scene: currentFilm.track.scene,
+    scene: opts?.previewPose ? { ...currentFilm.track.scene, ...opts.previewPose } : currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: liveFx,
   })) as SparkEngine;
+  const stopWatching = opts?.onLoss && watchGraphics(engine.renderer.domElement, engine.renderer.getContext(), opts.onLoss);
   timing?.open("engine-ready");
 
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
@@ -863,6 +869,7 @@ const createSparkView = async (
     },
 
     dispose: async (): Promise<void> => {
+      stopWatching?.();
       await enqueue(async () => {
         if (useBackgroundSort) {
           await sortLoop.idle();

@@ -177,6 +177,27 @@ body {
   height: 100%;
 }
 
+#floor-notice {
+  position: absolute;
+  bottom: 14px;
+  margin: 0 12px;
+  padding: 6px 10px;
+  background: #111820eb;
+  color: #ffe1a1;
+  font-size: 13px;
+  pointer-events: none;
+}
+.error-banner.device-stopped {
+  z-index: 12;
+  inset: 0;
+  background: #101419;
+  border: none;
+  color: white;
+  font: inherit;
+  text-align: center;
+  align-content: center;
+}
+
 .error-banner {
   position: absolute;
   inset: 24px;

@@ -46,6 +46,9 @@ export type FilmLook = {
   engines?: ("remotion" | "hyperframes" | "playcanvas")[];
 };
 export type FilmDoc = {
+  calibrated?: boolean;
+  calibrationTodo?: boolean;
+  starterScene?: boolean;
   looks?: FilmLook[];
   format: "splat-walkthrough-film";
   version: 1;

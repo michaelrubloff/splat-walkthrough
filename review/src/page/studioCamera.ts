@@ -77,6 +77,7 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
       </details>
       <div id="cameraReadout" class="cameraNote"></div>
       <div id="cameraFeedback"></div>
+      <button id="cameraTiming" hidden>Apply suggested timing and gaze</button>
       <div class="cameraRow"><label>Handle<select id="cameraPoint"></select></label><label>Beat<select id="cameraBeat"></select></label><button id="cameraLoop">Loop</button></div>
       <div class="cameraTabs">
         <button id="cameraMoveTab">Position</button><button id="cameraLookTab">Gaze</button>
@@ -132,7 +133,7 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
   const canvas=get<HTMLCanvasElement>("Map"), bar=get<HTMLCanvasElement>("Bar");
   const ctx=canvas.getContext("2d")!, clock=bar.getContext("2d")!;
   let data:MapData|undefined, floor:ReturnType<typeof raster>|undefined;
-  let cache="", busy=false, loading="", selected=0, look=1, tab="Move";
+  let completion="", adjustment="", cache="", busy=false, loading="", selected=0, look=1, tab="Move";
   let lastStop=-1, initial=true, timing="hold";
   let picked:Vec3|null=null;
   const fields:Record<string,string[]>={move:["U","V"],hold:["Hold"],pace:["Pace"],name:["Name"],
@@ -311,19 +312,26 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
   }
   function edge(t:number) {const {frames,fps}=api.film().timeline;return 6+(width-12)*limit(t*fps/frames,0,1);}
   const base=()=>api.state()?.base;
-  async function refresh(manual=false) {
+  async function refresh() {
     const key=base();
     if(!key || loading || busy || !host.offsetWidth) return;
     loading=key;
-    if(manual || !data) status("Measuring observed floor…");
+    const measuring = adjustment+"Measuring observed floor…";
+    btn("Timing").hidden=true;
+    status(measuring);
+    api.message(measuring);
     try {
       const map=await api.call("map");
       if(key!==base()) return;
       data=map;floor=raster(map);cache=key;
       fill();
-      if(manual || get("Status").textContent==="Measuring observed floor…") status("Floor measured. Check the path to test the exported camera.");
+      const done = completion || "Floor measured. Check the path to test the exported camera.";
+      status(done);
+      api.message(done);
+      adjustment=completion="";
     } catch(err:any) {
       cache=key;data=undefined;floor=undefined;get("Controls").hidden=true;
+      adjustment=completion="";api.message("Floor measurement failed.");
       status(err.message || String(err),true);
     } finally {loading="";if(base() && key!==base()) void refresh();}
   }
@@ -340,19 +348,28 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
       default:return common;
     }
   }
+  function unavailable() {
+    if (!busy && !loading) return false;
+    const reason=loading ? "Measuring the floor. Try again when the map is ready." : "Checking the previous edit. Try again when it finishes.";
+    status(reason);
+    api.message(reason);
+    return true;
+  }
   async function send(edit:any,preview=false) {
-    if(!data || busy || loading)return;
-    if(cache!==base()) {void refresh(true);return;}
+    if(unavailable() || !data)return;
+    if(cache!==base()) {void refresh();return;}
     busy=true;
     const active=cache;
     const submitted=new Map(drafts);
-    const jump=btn("Jump"),detour=btn("Detour");
+    const jump=btn("Jump"),detour=btn("Detour"),suggest=btn("Timing");
+    suggest.hidden=true;
     jump.hidden=detour.hidden=true; rejected=null;details([]);
     status("Sampling the full walk and checking sightlines…");
     try {
       const result=await api.call(preview?"measure":"camera",{edit});
       if(preview && base()!==active) {
-        status("The cut changed. Preview the updated walk again.");
+        completion="The cut changed. Preview the updated walk again.";
+        status(completion);
         return;
       }
       if(!preview) for(const change of Array.isArray(edit)?edit:[edit]) {
@@ -361,7 +378,9 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
           if(drafts.get(name)===submitted.get(name)) drafts.delete(name);
         }
       }
-      status((preview?"Preview only":"Rebuilt")+" · "+result.frames+" frames · "+(result.details?.[1]??"Measured camera"));
+      const summary = (result.adjustment ? result.adjustment+" " : "") +
+        (preview?"Preview only":"Rebuilt")+" · "+result.frames+" frames";
+      status(summary+" · "+(result.details?.[1]??"Measured camera"));
       details(result.details??[]);
       get<HTMLDetailsElement>("Details").open=preview;
       if(preview && edit.detour) {
@@ -373,11 +392,20 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
         cache="";
         if(edit.kind==="insert")selected=edit.index;
         if(edit.kind==="remove")selected=Math.max(0,selected-1);
-        api.message("Camera rebuilt · "+result.frames+" frames");
+        adjustment=result.adjustment ? result.adjustment+" " : "";
+        completion=summary+" · Floor measured.";
       }
     } catch(error:any) {
       status(error.message||String(error),true);
       const issue=error.issue;
+      if(issue?.kind==="timing" && active===base()) {
+        suggest.hidden=false;
+        suggest.onclick=()=>{
+          if(active!==base()) {suggest.hidden=true;status("The cut changed. Check the gaze again.");return;}
+          if(issue.actions.some((a:any)=>a.keep===false)) input("Keep").checked=false;
+          void send(issue.actions);
+        };
+      }
       if(issue && Number.isInteger(issue.frame)) {
         const pts=api.film().route.waypoints.map(w=>[w.x,w.z] as Point);
         if(edit.kind==="move")pts[edit.index]=world(api.film(),edit.u,edit.v);
@@ -407,7 +435,7 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
   }
   for(const el of [canvas,bar]){
     el.onpointerdown=e=>{
-      if(!data || !floor || drag || busy || loading || e.button!==0)return;
+      if(e.button!==0 || unavailable() || !data || !floor || drag)return;
       const pos=coords(el,e);
       let index=-1,best=14;
       if(el===canvas) {
@@ -470,7 +498,7 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     if(drag && e.key==="Escape") {e.stopImmediatePropagation();e.preventDefault();cancel();}
   },true);
   canvas.onkeydown=e=>{
-    if(!floor || !data || busy || drag)return;
+    if(unavailable() || !floor || !data || drag)return;
     const delta:Record<string,Point>={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
     if(!delta[e.key])return;
     e.preventDefault();e.stopPropagation();
@@ -479,6 +507,7 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     void send({...cameraFields("move"),u,v});
   };
 
+  host.addEventListener("input",()=>{btn("Timing").hidden=true;});
   const tabs=["Move","Look","Time","Lens"];
   function openTab(next:string) {
     tab=next;
@@ -509,12 +538,13 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     status("Click the surface to frame in the picture. Confirm it with Apply gaze.");
     api.pick(point=>{
       if(key!==cache)return;
+      btn("Timing").hidden=true;
       picked=point;
       get("XYZ").textContent=point.map(pair).join(", ")+" m";
       status("Surface picked. Apply gaze to measure this turn.");draw();
     });
   };
-  btn("Refresh").onclick=()=>void refresh(true);
+  btn("Refresh").onclick=()=>void refresh();
   for(const [id,kind] of Object.entries({Move:"move",Aim:"look",HoldApply:"hold",PaceApply:"pace",Remove:"remove",Rename:"name",Lens:"lens"}))
     btn(id).onclick=()=>void send(cameraFields(kind));
   for(const insertStop of [false,true]) btn(insertStop?"InsertStop":"Insert").onclick=()=>{

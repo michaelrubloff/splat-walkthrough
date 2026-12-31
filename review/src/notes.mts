@@ -70,6 +70,7 @@ export const checkNewNote = (raw: unknown): NewNote => {
   const point = checkPoint(raw.point, "note");
   const background = checkBackground(raw.background);
   return {
+    ...(raw.provisional === true && { provisional: true }),
     t: raw.t,
     frame: raw.frame,
     text: raw.text,
@@ -80,7 +81,7 @@ export const checkNewNote = (raw: unknown): NewNote => {
       target: raw.looking.target,
     },
     active,
-    point,
+    point: raw.provisional === true ? null : point,
     background,
   };
 };

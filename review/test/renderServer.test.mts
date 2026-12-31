@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,7 +12,11 @@ import type { FilmDoc } from "../src/film-types.ts";
 import { loadRenderHistory } from "../src/renderPlan.mts";
 import { killProcessTree, spawnRevealCommand } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderPlan, RenderState } from "../src/render-types.ts";
-import { SLOW, WAIT_MS, eventually, serve, stubPageBuild } from "./helpers.mts";
+import { createRenderView } from "../src/page/renderView.ts";
+import { progressLine } from "../src/page/progress.ts";
+import { isStarterScene, previewFloor } from "../src/progress.mts";
+import { renderPython } from "../src/renderPython.mts";
+import { RADIX_FIXTURE, SLOW, WAIT_MS, eventually, removeTempProject, serve, stubPageBuild, tempProject } from "./helpers.mts";
 
 const TEST_TIMEOUT = SLOW;
 
@@ -1241,3 +1245,135 @@ test("look plan and POST select the same command and reject unknown looks", TEST
   assert.equal((await post("blue")).status, 202);
   assert.deepEqual(args, plan.choices[1].command!.args);
 });
+
+// Exercise the real panel and HTTP routes. Only the drawing process, machine
+// readings, browser elements and clock are stand-ins.
+for (const kind of ["starter", "TODO remark", "surveyed"]) {
+  test(`Render plans and starts with a ${kind} scene`, TEST_TIMEOUT, async t => {
+    const starter = kind === "starter", surveyed = kind === "surveyed";
+    const parent = mkdtempSync(join(tmpdir(), "review-calibration-"));
+    const root = join(parent, "room");
+    const scene = join(root, "src/scene.json");
+    try {
+      if (starter) {
+        const scan = join(parent, "scan.ply");
+        copyFileSync(join(RADIX_FIXTURE, "public/scene.ply"), scan);
+        execFileSync(renderPython(parent, process.platform), [
+          "-I", "-B", "-X", "utf8", resolve(import.meta.dirname, "../../tools/new_scan.py"),
+          "--name", "room", "--scan", scan, "--brief", "Walk across the room",
+        ], { timeout: 30000, windowsHide: true });
+        const neutral = JSON.parse(readFileSync(scene, "utf8"));
+        assert.equal(isStarterScene(neutral), true);
+        for (const change of [
+          { TODO: "Confirm scale" }, { scale: 1.01 }, { floor: 0.001 }, { flipX: true }, { rot: [0, 0.01, 0] },
+          ...[{ C: [1, 0] }, { A: [0, 1] }, { N: [-1, 0] }, { note: "Measured room" }]
+            .map(fields => ({ room: { ...neutral.room, ...fields } })),
+        ]) assert.equal(isStarterScene({ ...neutral, ...change }), false, JSON.stringify(change));
+      } else {
+        tempProject(RADIX_FIXTURE, { into: parent, name: "room" });
+        if (!surveyed) writeFileSync(scene, JSON.stringify({
+          ...JSON.parse(readFileSync(scene, "utf8")), TODO: "Confirm the scale", scale: 1.2, floor: 5.2,
+          flipX: true, rot: [0.01, 0, 0],
+        }));
+      }
+    } catch (error) {
+      removeTempProject(parent);
+      throw error;
+    }
+    const before = readFileSync(scene, "utf8");
+    let starts = 0;
+    const server = await serve(t, {
+      projectDir: root, res: "preview", open: false, pageBuild: stubPageBuild(),
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE, sampleGpuUsedMiB: async () => 1,
+        spawn: () => { starts++; return createFakeChild() as unknown as ChildProcess; },
+        killProcessTree: async child => { child.emit("close", 1); },
+      },
+    }, () => removeTempProject(parent));
+    const get = (path: string) => fetchT(server.url + "/" + path);
+    assert.equal((await get("app?timeline=1")).status, 200);
+    const film = await (await get("api/film")).json() as FilmDoc;
+    assert.equal(film.calibrated, surveyed);
+    assert.equal(film.starterScene, starter);
+    assert.equal(film.timeline.rows.some(row => row.id === "speed" && row.kind === "graph"), !starter);
+    assert.equal(/\d\.\d\d m\/s/.test(JSON.stringify(film.timeline.rows)), !starter);
+    const estimate = await (await get("api/preview-floor")).json();
+    if (starter) {
+      assert.ok(Math.abs(estimate.pose.floor) < .02);
+      assert.equal(estimate.pose.flipX, false);
+      assert.equal(estimate.version, film.sourceVersions!["src/scene.json"]);
+    } else {
+      assert.equal(estimate, null);
+      assert.equal(previewFloor(root)(film), null, "no worker promise");
+      if (!surveyed) {
+        assert.equal(film.track.scene.floor, 5.2);
+        assert.equal(film.track.scene.flipX, true);
+      }
+    }
+    const progress = await (await get("api/progress")).json();
+    assert.equal(progress.calibrated, surveyed);
+    const studio = (action: string, body = {}) => fetchT(server.url + "/api/studio/" + action, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const state = await studio("state");
+    assert.equal(state.status, 200);
+    const { base } = (await state.json()).data;
+    assert.equal((await studio("save", { base, name: "Cut" })).status, 200);
+    if (!surveyed) {
+      assert.equal(progress.canPlan, false);
+      assert.equal(progressLine(progress, "ready"), "Calibration needed");
+      const map = await studio("map", { base });
+      assert.equal(map.status, 422);
+      assert.match((await map.json()).error, /Calibrate scale and floor/);
+    }
+
+    class Element {
+      dataset: Record<string, string> = {};
+      style = {};
+      disabled = false;
+      classList = { toggle() {} };
+      children: Element[] = [];
+      text = "";
+      set textContent(text: string) { this.text = text; this.children = []; }
+      append(...items: Element[]) { this.children.push(...items); }
+      appendChild(item: Element) { this.append(item); }
+      setAttribute() {}
+      addEventListener() {}
+      all(): Element[] { return [this, ...this.children.flatMap(child => child.all())]; }
+    }
+    const panel = new Element(), button = new Element();
+    for (const [key, value] of Object.entries({
+      document: { createElement: () => new Element() }, window: { setInterval: () => 1, clearInterval() {} },
+    })) {
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+      t.after(() => { Reflect.deleteProperty(globalThis, key); });
+    }
+    const request = globalThis.fetch;
+    const statuses: number[] = [];
+    t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+      const response = await request(server.url + "/" + path, { ...init, signal: t.signal });
+      if (path === "api/render/plan" || (path === "api/render" && init.method === "POST")) statuses.push(response.status);
+      return response;
+    });
+    const view = createRenderView({ panel: panel as never, button: button as never,
+      onReleaseScan: async () => {}, onReloadScan: async () => {} });
+    view.setFilm(film);
+    view.setReady(true);
+    assert.equal(button.disabled, false);
+    await view.api.open();
+    assert.equal(view.state().plan?.disabledReason, null);
+    assert.equal(panel.all().find(el => el.dataset.startChoice === "final")?.disabled, false);
+    function checkWarning() {
+      const lines = panel.all().map(el => el.text).filter(text => /calibration/i.test(text));
+      assert.equal(lines.length, surveyed ? 0 : 1);
+      if (!surveyed) assert.match(lines[0], /unconfirmed.*src\/scene\.json.*TODO.*sizes and speeds in the film may be wrong/);
+    }
+    checkWarning();
+    await view.api.start("final");
+    assert.deepEqual(statuses, [200, 202]);
+    assert.equal(view.state().render.status, "running");
+    assert.equal(starts, 1);
+    checkWarning();
+    assert.equal(readFileSync(scene, "utf8"), before);
+  });
+}

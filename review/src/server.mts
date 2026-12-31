@@ -3,7 +3,7 @@ import { handleApiV1 } from "./apiV1.mts";
 import { firstWalk } from "./firstWalk.mts";
 import { timelineStudio } from "./studio.mts";
 import * as finishing from "./studioFinish.mts";
-import { confirmAnchor, readProgress } from "./progress.mts";
+import { confirmAnchor, previewFloor, readProgress } from "./progress.mts";
 import { loadDrafts } from "./drafts.mts";
 import { outsideLabel } from "./history.mts";
 import { createPortalCheckStore } from "./portalCheck.mts";
@@ -543,6 +543,7 @@ export const startServer = async (
     }
   };
 
+  const estimateFloor = previewFloor(root);
   const renderRunner = createRenderRunner(
     root,
     (renderState) => {
@@ -625,6 +626,9 @@ export const startServer = async (
         const {status,issue} = err as {status?:number;issue?:unknown};
         return sendJson(res,status===409?409:422,{error:oneLineError(err),issue});
       }
+    }
+    if (method === "GET" && pathname === "/api/preview-floor") {
+      return sendJson(res, 200, await estimateFloor(film));
     }
     if (method === "GET" && pathname === "/api/progress") {
       const progress = await readProgress(root);
@@ -729,6 +733,10 @@ export const startServer = async (
         "x-content-type-options": "nosniff",
       });
       res.end(method === "HEAD" ? undefined : html);
+      // Start alongside the page bundle. The page fetches the shared result
+      // independently, so even a stalled Python startup cannot hold up HTML.
+      if (method === "GET" && new URL(req.url!, "http://localhost").searchParams.get("timeline") === "1")
+        void estimateFloor(film);
       return;
     }
 

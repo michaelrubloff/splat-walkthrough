@@ -136,3 +136,17 @@ test("light requests remain explicit, grades check engine, bounds and existing e
   film.track.fx = {items: [{kind:"grade"}]} as NonNullable<FilmDoc["track"]["fx"]>;
   assert.throws(()=>gradeEdit(original, film, grade),/already/);
 });
+
+test("walking speed and unrecognized instructions never offer a camera edit", {timeout: 5000}, async () => {
+  for (const text of ["Walk slower", "Slow down at the turnstiles", "Walk faster", "Speed up", "Set my pace",
+                      "Slow down and warm the picture", "Take the last turn faster"]) {
+    const p = await direction(text);
+    assert.match(p.question!, /Direct can .*Set pace/);
+    assert.deepEqual(p.choices, []);
+    assert.equal(p.targets, undefined);
+  }
+  for (const text of ["Turn the music up", "make it sparkle", "turn bananas", "zoom and warm the picture"]) {
+    assert.deepEqual((await direction(text)).choices, []);
+  }
+  assert.equal((await direction("Make the last turn gentler and the picture warmer")).choices[0].edit.length, 2);
+});

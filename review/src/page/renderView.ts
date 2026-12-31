@@ -878,6 +878,15 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       body.appendChild(errBanner);
     }
 
+    if (film?.calibrated === false) {
+      const warning = document.createElement("div");
+      warning.className = "render-stale";
+      warning.setAttribute("role", "alert");
+      const reason = film.calibrationTodo ? " (src/scene.json still has a TODO)" : "";
+      warning.textContent = `This project’s calibration is unconfirmed${reason}, so sizes and speeds in the film may be wrong.`;
+      body.appendChild(warning);
+    }
+
     if ((renderState.status === "idle" || renderState.status === "running") && renderState.warning) {
       const warnBanner = document.createElement("div");
       warnBanner.className = "render-stale";

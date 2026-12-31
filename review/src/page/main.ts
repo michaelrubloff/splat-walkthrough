@@ -102,7 +102,8 @@ import {
   type LibraryDragData,
 } from "./libraryView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
-import { bindTimelineIntro, isExampleFocusWarning } from "./earlyTimeline.ts";
+import { graphicsStopped, isGraphicsLoss } from "./graphicsLoss.ts";
+import { floorNotice, previewPose, focusAdvice, type PreviewFloor, bindTimelineIntro, isExampleFocusWarning } from "./earlyTimeline.ts";
 import { bindProgress } from "./progress.ts";
 import { bindStudio } from "./studio.ts";
 import { createView, supportsRadixResize, type BenchResult, type PickResult, type View, type ViewOptions } from "./view.ts";
@@ -495,7 +496,19 @@ const placeMarker = (pixel: [number, number] | null): void => {
   elSpotMarker.style.left = `${100 * pixel[0] / w}%`;
   elSpotMarker.style.top = `${100 * pixel[1] / h}%`;
 };
+let landmark: { frame: number; point: { world: [number,number,number] } } | undefined;
+function markLandmark(point: {world:[number,number,number]} | null) {
+  if (landmark?.point === (point ?? undefined)) return;
+  landmark = point ? { point, frame: state.frame } : undefined;
+  placeMarker(null);
+  projectMarker();
+}
 const projectMarker = (): void => {
+  if (landmark && film) {
+    placeMarker(landmark.frame === state.frame
+      ? projectPoint(switches?.film ?? film, state.frame, landmark.point.world, currentSize()) : null);
+    return;
+  }
   if (!marker || !switches) return;
   placeMarker(marker.frame === state.frame
     ? projectPoint(switches.film, state.frame, marker.point.world, currentSize()) : null);
@@ -596,6 +609,10 @@ let newestStep: HistoryStep | null = null;
 let softwareRenderer = false;
 let lookMode: LookMode = "draft";
 let fatalError: string | null = null;
+let deviceStopped = false;
+let estimate: PreviewFloor | null = null;
+let mountedPose: PreviewFloor["pose"] | undefined;
+const floorLine = document.getElementById("floor-notice");
 let watchError: string | null = null;
 let pendingWatchError: string | null = null;
 let pendingOwnSave: { literal: string; expiresAt: number } | null = null;
@@ -669,14 +686,15 @@ const renderFlagsStrip = (): void => {
   for (const text of lines) {
     const lineEl = document.createElement("div");
     lineEl.className = "flags-line";
+    const advice = focusAdvice(text, !!film && !film.starterScene && !film.track.film && !!document.getElementById("btn-studio"));
     if (film && isExampleFocusWarning(window.location.search, film, text)) {
       const details = document.createElement("details");
       const summary = document.createElement("summary");
       summary.textContent = "Focus is provisional on this example route. You can keep editing.";
-      details.append(summary, text);
+      details.append(summary, advice);
       lineEl.append(details);
     } else {
-      lineEl.textContent = text;
+      lineEl.textContent = advice;
     }
     elFlagsStrip.appendChild(lineEl);
   }
@@ -764,6 +782,7 @@ const resolvedExactStatus = (raw: "exact" | "live" | "unsettled"): ExactStatus =
 const SHARPENING_TITLE = "Reflections and view-dependent color are still loading. This is not the final picture.";
 
 const oneLineError = (err: unknown): string => {
+  if (deviceStopped || isGraphicsLoss(err)) return graphicsStopped;
   const raw = err instanceof Error ? err.message : String(err);
   const lines = raw
     .split(/\r?\n/)
@@ -930,7 +949,7 @@ const scheduleFpsReset = (): void => {
 
 const formatTitleLine = (f: FilmDoc): string => {
   if (f.move === "glide") {
-    return f.glide
+    return f.glide && !f.starterScene
       ? `${f.project.name} \u00b7 glide ${f.glide.speed.toFixed(2)} m/s at ${f.glide.height.toFixed(2)} m`
       : `${f.project.name} \u00b7 glide`;
   }
@@ -981,8 +1000,18 @@ const updateHud = (): void => {
   if (elLoop) {
     elLoop.textContent = state.loop ? `loop ${state.loop[0]}-${state.loop[1]}` : "";
   }
+  const provisional = !!film?.starterScene;
+  if (floorLine) {
+    floorLine.hidden = !provisional || !!fatalError;
+    const text = floorNotice(!!mountedPose);
+    if (floorLine.textContent !== text) floorLine.textContent = text;
+  }
   if (elExact) {
-    if (fatalError) {
+    elExact.hidden = deviceStopped || provisional;
+    if (elExact.hidden) {
+      elExact.textContent = "";
+      elExact.dataset.status = deviceStopped ? "lost" : "provisional";
+    } else if (fatalError) {
       elExact.textContent = "error";
       elExact.dataset.status = "error";
     } else if (!state.ready) {
@@ -1030,6 +1059,11 @@ const updateHud = (): void => {
 };
 
 const showError = (err: unknown): string => {
+  if (isGraphicsLoss(err) || err === graphicsStopped) deviceStopped = true;
+  if (deviceStopped) {
+    elError?.classList.add("device-stopped");
+    if (elStage) elStage.hidden = true;
+  }
   const msg = oneLineError(err);
   fatalError = msg;
   state.error = msg;
@@ -1050,6 +1084,7 @@ const showError = (err: unknown): string => {
 };
 
 const clearError = (): void => {
+  if (deviceStopped) return;
   fatalError = null;
   state.error = watchError;
   if (elError) {
@@ -1662,9 +1697,10 @@ const saveNoteAtFrame = async (
   const ready = requireReady();
   const settledFrame = state.frame;
   const base = noteAt(ready.film, settledFrame);
-  const validPoint = base.frame === frame ? point : null;
+  const validPoint = base.frame === frame && !ready.film.starterScene ? point : null;
   const newNote: NewNote = {
     ...base,
+    ...(ready.film.starterScene && { provisional: true }),
     text,
     point: validPoint,
     background: cloneBackground(background),
@@ -1694,11 +1730,15 @@ const syncPickArmedClass = (): void => {
 
 const pickSpotAt = async (frame: number, px: number, py: number): Promise<PickResult | null> => {
   const ready = requireReady();
+  if (ready.film.starterScene) throw Error("Calibrate before marking a measured spot.");
   pickingSpot = true;
   syncSwitches();
   try {
     await ensureExactFrame(frame);
     return await ready.view.pick(state.frame, px, py);
+  } catch (error) {
+    if (deviceStopped || isGraphicsLoss(error)) throw Error(showError(error));
+    throw error;
   } finally {
     pickingSpot = false;
     syncSwitches();
@@ -2018,6 +2058,7 @@ async function pickCurrentPoint(clientX: number, clientY: number): Promise<PickR
 bindProgress({
   preview: () => fatalError || watchError ? "failed" : state.ready && view ? "ready" : "loading",
   pick: pickCurrentPoint,
+  markPoint: markLandmark,
 });
 
 const directionPick = document.createElement("button");
@@ -2028,7 +2069,7 @@ elAgentBar.querySelector(".agent-bar-at-wrap")?.prepend(directionPick);
 const here = elAgentBar.querySelector<HTMLButtonElement>(".direction-here");
 function syncDirectionPick(enabled: boolean) {
   if (notesView.isPickArmed() || dropView.isPickArmed() || !enabled) directionPicking = false;
-  directionPick.disabled = !enabled || !switches || notesView.isPickArmed() || dropView.isPickArmed() || pickingSpot;
+  directionPick.disabled = !!film?.starterScene || !enabled || !switches || notesView.isPickArmed() || dropView.isPickArmed() || pickingSpot;
   const label = directionPicking ? "Cancel pick" : marker?.directionFilm === film && marker?.frame === state.frame ? "Clear pin" : "Pick point";
   if (directionPick.textContent !== label) directionPick.textContent = label;
   directionPick.setAttribute("aria-pressed", String(directionPicking));
@@ -2669,7 +2710,11 @@ const changeFor = (ev: FilmChangeEvent, next?: FilmDoc) => {
   const version = incoming ? { ...incoming, bundleHash: ev.bundleHash } : ev;
   const legacy = (!can.swap && !can.remount) || !hasFilmKeys(ev);
   const current = switches?.look ? { ...state, fxKey: shown!.fxKey } : state;
+  // Removing TODO alone can confirm the neutral transform. Retire any
+  // estimated pose even when the saved scene matrix is byte-identical.
   const decision = filmChangeFor(current, version, can, shown?.track.fx?.items, incoming?.track.fx?.items, legacy);
+  if (decision !== "reload" && incoming && mountedPose && previewPose(incoming, estimate) !== mountedPose)
+    return can.remount ? "remount" : "reload";
   if (decision !== "reload" && incoming && (shown?.track.repaint || incoming.track.repaint ||
       incoming.track.fx?.items.some(item => item.kind === "snow" && item.shelter)) &&
       (shown?.fxKey !== incoming.fxKey || JSON.stringify(shown?.track.repaint) !== JSON.stringify(incoming.track.repaint))) return can.remount ? "remount" : "reload";
@@ -2677,6 +2722,7 @@ const changeFor = (ev: FilmChangeEvent, next?: FilmDoc) => {
 };
 
 const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
+  if (deviceStopped) return;
   try {
     if (!await currentFilmEvent(ev)) return;
   } catch (err) {
@@ -3020,9 +3066,10 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   scanCache = project && createScanCache(project, { scanCacheKey, scanCache: savedCopyBroken ? {} : activeFilm.scanCache }, search);
   const baseFirst = Boolean(project && scanCache && wantsBaseFirst(search, project));
   mountedStamps = { ...activeFilm.scanStamps };
+  mountedPose = previewPose(activeFilm, estimate);
   try {
     view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
-      { ...options, scanWorkers, scanCache, onNotices: renderEngineNotices, ...(baseFirst && { baseFirst }),
+      { ...options, previewPose: mountedPose, onLoss: () => showError(graphicsStopped), scanWorkers, scanCache, onNotices: renderEngineNotices, ...(baseFirst && { baseFirst }),
         ...(measuring && { measure: measuring.backend ? { backend: measuring.backend } : {} }) });
   } catch (error) {
     scanCache?.dispose();
@@ -3080,6 +3127,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   canvasRenderVersion = initDrawVer;
   requestedLiveFrame = -1;
   requestedLiveVersion = -1;
+  if (deviceStopped) throw Error(graphicsStopped);
   state.exact = exact;
   state.ready = true;
   if (exact !== "live") reportFirstFrame();
@@ -3282,6 +3330,21 @@ const init = async (): Promise<void> => {
   }
 
   film = await fetchFilm();
+  if (film.starterScene && !film.track.film && new URLSearchParams(location.search).get("timeline") === "1") {
+    // Never await the worker on the startup path. Use the first mount if it
+    // wins the race, otherwise reuse the mounted scan tables after startup.
+    void fetch("api/preview-floor", { cache: "no-store", signal: AbortSignal.timeout(22000) })
+      .then(res => res.ok ? res.json() : null).catch(() => null)
+      .then(async result => {
+        if (!film || !previewPose(film, result)) return;
+        estimate = result;
+        await initPromise;
+        await scanQueue.run(async () => {
+          if (!film || !view || fatalError || reloading || mountedPose || !previewPose(film, estimate)) return;
+          await remountWithoutCopy(view);
+        });
+      }).catch(showError);
+  }
   const multi = film.track.film;
   if (cfg.engineKind === "radix" && multi?.look && multi.portals.length === 1 && !multi.portals[0].morphOnly &&
       multi.places.length === 2 && !film.track.fx?.items.length && !film.values?.graphics.length) {

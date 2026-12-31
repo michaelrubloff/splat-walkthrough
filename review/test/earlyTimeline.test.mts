@@ -78,3 +78,26 @@ test("only the starter's empty focus sample gets a shorter explanation, independ
   assert.equal(isExampleFocusWarning(search, starter, line.replace("frames 0", "frames 200")), false);
   assert.equal(isExampleFocusWarning(search, starter, line + " (another failure)"), false);
 });
+
+import { previewPose, floorNotice, focusAdvice } from "../src/page/earlyTimeline.ts";
+import type { FilmDoc } from "../src/film-types.ts";
+
+test("only the matching starter scene can display an estimate", {timeout:2000}, () => {
+  const film = {starterScene:true,calibrated:false,track:{scene:{floor:0}},scanStamps:{"scene.ply":"s"},
+    sourceVersions:{"src/scene.json":"v"}} as unknown as FilmDoc;
+  const estimate = {stamp:"s",version:"v",pose:{rot:[0,0,0],flipX:true,floor:5.2}};
+  assert.equal(previewPose(film,estimate),estimate.pose);
+  assert.equal(film.track.scene.floor,0);
+  assert.equal(previewPose({...film,starterScene:false},estimate),undefined);
+  assert.equal(previewPose(film,{...estimate,stamp:"old"}),undefined);
+  assert.equal(previewPose(film,{...estimate,version:"old"}),undefined);
+  assert.match(floorNotice(false),/upright.*automatically.*floor/);
+  assert.match(floorNotice(true),/Provisional.*survey/);
+});
+
+test("Review directs stale focus to the available control", {timeout:2000}, () => {
+  const warning="Focus: stale file; run tools/afdepth.py";
+  assert.match(focusAdvice(warning,true),/Studio → Finish → Rebuild focus$/);
+  assert.equal(focusAdvice(warning,false),warning);
+  assert.equal(focusAdvice("Other diagnostic",true),"Other diagnostic");
+});

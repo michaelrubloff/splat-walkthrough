@@ -212,6 +212,7 @@ export function bindAssistant(host: HTMLElement, api: StudioApi) {
       for (const target of p.targets) buttons.append(choose(target, () => request(target)));
       answers.append(buttons);
     }
+    if (p.question) return;
     if (p.lock) {
       const button = choose("Protect camera f" + p.lock.lo + "–" + p.lock.hi, async () => {
         await api.call("lock", { base: p.base, ...p.lock });
@@ -259,6 +260,7 @@ export function bindAssistant(host: HTMLElement, api: StudioApi) {
   async function request(target?: string) {
     const cap = target && shown ? { frame: shown.context.frame, range: shown.context.range, point: shown.context.pin, base: shown.base }
       : { frame: api.frame(), range: api.selection().loop, point: api.selection().point, base: api.state().base };
+    clear();
     say("Reading this cut…");
     const p = await api.call("propose", { ...cap, text: prompt.value, target });
     show(p);
