@@ -27,7 +27,8 @@ export const runPortalCheck = (projectDir: string, timeoutMs = PORTAL_CHECK_TIME
   const root = resolve(projectDir);
   if (!existsSync(resolve(root, "scripts", "portalcheck.mts"))) return Promise.resolve(null);
   return new Promise((res) => {
-    const child = spawn(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "scripts/portalcheck.mts"], {
+    const preload = new URL("./threeFallback.mts", import.meta.url).href;
+    const child = spawn(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--import", preload, "scripts/portalcheck.mts"], {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
     });

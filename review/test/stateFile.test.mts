@@ -74,6 +74,8 @@ test("readLiveState needs hello to agree: a live pid on a dead port or another p
     assert.equal(await readLiveState(dir), null, "hello names another project");
     hello.body = { ...s, pid: s.pid + 1 };
     assert.equal(await readLiveState(dir), null, "hello names another process");
+    hello.body = { ...s, startedAt: "1970-01-01T00:00:00.000Z" };
+    assert.equal(await readLiveState(dir), null, "the pid and port were reused by a different window");
     hello.body = s;
     assert.deepEqual(await readLiveState(dir), s);
     await new Promise((r) => server.close(r));

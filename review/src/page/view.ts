@@ -251,6 +251,7 @@ const createRadixView = async (
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: liveFx,
+    ...(currentFilm.track.repaint && { repaint: currentFilm.track.repaint }),
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: !opts?.compare && needsFit(GFX),
     hasGraphics: !opts?.compare && GFX.items.length > 0,

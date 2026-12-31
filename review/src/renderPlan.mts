@@ -35,12 +35,15 @@ export { formatMiB, UNKNOWN_ENGINE_REASON };
 const MIB = 1024 * 1024;
 const REF_1080P_PIXELS = 1920 * 1080;
 const PLY_HEADER_READ_BYTES = 64 * 1024;
+// core/tools/previewscan.py writes scanin.PREVIEW_MARK as a complete header line.
+const PREVIEW_MARK = "comment splat-walkthrough preview copy, not for final renders";
 
 // Spark 2.4.0 texture array slice dimensions (review/node_modules/@sparkjsdev/spark/dist/spark.module.js, lines 562-563).
 const SPARK_TEX_WIDTH = 2048;
 const SPARK_TEX_HEIGHT = 2048;
 
 type ShDegree = 0 | 1 | 2 | 3 | 4;
+type PlyHeader = { splatCount: number; shDegree: ShDegree; previewOnly?: boolean };
 
 export type ScanFileInfo = {
   file: string;
@@ -50,6 +53,7 @@ export type ScanFileInfo = {
 };
 
 export type ProjectScanInfo = {
+  previewFile?: string;
   splatCount: number | null;
   maxPlaceSplats: number | null;
   shDegree: ShDegree;
@@ -89,7 +93,7 @@ export const RENDER_CHOICES: readonly RenderChoiceId[] = ["preview", "final", "4
 export const parsePlyHeader = (
   headerData: Buffer | string,
   isRadix = false,
-): { splatCount: number; shDegree: ShDegree } | null => {
+): PlyHeader | null => {
   const text = typeof headerData === "string" ? headerData : headerData.toString("latin1");
   const endIdx = text.search(/^end_header\r?$/m);
   if (endIdx < 0) return null;
@@ -102,7 +106,9 @@ export const parsePlyHeader = (
   if (!Number.isSafeInteger(splatCount) || splatCount < 0) return null;
 
   let fRestCount = 0;
+  let previewOnly = false;
   for (const line of header.split(/\r?\n/)) {
+    if (line === PREVIEW_MARK) previewOnly = true;
     if (/^property\s+\S+\s+f_rest_\d+\b/.test(line.trim())) {
       fRestCount += 1;
     }
@@ -110,13 +116,13 @@ export const parsePlyHeader = (
   const firstDegreeProperties = isRadix ? 1 : 9;
   const shDegree = isRadix && fRestCount >= 72 ? 4 :
     fRestCount >= 45 ? 3 : fRestCount >= 24 ? 2 : fRestCount >= firstDegreeProperties ? 1 : 0;
-  return { splatCount, shDegree };
+  return { splatCount, shDegree, ...(previewOnly && { previewOnly }) };
 };
 
 const readPlyHeaderFromFile = (
   filePath: string,
   isRadix: boolean,
-): { splatCount: number; shDegree: ShDegree } | null => {
+): PlyHeader | null => {
   let fd: number | null = null;
   try {
     fd = openSync(filePath, "r");
@@ -144,6 +150,7 @@ export const readProjectScanInfo = (projectDir: string, film: FilmDoc, isRadix =
     : [["scene.ply"]];
 
   const seen = new Map<string, ScanFileInfo>();
+  let previewFile: string | undefined;
   let totalFileBytes = 0;
   let maxSh: ShDegree = 0;
   let allKnown = true;
@@ -162,6 +169,7 @@ export const readProjectScanInfo = (projectDir: string, film: FilmDoc, isRadix =
           bytes = st.size;
           const parsed = readPlyHeaderFromFile(fullPath, isRadix);
           if (parsed) {
+            if (parsed.previewOnly) previewFile ??= file;
             splatCount = parsed.splatCount;
             shDegree = parsed.shDegree;
           }
@@ -194,6 +202,7 @@ export const readProjectScanInfo = (projectDir: string, film: FilmDoc, isRadix =
   }
 
   return {
+    ...(previewFile && { previewFile }),
     splatCount: allKnown ? totalSplats : null,
     maxPlaceSplats,
     shDegree: maxSh,
@@ -304,7 +313,9 @@ export const nextOutputFile = (
   }
   let version = nextFreeVersion(entries, spec.regex);
   // `reserved` holds absolute paths still owned by a canceled render whose processes have not exited yet.
-  while (existsSync(resolve(root, spec.format(version))) || reserved?.has(resolve(root, spec.format(version)))) {
+  const occupied = (file: string) => entries.includes(basename(file)) || existsSync(file) || reserved?.has(file);
+  while (occupied(resolve(root, spec.format(version))) ||
+         occupied(resolve(root, spec.format(version).replace(/\.mp4$/i, ".raw.mp4")))) {
     version += 1;
   }
   return spec.format(version);
@@ -1129,12 +1140,15 @@ export const buildRenderPlan = (opts: {
       (fx && (!hasDrafts || realFx.length > 0) && fx.glow > 0),
   );
   const effectiveBrowsers = engine === "remotion" ? Math.max(1, browsers) : 1;
+  const disabledReason = engine === "unknown" ? UNKNOWN_ENGINE_REASON : scan.previewFile
+    ? `public/${scan.previewFile} is a reduced preview copy. Restore the whole scan before rendering.`
+    : null;
 
   const choices: RenderChoicePlan[] = RENDER_CHOICES.map((id) => {
     const meta = CHOICE_META[id];
     const [width, height] = shapeSize(shape, meta.tier);
     const outputFile = outputFiles[id];
-    const command = buildRenderCommand({
+    const command = disabledReason ? null : buildRenderCommand({
       look: opts.look,
       engine,
       choice: id,
@@ -1191,7 +1205,7 @@ export const buildRenderPlan = (opts: {
   return {
     engine,
     ...(opts.look && { look: opts.look }),
-    disabledReason: engine === "unknown" ? UNKNOWN_ENGINE_REASON : null,
+    disabledReason,
     stale: { ...film.stale },
     machine,
     splatCount: scan.splatCount,

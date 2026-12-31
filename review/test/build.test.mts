@@ -279,6 +279,23 @@ test("an arrow graphic keeps motion.ts in the bundle, across rebuilds", SLOW, as
   assert.equal(after.hash, before.hash);
 });
 
+test("arrow detection reads quoted keys in the exported graphics and ignores sign text", async () => {
+  const { build } = await import("esbuild");
+  const { hasArrowGraphic } = await import("../src/build.mts");
+  const detect = async (item: string) => {
+    const result = await build({
+      stdin: { contents: `const EXAMPLE = [{ kind: "arrow" }]; export const GFX = [${item}];` },
+      bundle: true, write: false, format: "esm", target: "es2022", treeShaking: true, minify: false,
+    });
+    return hasArrowGraphic(result.outputFiles[0].text);
+  };
+  assert.equal(await detect('{"kind":"arrow"}'), true);
+  assert.equal(await detect("{ kind: 'arrow' }"), true);
+  assert.equal(await detect(`{kind: "sign", text: 'kind: "arrow"', subkind: "arrow"}`), false);
+  assert.equal(await detect('{kind: "sign"}'), false);
+  assert.equal(hasArrowGraphic('// kind: "arrow"'), false);
+});
+
 test("the template's EXAMPLE array and the bare word do not count as an arrow", SLOW, async t => {
   const { hasArrowGraphic } = await import("../src/build.mts");
   assert.equal(hasArrowGraphic("items: [{ kind: 'arrow' }]"), true);

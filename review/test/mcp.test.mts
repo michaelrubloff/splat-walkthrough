@@ -14,6 +14,9 @@ import { CHECKOUT_MS, START_HINT, setAnswerTap, startCheckin } from "../mcp/wind
 import { killProcessTreeSync } from "../src/renderRunner.mts";
 import type { ServerOptions } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
+import { captureDirection, sameAnchor } from "../src/page/directionBar.ts";
+import type { FilmDoc } from "../src/film-types.ts";
+import { RADIX_FIXTURE, tempProject, ensureTempNodeModules } from "./helpers.mts";
 import { checkShape } from "./contractShape.mts";
 import { FAKE_JPEG_BASE64, SAMPLE_NOTE, SLOW, WAIT_MS, directorFixture, eventually, fakePageClient, removeTempProject, serve, stopTimeouts, stubPageBuild } from "./helpers.mts";
 
@@ -129,6 +132,7 @@ const TABLE: Record<string, Record<string, boolean>> = {
   history: { readOnlyHint: true },
   active_at: { readOnlyHint: true },
   take_request: { destructiveHint: false },
+  direct_walk: { destructiveHint: false },
   give_back_request: { idempotentHint: true, destructiveHint: false },
   close_request: { idempotentHint: true, destructiveHint: false },
   submit_drafts: { destructiveHint: false },
@@ -231,6 +235,107 @@ test("take_request returns the draft and a still image; taking again is the same
   assert.match(textOf(retry), /already undone/, "a retried undo undoes nothing else");
   assert.equal(readFileSync(blocking, "utf8"), original);
   checkAnswers();
+});
+
+test("direct_walk keeps drafts private, edits a captured frame once, checks rebuild and restores exactly", T, async t => {
+  const dir = await directorFixture();
+  // Use the current grade engine with the one-room fixture's route.
+  for (const file of ["blocking.ts", "gfxItems.ts", "scene.json"]) {
+    writeFileSync(join(dir, "src", file), readFileSync(join(RADIX_FIXTURE, "src", file)));
+  }
+  const w = { dir, ...await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild() }, () => removeTempProject(dir)) };
+  const { call } = await connect(t, w.dir);
+  const read = async () => await (await fetch(w.url + "/api/film")).json() as FilmDoc;
+  const film = await read();
+  const path = join(w.dir, "src/blocking.ts");
+  const original = readFileSync(path, "utf8");
+  const frame = 90;
+  const shot = captureDirection({
+    film, frame, loop: [88, 122], selected: { draftId: 1, t0: 0, t1: 10, label: "Private note" },
+    look: null, point: { u: 1, v: 1, y: 0, world: [1, 0, 1] },
+  }, "test-pick");
+  assert.equal(shot.direction.selection, null);
+  assert.deepEqual(shot.direction.range, [88, 122]);
+  assert.equal(shot.direction.fps, film.timeline.fps);
+  assert.equal(sameAnchor(shot.direction, film), true);
+  assert.equal(sameAnchor(shot.direction, { ...film, walkKey: "changed" }), false);
+  const create = (key: string) => post(w.url, "/api/v1/drafts", { ...shot, key, text: "PRIVATE " + key });
+  await create("one");
+  const r = await create("two");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await create("two")).body.request.id, "d2");
+  assert(!textOf(await call("list_requests")).includes("PRIVATE"));
+  const id = "d2";
+  for (let i = 0; i < 2; ++i) await post(w.url, "/api/v1/requests/submit", { ids: [id] });
+  const picked = JSON.parse((await call("take_request")).content[0].text!).request;
+  assert.equal(picked.id, id);
+  assert.deepEqual(picked.point, shot.point);
+  assert.deepEqual(picked.direction, shot.direction);
+  assert(!textOf(await call("list_requests")).includes("PRIVATE one"));
+  assert.ok((await call("close_request", { id, reply: "Done" })).isError, "cannot close an unverified edit");
+  const outsider = join(w.dir, "src/user-change.ts");
+  writeFileSync(outsider, "// keep this unrelated edit\n");
+  const gaze = { index: 1, offset: 0.1, duration: 4, target: "frame" };
+  assert.ok((await call("direct_walk", { id, gaze: { ...gaze, target: "invented" } })).isError);
+  assert.equal(readFileSync(path, "utf8"), original);
+  const edit = { id, gaze, pace: { waypoint: 1, speed: 0.49 }, warmth: 0.8 };
+  const result = await call("direct_walk", edit);
+  assert.ok(!result.isError, textOf(result));
+  const answer = JSON.parse(textOf(result));
+  assert.equal(answer.cameraChanged, true);
+  assert.equal(answer.warmGrade, true);
+  assert.equal(answer.version, (await read()).sourceVersions?.["src/blocking.ts"]);
+  assert.notDeepEqual((await read()).track.frames[frame].quat, film.track.frames[frame].quat);
+  assert.ok((await call("direct_walk", edit)).isError, "a retry cannot append a second grade");
+  const reply = "Eased the turn. Graded the color. No new light sources.";
+  const closed = await call("close_request", { id, reply });
+  assert.ok(!closed.isError, textOf(closed));
+  assert.equal(JSON.parse(textOf(closed)).request.reply, reply);
+  const top = await newestStep(call);
+  assert.ok(!(await call("undo", { step: top.id })).isError);
+  assert.equal(readFileSync(path, "utf8"), original);
+  assert.equal(readFileSync(outsider, "utf8"), "// keep this unrelated edit\n");
+  const drafts = JSON.parse(textOf(await call("list_requests")));
+  assert.deepEqual(drafts.map((r: { stage: string }) => r.stage), ["draft", "draft"]);
+  await post(w.url, "/api/v1/requests/submit", { ids: [id] });
+  await call("take_request");
+  writeFileSync(path, original + "// another writer\n");
+  const stale = await call("direct_walk", edit);
+  assert.ok(stale.isError);
+  assert.match(textOf(stale), /film changed/);
+  assert.equal(readFileSync(path, "utf8"), original + "// another writer\n");
+  assert.ok(!(await call("give_back_request", { id })).isError);
+  checkAnswers();
+});
+
+test("a legacy project with no grade support rolls back cleanly and accepts a camera-only retry", T, async t => {
+  const dir = tempProject(RADIX_FIXTURE, { name: "direct-legacy" });
+  ensureTempNodeModules(dir);
+  const w = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild() }, () => removeTempProject(dir));
+  const { call } = await connect(t, dir);
+  const film = await (await fetch(w.url + "/api/film")).json() as FilmDoc;
+  const path = join(dir, "src/blocking.ts");
+  const original = readFileSync(path, "utf8");
+  const shot = captureDirection({ film, frame: 90, loop: null, selected: null, look: null, point: null }, "legacy");
+  const id = "d1";
+  await post(w.url, "/api/v1/drafts", { ...shot, text: "Slow it and warm the picture." });
+  await post(w.url, "/api/v1/requests/submit", { ids: [id] });
+  await call("take_request");
+  const pace = { waypoint: 1, speed: 0.53 };
+  const failed = await call("direct_walk", { id, pace, warmth: 0.6 });
+  assert.ok(failed.isError);
+  assert.match(textOf(failed), /reverted.*grade/);
+  assert.equal(readFileSync(path, "utf8"), original);
+  const open = JSON.parse(textOf(await call("list_requests")))[0];
+  assert.equal(open.stage, "taken");
+  assert.equal(open.change, undefined);
+  const retry = await call("direct_walk", { id, pace });
+  assert.ok(!retry.isError, textOf(retry));
+  assert.equal(JSON.parse(textOf(retry)).warmGrade, false);
+  assert.ok(!(await call("undo", { step: JSON.parse(textOf(retry)).step })).isError);
+  assert.equal(readFileSync(path, "utf8"), original);
+  assert.equal(JSON.parse(textOf(await call("list_requests")))[0].change, undefined);
+  assert.ok(!(await call("give_back_request", { id })).isError);
 });
 
 test("give_back_request returns a taken request; with no page open the take still succeeds, without an image", T, async (t) => {
@@ -647,7 +752,7 @@ test("with the window stopped, reads come from files and say so; every edit and 
   const hint = START_HINT;
   // the hint names this skill's own review.mts by its full path, so it works from any folder
   const cli = join(import.meta.dirname, "..", "review.mts").replaceAll("\\", "/");
-  assert.ok(hint === `window not running: start it with node ${cli} <project>` || hint === `window not running: start it with node "${cli}" <project>`, hint);
+  assert.ok(hint === `window not running: start it with node ${cli} timeline <project>` || hint === `window not running: start it with node "${cli}" timeline <project>`, hint);
   assert.ok(existsSync(cli));
   const before = readFileSync(join(w.dir, "src", "blocking.ts"));
   const attempts: [string, Record<string, unknown>][] = [

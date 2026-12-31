@@ -1,7 +1,8 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import type { FilmDoc } from "../film-types.ts";
-import { lookPreview, shownFilm } from "./lookPreview.ts";
-import { hasFilmKeys } from "./liveValues.ts";
+import { lookPreview, shownFilm, shownIndex } from "./lookPreview.ts";
+import { hasFilmKeys, setItemValue } from "./liveValues.ts";
+import type { OwnChain, Versions } from "./inspectorView.ts";
 import { previewFilm, readStoredSize, storeSize, windowSizePx, type WindowSize } from "./previewShape.ts";
 import type { View } from "./view.ts";
 
@@ -40,6 +41,25 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
   let shape = project.track.shape ?? "16:9";
   const look = lookPreview();
   let preview = project;
+  // A successful slider write can precede the exported film by several look switches.
+  // Patch only the displayed items, never the film used for future writes or a saved look.
+  const releases = new Map<string, {
+    index: number; key: string; value: number | number[]; waiting: (doc: FilmDoc) => boolean;
+  }>();
+  const withReleases = (shown: FilmDoc) => {
+    const fx = shown.track.fx;
+    let items: NonNullable<typeof fx>["items"] | undefined;
+    for (const [name, edit] of releases) {
+      if (!edit.waiting(project)) { releases.delete(name); continue; }
+      const i = shownIndex(project, look.id, edit.index);
+      if (i === undefined || !fx?.items[i]) continue;
+      items ??= fx.items.slice();
+      if (items[i] === fx.items[i]) items[i] = structuredClone(items[i]);
+      setItemValue(items[i], edit.key, edit.value);
+    }
+    return fx && items ? { ...shown, track: { ...shown.track, fx: { ...fx, items } } } : shown;
+  };
+  const current = () => previewFilm(withReleases(shownFilm(project, look.id)), shape);
   let busy = false;
   let pending = Promise.resolve();
   const disabled = () => busy || o.unavailable() || !o.view()?.resize;
@@ -56,7 +76,7 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
   const choose = (nextShape: Shape, nextSize: WindowSize) => change(async () => {
     if (nextSize === size && nextShape === shape) return;
     const view = o.view()!;
-    const next = previewFilm(shownFilm(project, look.id), nextShape);
+    const next = previewFilm(withReleases(shownFilm(project, look.id)), nextShape);
     const previousSize = size;
     if (view.hasGraphics) {
       // The mount reads the active preview and may fall back from 4K to 1080p.
@@ -86,7 +106,29 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
     get film() { return preview; },
     get look() { return look.id; },
     incoming: look.incoming,
-    setLook: (id: string | null) => preview = previewFilm(look.select(project, id), shape),
+    setLook: (id: string | null) => preview = previewFilm(withReleases(look.select(project, id)), shape),
+    releaseValue(base: FilmDoc, chain: OwnChain, index: number, key: string, value: number | number[]) {
+      // An earlier save can arrive after the next release. Keep this edit only over its
+      // known predecessors. On older servers the original document is the only safe match.
+      const saved = chain?.writes.at(-1);
+      const name = JSON.stringify([index, key]);
+      const matches = (doc: FilmDoc, v: Versions) =>
+        (Object.keys(v) as (keyof Versions)[]).every(k => v[k] === doc.sourceVersions?.[k]);
+      const waiting = (doc: FilmDoc) => {
+        if (!doc.sourceVersions || !chain || !saved) return doc === base;
+        return !matches(doc, saved) && (matches(doc, chain.from) || chain.writes.some(v => matches(doc, v)));
+      };
+      // A second write can restore the original bytes before either export arrives.
+      if (saved && matches(project, saved) && releases.delete(name)) preview = current();
+      if (!waiting(project)) return false;
+      releases.set(name, { index, key, value, waiting });
+      preview = current();
+      return true;
+    },
+    clearReleases() {
+      releases.clear();
+      preview = current();
+    },
     get projectShape() { return project.track.shape ?? "16:9"; },
     get previewing() { return shape !== this.projectShape; },
     get message() { return this.previewing ? `Previewing ${shape}. The project is ${this.projectShape}.` : ""; },
@@ -110,7 +152,7 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
     useShape: () => change(async () => {
       if (shape === (project.track.shape ?? "16:9")) return;
       project = await o.save(shape);
-      preview = look.update(project);
+      preview = withReleases(look.update(project));
       o.view()?.setFilm(preview);
       o.saved(project);
     }),
@@ -118,7 +160,7 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
       const previousShape = project.track.shape ?? "16:9";
       if (shape === previousShape) shape = next.track.shape ?? "16:9";
       project = next;
-      preview = previewFilm(look.update(project), shape);
+      preview = previewFilm(withReleases(look.update(project)), shape);
       if (previousShape !== (project.track.shape ?? "16:9")) o.changed();
       return preview;
     },

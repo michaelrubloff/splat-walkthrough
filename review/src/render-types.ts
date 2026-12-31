@@ -82,6 +82,7 @@ export type RenderState =
   | { status: "idle"; warning?: string }
   | {
       status: "running";
+      warning?: string;
       choice: RenderChoiceId;
       label: string;
       engine: EngineKind;

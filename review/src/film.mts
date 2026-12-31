@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
@@ -276,26 +275,6 @@ export const detectBackgroundSupport = (root: string): { sky: boolean; backgroun
   return { sky, background };
 };
 
-let threeFallbackRegistered = false;
-
-const ensureThreeFallback = (): void => {
-  if (threeFallbackRegistered) return;
-  threeFallbackRegistered = true;
-  if (typeof registerHooks !== "function") return;
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      try {
-        return nextResolve(specifier, context);
-      } catch (err) {
-        if (specifier === "three" || specifier.startsWith("three/")) {
-          return nextResolve(specifier, { ...context, parentURL: import.meta.url });
-        }
-        throw err;
-      }
-    },
-  });
-};
-
 /**
  * Would the project's own engine take this effect cue? A project whose engine has no `resolve` can't say: it is
  * taken, and shows a marker. Runs in a child process (it imports the project's modules).
@@ -304,7 +283,7 @@ export const checkDraftCue = async (
   projectDir: string,
   cue: Record<string, unknown>,
 ): Promise<{ ok: true } | { ok: false; reason: string }> => {
-  ensureThreeFallback();
+  await import("./threeFallback.mts");
   const root = resolve(projectDir);
   if (!existsSync(resolve(root, "src", "fxState.ts"))) return { ok: true };
   const fxState = (await import(fileUrl(root, "src/fxState.ts"))) as FxStateModule;
@@ -322,7 +301,7 @@ export const checkDraftCue = async (
  * Call at most once per Node process (ES modules are cached by URL).
  */
 export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
-  ensureThreeFallback();
+  await import("./threeFallback.mts");
   const root = resolve(projectDir);
   // The versions of the film files this export is built from, read first: a file changed meanwhile only makes them older.
   // A film file linked from outside the project has no version (the edit routes refuse it): the field is then left out,
@@ -515,7 +494,8 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
         ...(result.fx ?? fxDef!), items: [...(result.fx?.items ?? []), ...draftItems],
       };
       looks.push({ id, name, note, cues, background, report, engines, fx, fxWindows: fx?.items.map(trackMod.fxWindow!),
-        fxKey: fxKeyOf({ ...track, fx }), repaintKey: null, problem: null });
+        fxKey: fxKeyOf({ ...track, fx, repaint: result.repaint }),
+        repaintKey: result.repaintKey ?? null, ...(result.repaint && { repaint: result.repaint }), problem: null });
     } catch (error) {
       looks.push({ id, name: id, cues: [], background: null, report: [], fxKey: "", repaintKey: null,
         problem: error instanceof Error ? error.message : String(error) });
@@ -810,7 +790,8 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 const hashKey = (track: FilmDoc["track"], fx: unknown, reviewKey: unknown): string =>
-  hash([track.scene, track.camera, track.size, track.film ?? null, fx ?? null, reviewKey ?? null]);
+  hash([track.scene, track.camera, track.size, track.film ?? null, fx ?? null, reviewKey ?? null,
+    ...(track.repaint ? [track.repaint] : [])]);
 
 export const viewKeyOf = (track: FilmDoc["track"]): string =>
   hash([track.camera, track.size, track.lensMode ?? null, track.lensFov ?? null, track.shape ?? null]);
@@ -819,7 +800,7 @@ export const walkKeyOf = (track: FilmDoc["track"]): string =>
   hash([track.fps, track.frames.length, track.frames.map(f => [f.pos, f.quat])]);
 
 export const sceneKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string =>
-  hash([track.scene, track.film ?? null, reviewKey ?? null]);
+  hash([track.scene, track.film ?? null, reviewKey ?? null, ...(track.repaint ? [track.repaint] : [])]);
 
 /** Everything the page was built from: a change means the page must reload. */
 export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => hashKey(track, track.fx, reviewKey);
@@ -858,14 +839,15 @@ export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): strin
 
 export const fxKeyOf = (track: FilmDoc["track"]): string => {
   const fx = compiledFx(track.fx);
-  if (!fx) return hash(null);
+  const keyed = (value: unknown) => hash(track.repaint ? [value, track.repaint] : value);
+  if (!fx) return keyed(null);
   // The first draft starts with FX_LOOK, whereas the project's FX puts items first.
   const { items: rawItems, ...look } = fx;
   const items = rawItems.map(item => {
     const { draft, draftId, ...effect } = item as typeof item & { draft?: boolean; draftId?: number };
     return effect;
   });
-  return hash({ items, ...look });
+  return keyed({ items, ...look });
 };
 
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import type { FilmDoc } from "../src/film-types.ts";
 import { loadRenderHistory } from "../src/renderPlan.mts";
-import { createRenderRunner, GPU_SAMPLE_INTERVAL_MS } from "../src/renderRunner.mts";
+import { createRenderRunner, GPU_SAMPLE_INTERVAL_MS, guardedRender } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderState } from "../src/render-types.ts";
 import { eventually } from "./helpers.mts";
 
@@ -110,6 +110,49 @@ const MACHINE: MachineFacts = {
 
 test("GPU_SAMPLE_INTERVAL_MS defaults to 500 ms", () => {
   assert.equal(GPU_SAMPLE_INTERVAL_MS, 500);
+});
+
+test("Review refuses another live reservation and starts once released", { timeout: 50_000 }, t => {
+  const root = mkdtempSync(join(tmpdir(), "private queue "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lock = join(root, "gpu", "lock.json");
+  const python = process.platform === "win32" ? "python" : "python3";
+  const env = { ...process.env, SPLAT_GPU_LOCK: lock, SPLAT_GPU_MIN_FREE_MIB: "0" };
+  const [exe, ...args] = guardedRender(python, root, process.execPath,
+    ["-e", "console.log(process.argv[1])", "two words"], join(root, "output.mp4"));
+  assert.ok(args.includes("--warn-low-memory"));
+  const call = () => spawnSync(exe, args, { env, encoding: "utf8", timeout: 15000, windowsHide: true });
+  mkdirSync(join(root, "gpu"));
+  writeFileSync(lock, JSON.stringify({ name: "another render", pid: process.pid, processStart: "unknown", token: "busy" }));
+  const refused = call();
+  assert.equal(refused.status, 75, refused.stderr);
+  assert.match(refused.stderr, /GPU is in use by another render/);
+  rmSync(lock);
+  const accepted = call();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(accepted.stdout.trim().split(/\r?\n/), ["[gpulock] output reserved", "two words"]);
+  writeFileSync(join(root, "output.raw.mp4"), "prior bytes");
+  assert.equal(call().status, 75);
+});
+
+test("a forced start rechecks a substituted preview copy and reports why it refused", async t => {
+  const { dir, film } = makeProject();
+  const runner = createRenderRunner(dir, () => {}, {
+    getMachineFacts: async () => MACHINE,
+    sampleGpuUsedMiB: async () => null,
+    spawn: () => assert.fail("a preview copy cannot start the renderer"),
+  });
+  t.after(async () => { await runner.close(); rmSync(resolve(dir, ".."), { recursive: true, force: true }); });
+  assert.equal((await runner.plan(film)).disabledReason, null);
+  writeFileSync(join(dir, "public/scene.ply"), [
+    "ply", "format binary_little_endian 1.0", "comment splat-walkthrough preview copy, not for final renders",
+    "element vertex 20", "end_header", "",
+  ].join("\n"));
+  const result = await runner.start(film, "final", true);
+  assert.ok(!result.ok);
+  assert.equal(result.status, 400);
+  assert.match(result.error, /scene\.ply.*reduced preview copy/i);
+  assert.equal(result.error, (await runner.plan(film)).disabledReason);
 });
 
 test("GPU memory sampler skips ticks while a previous sample is in flight and resumes after errors", { timeout: 15_000 }, async (t) => {
@@ -214,6 +257,32 @@ test("GPU memory sampler skips ticks while a previous sample is in flight and re
     const done = states.find((s) => s.status === "done");
     assert.ok(done && done.status === "done");
     assert.equal(done.peakGpuMemoryMiB, 3200);
+});
+
+test("low memory reaches the panel before progress and survives a long log and failure", { timeout: 15_000 }, async t => {
+  const { dir, film } = makeProject();
+  const states: RenderState[] = [];
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  const runner = createRenderRunner(dir, state => states.push(state), {
+    spawn: () => child as unknown as ChildProcess,
+    killProcessTree: async () => { child.emit("close", 1); },
+    getMachineFacts: async () => MACHINE, sampleGpuUsedMiB: async () => null,
+  });
+  t.after(async () => { await runner.close(); rmSync(resolve(dir, ".."), { recursive: true, force: true }); });
+  assert.ok((await runner.start(film, "preview", false)).ok);
+  const warning = "Low graphics memory. 3,100 MiB free and this scan may need about 6,200 MiB.";
+  child.stdout.write("[gpulock] warn");
+  child.stdout.write("ing " + warning + "\r\n[gpulock] output reserved\n");
+  const panel = states.at(-1);
+  assert.ok(panel?.status === "running" && panel.warning === warning && panel.frame === 0);
+  child.stdout.write("log\n".repeat(30) + "Rendered 10/300\n");
+  const running = runner.state();
+  assert.ok(running.status === "running" && running.frame === 10 && running.warning === warning);
+  child.emit("close", 7);
+  const failed = runner.state();
+  assert.ok(failed.status === "failed");
+  assert.equal(failed.message, "Render exited with code 7. " + warning);
+  assert.doesNotMatch(failed.lastLines.join(" "), /gpulock|Low graphics memory/);
 });
 
 const lookFilm = (film: FilmDoc): FilmDoc => ({ ...film, looks: [{ id: "blue", name: "Blue", cues: [], background: null,

@@ -61,6 +61,13 @@ export const fetchRequests = async (stage?: Stage): Promise<Request[]> => {
   return data.requests;
 };
 
+export const fetchCompletedDirections = async (): Promise<Request[]> => {
+  const data = await v1Json<{ requests: Request[] }>(
+    "api/v1/requests?status=done", { cache: "no-store" }, "Could not load replies",
+  );
+  return data.requests.filter(r => !!r.direction);
+};
+
 export const createDraft = async (draft: NewDraft): Promise<Request> => {
   const data = await postJson<{ request: Request }>("api/v1/drafts", draft, "Could not create draft");
   return data.request;

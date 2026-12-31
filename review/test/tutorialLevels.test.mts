@@ -21,14 +21,16 @@ const put = (root: string, file: string, text: string) => {
   writeFileSync(join(root, file), text);
 };
 
-test("the level list reads, in order, and never offers a held or missing level", SLOW, () => {
+test("the approved lessons are available in order, with unfinished levels left closed", SLOW, () => {
   const { scan, levels } = readLevels();
   assert.deepEqual(levels.map(l => l.id), ["start", "clouds", "repaint", "snow", "night"]);
   assert.equal(scan.splats, 10_911_308);
   assert.match(scan.license, /CC BY-NC/);
   assert.match(scan.page, /^https:\/\/superspl\.at\//);
   const state = Object.fromEntries(levels.map(l => [l.id, levelState(l)]));
-  for (const id of ["repaint", "night"]) assert.notEqual(state[id], "ready");
+  assert.deepEqual(state, {
+    start: "ready", clouds: "needs-update", repaint: "needs-update", snow: "ready", night: "ready",
+  });
 });
 
 test("a mistake in the level list is refused by name", SLOW, t => {

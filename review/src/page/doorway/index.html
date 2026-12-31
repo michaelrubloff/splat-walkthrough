@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Doorway · Review</title>
+<link rel="stylesheet" href="doorway.css">
+</head>
+<body>
+<header><a href="/" class="back">← Review</a><b>Doorway</b><span id="route"></span><small id="gpu">Local preview</small></header>
+<main>
+<aside class="library">
+  <h1>Presets</h1>
+  <div id="starters"></div>
+  <div class="row"><h2>My presets</h2><button id="import">Import</button><input id="file" hidden type="file" accept=".json,application/json"></div>
+  <div id="saved"></div>
+  <form id="save"><label for="name">Preset name</label><input type="text" id="name" placeholder="My doorway" maxlength="48" required>
+    <div class="row"><button class="primary">Save here</button><button type="button" id="export">Export JSON</button></div>
+  </form>
+  <p id="notice" role="status">Saved in this browser at this address. Export a copy to reuse in another session.</p>
+</aside>
+<section class="viewer">
+  <div class="stage">
+    <div id="picture"></div>
+    <p id="loading" role="status">Opening the walk…</p>
+    <div class="stamp" id="phase"></div>
+  </div>
+  <div class="deck">
+    <div id="jumps"></div>
+    <div class="transport"><button id="play" aria-label="Play" disabled>▶</button><output id="time">0.00 s</output><input type="range" id="seek" aria-label="Preview frame" min="0" value="0" step="1"><span id="frame"></span></div>
+  </div>
+</section>
+<aside class="inspector">
+  <div class="row"><h1>Adjust</h1><button id="reset">Reset</button></div>
+  <nav aria-label="Controls" id="tabs"></nav>
+  <section id="controls"></section>
+  <p id="problem" role="alert" hidden></p>
+  <div class="note"><strong>Preview only</strong><p id="scope">The film stays unchanged. Camera edits reuse the walk’s focus until the shot is rebuilt.</p></div>
+</aside>
+</main>
+<script src="doorway.js"></script>
+</body></html>

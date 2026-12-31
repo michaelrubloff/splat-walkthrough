@@ -377,6 +377,9 @@
               ],
               "speed": 1.5
             },
+            "$optional": ["direction", "change"],
+            "direction": {"$any": "Captured frame context and source versions"},
+            "change": {"$any": "Provisional edit version and undo step"},
             "reply": {
               "$nullable": "Added a dissolve at 2 s."
             }
@@ -465,11 +468,37 @@
             ],
             "speed": 1.5
           },
+          "$optional": ["direction", "change"],
+          "direction": {"$any": "Captured frame context and source versions"},
+          "change": {"$any": "Provisional edit version and undo step"},
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }
         },
         "context": {
+          "$optional": ["studio"],
+          "studio": {
+            "$optional": ["lock", "unavailable", "sources"],
+            "versions": [{"id": "cut-id", "name": "Earlier turn"}],
+            "lock": {"$nullable": {"lo": 0, "hi": 149}},
+            "unavailable": true,
+            "frame": 326,
+            "range": {"$nullable": [300, 449]},
+            "pin": {"$nullable": [2.4, 1.38, -1.94]},
+            "fps": 30,
+            "frames": 450,
+            "cues": [{"row": "looks", "label": "panel", "t0": 10, "t1": 14}],
+            "subjects": [{"name": "panel", "x": 2.4, "y": 1.38, "z": -1.94}],
+            "sources": {"$any": "Film paths mapped to source versions"},
+            "engine": "remotion",
+            "move": "walk",
+            "checks": {
+              "focus": {"$nullable": "stale"},
+              "exposure": {"$nullable": "stale"},
+              "sound": {"$nullable": "stale"}
+            },
+            "walkKey": "key"
+          },
           "activeNow": {
             "walk": {
               "$nullable": "walk 1.50 m/s"
@@ -594,6 +623,9 @@
               ],
               "speed": 1.5
             },
+            "$optional": ["direction", "change"],
+            "direction": {"$any": "Captured frame context and source versions"},
+            "change": {"$any": "Provisional edit version and undo step"},
             "reply": {
               "$nullable": "Added a dissolve at 2 s."
             }
@@ -710,6 +742,9 @@
             ],
             "speed": 1.5
           },
+          "$optional": ["direction", "change"],
+          "direction": {"$any": "Captured frame context and source versions"},
+          "change": {"$any": "Provisional edit version and undo step"},
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }
@@ -827,11 +862,37 @@
             ],
             "speed": 1.5
           },
+          "$optional": ["direction", "change"],
+          "direction": {"$any": "Captured frame context and source versions"},
+          "change": {"$any": "Provisional edit version and undo step"},
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }
         },
         "context": {
+          "$optional": ["studio"],
+          "studio": {
+            "$optional": ["lock", "unavailable", "sources"],
+            "versions": [{"id": "cut-id", "name": "Earlier turn"}],
+            "lock": {"$nullable": {"lo": 0, "hi": 149}},
+            "unavailable": true,
+            "frame": 326,
+            "range": {"$nullable": [300, 449]},
+            "pin": {"$nullable": [2.4, 1.38, -1.94]},
+            "fps": 30,
+            "frames": 450,
+            "cues": [{"row": "looks", "label": "panel", "t0": 10, "t1": 14}],
+            "subjects": [{"name": "panel", "x": 2.4, "y": 1.38, "z": -1.94}],
+            "sources": {"$any": "Film paths mapped to source versions"},
+            "engine": "remotion",
+            "move": "walk",
+            "checks": {
+              "focus": {"$nullable": "stale"},
+              "exposure": {"$nullable": "stale"},
+              "sound": {"$nullable": "stale"}
+            },
+            "walkKey": "key"
+          },
           "activeNow": {
             "walk": {
               "$nullable": "walk 1.50 m/s"
@@ -975,6 +1036,9 @@
             ],
             "speed": 1.5
           },
+          "$optional": ["direction", "change"],
+          "direction": {"$any": "Captured frame context and source versions"},
+          "change": {"$any": "Provisional edit version and undo step"},
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }
@@ -1017,6 +1081,25 @@
           }
         }
       ]
+    },
+    "POST /api/v1/requests/:id/direct": {
+      "request": {
+        "caller": "agent-1",
+        "edit": {
+          "$optional": ["pace", "gaze", "warmth"],
+          "pace": { "waypoint": 1, "speed": 0.5 },
+          "gaze": { "$optional": ["target"], "index": 1, "offset": 0.25, "duration": 5.7, "target": "wall_panel" },
+          "warmth": 0.8
+        }
+      },
+      "status": 200,
+      "answer": {
+        "step": 4, "version": "hash", "frame": 326, "cameraChanged": true, "warmGrade": true, "duration": 15,
+        "stale": {
+          "focus": { "$nullable": "recheck" }, "sound": { "$nullable": "recheck" }, "exposure": { "$nullable": "recheck" }
+        }
+      },
+      "errors": []
     },
     "POST /api/v1/requests/:id/close": {
       "request": {
@@ -1093,6 +1176,9 @@
             ],
             "speed": 1.5
           },
+          "$optional": ["direction", "change"],
+          "direction": {"$any": "Captured frame context and source versions"},
+          "change": {"$any": "Provisional edit version and undo step"},
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }
@@ -1159,7 +1245,9 @@
     "POST /api/v1/drafts": {
       "request": {
         "key": "drop-1",
+        "direction": {"$any": "Captured frame context and source versions"},
         "$optional": [
+          "direction",
           "key"
         ],
         "item": {
@@ -1296,6 +1384,9 @@
             ],
             "speed": 1.5
           },
+          "$optional": ["direction", "change"],
+          "direction": {"$any": "Captured frame context and source versions"},
+          "change": {"$any": "Provisional edit version and undo step"},
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }
@@ -1334,7 +1425,9 @@
     },
     "PATCH /api/v1/drafts/:id": {
       "request": {
+        "direction": {"$any": "Replacement frame context after explicitly changing the anchor"},
         "$optional": [
+          "direction",
           "item",
           "cue",
           "text",
@@ -1479,6 +1572,9 @@
             ],
             "speed": 1.5
           },
+          "$optional": ["direction", "change"],
+          "direction": {"$any": "Captured frame context and source versions"},
+          "change": {"$any": "Provisional edit version and undo step"},
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }

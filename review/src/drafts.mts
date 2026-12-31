@@ -1,5 +1,6 @@
 import type { JsonValue } from "./filmEdit-types.ts";
 import type { Note, Stage } from "./notesFormat.ts";
+import { z } from "zod";
 import {
   checkActive,
   checkPoint,
@@ -10,6 +11,26 @@ import {
 } from "./reviewStore.mts";
 
 export type { Stage };
+
+// Capture the film on screen when writing starts. Later exports must not quietly
+// substitute another scene, another walk or a newer source for this frame.
+const digest = z.string().regex(/^([a-f0-9]{64})?$/);
+const directionSchema = z.object({
+  fps: z.number().positive(),
+  range: z.tuple([z.int().nonnegative(), z.int().nonnegative()]).nullable(),
+  selection: z.string().max(256).nullable(),
+  look: z.string().max(256).nullable(),
+  looking: z.object({ yawDeg: z.number(), pitchDeg: z.number(), target: z.string().nullable() }),
+  sourceVersions: z.object({
+    "src/blocking.ts": digest.optional(), "src/scene.json": digest.optional(), "src/gfxItems.ts": digest.optional(),
+  }),
+  walkKey: digest, sceneKey: digest,
+  scanStamps: z.record(z.string(), z.string().max(128)),
+});
+export type Direction = z.infer<typeof directionSchema>;
+export type DirectionChange = {
+  version: string; step: number; beforePose: string; camera: boolean; grade: boolean;
+};
 
 export type Draft = {
   id: number;
@@ -32,13 +53,15 @@ export type Draft = {
   point: Note["point"]; // clicked point; null until picked
   active: Note["active"]; // what was active at the drop
   key?: string; // the client's own key for this drop: the same key again is the same draft
+  direction?: Direction;
+  change?: DirectionChange; // written only by the server after a directed edit
 };
 
-export type NewDraft = Omit<Draft, "id" | "made" | "status" | "stage" | "takenBy" | "takenAt" | "takenFrom" | "reply">;
+export type NewDraft = Omit<Draft, "id" | "made" | "status" | "stage" | "takenBy" | "takenAt" | "takenFrom" | "reply" | "change">;
 const MAX_DRAFT_KEY_LEN = 100;
 
 export type DraftPatch = Partial<
-  Pick<Draft, "item" | "cue" | "text" | "t" | "frame" | "anchor" | "where" | "point" | "active">
+  Pick<Draft, "item" | "cue" | "text" | "t" | "frame" | "anchor" | "where" | "point" | "active" | "direction">
 >;
 
 const MAX_DRAFT_TEXT_LEN = 4000;
@@ -124,6 +147,7 @@ export const checkNewDraft = (raw: unknown): NewDraft => {
   }
   return {
     ...(raw.key !== undefined ? { key: raw.key } : {}),
+    ...(raw.direction === undefined ? {} : { direction: directionSchema.parse(raw.direction) }),
     item: checkItem(raw.item),
     cue: checkCue(raw.cue),
     text: raw.text,
@@ -165,6 +189,8 @@ export const checkDraftPatch = (raw: unknown): DraftPatch => {
       patch.point = checkPoint(raw.point, "draft");
     } else if (key === "active") {
       patch.active = checkActive(raw.active, "draft");
+    } else if (key === "direction") {
+      patch.direction = directionSchema.parse(raw.direction);
     } else {
       throw new Error(`unknown patch field: ${key}`);
     }
@@ -236,6 +262,7 @@ export const updateDraft = (projectDir: string, id: number, patch: DraftPatch): 
       ...(copy.where !== undefined ? { where: copy.where } : {}),
       ...(copy.point !== undefined ? { point: copy.point } : {}),
       ...(copy.active !== undefined ? { active: copy.active } : {}),
+      ...(copy.direction !== undefined ? { direction: copy.direction } : {}),
     };
     doc.items[idx] = updated;
     return { save: true, value: updated };

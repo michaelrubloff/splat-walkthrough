@@ -24,6 +24,7 @@ const usage = (): never => {
   console.error(
     [
       "usage:",
+      "  node review/review.mts timeline [project] [--no-open]",
       "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open] [--no-scan-cache]",
       "  node review/review.mts compare [project] [--port <n>] [--no-open]",
       "  node review/review.mts export [project] [--out <file>]",
@@ -300,6 +301,14 @@ const runNotes = async (rest: string[]): Promise<void> => {
   console.log(formatNotes(notes, filmInfo, { all }));
 };
 
+const runTimeline = async (rest: string[]): Promise<void> => {
+  const paths = rest.filter(arg => arg !== "--no-open");
+  if (paths.length > 1 || paths[0]?.startsWith("-")) usage();
+  const { launchTimeline } = await import("./src/timelineLaunch.mts");
+  const open = rest.includes("--no-open") ? undefined : (await import("./src/server.mts")).openBrowser;
+  console.log(await launchTimeline(paths[0] ?? process.cwd(), open));
+};
+
 const runServe = async (rest: string[]): Promise<void> => {
   let projectDir: string | undefined;
   let port: number | undefined;
@@ -367,7 +376,8 @@ const runServe = async (rest: string[]): Promise<void> => {
       return;
     }
   }
-  const server = await startServer({ projectDir: target, port, res, open: open && !compare, scanCache });
+  const background = cmd === "timeline-worker" ? { onIdle: () => shutdown(0) } : undefined;
+  const server = await startServer({ projectDir: target, port, res, open: open && !compare, scanCache, background });
   if (compare && open) openBrowser(server.url + "/compare");
   console.log(server.url + (compare ? "/compare" : ""));
 
@@ -389,11 +399,22 @@ const runServe = async (rest: string[]): Promise<void> => {
     console.error(reason instanceof Error ? (reason.stack ?? reason.message) : String(reason));
     shutdown(1);
   });
+  if (background) {
+    if (!process.connected) shutdown(1);
+    else process.send!({ port: Number(new URL(server.url).port) }, (err: Error | null) => {
+      if (err) shutdown(1);
+    });
+  }
 };
 
 try {
   if (cmd === "standby") {
     await runStandby();
+  } else if (cmd === "timeline") {
+    await runTimeline(args.slice(1));
+  } else if (cmd === "timeline-worker") {
+    if (!process.send || args.length !== 2) throw new Error("timeline-worker requires the timeline launcher");
+    await runServe([args[1], "--no-open", "--port", "0"]);
   } else if (cmd === "export") {
     await runExport(args.slice(1));
   } else if (cmd === "pack") {
@@ -410,10 +431,12 @@ try {
     await runServe(args);
   }
 } catch (err) {
-  if (cmd === "exchange") {
+  if (cmd === "timeline-worker" && process.connected) {
+    await new Promise<void>(done => process.send!({ error: err instanceof Error ? err.message : String(err) }, () => done()));
+  } else if (cmd === "exchange") {
     const { oneLineError } = await import("./src/watch.mts");
     console.error(`exchange: ${oneLineError(err)}`);
-  } else if (cmd === "notes" || cmd === "pack") {
+  } else if (cmd === "notes" || cmd === "pack" || cmd === "timeline") {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`${cmd}: ${msg.split(/\r?\n/)[0]}`);
   } else if (["EADDRINUSE", "WINDOW_OPEN"].includes((err as NodeJS.ErrnoException | null)?.code ?? "")) {

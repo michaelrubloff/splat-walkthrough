@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Repaint · Review</title>
+<link rel="stylesheet" href="repaint.css">
+</head>
+<body>
+<header>
+  <a href="/" id="back">← Review</a><strong>Repaint</strong><small>Local draft</small>
+  <button id="open">Open study</button><input id="file" type="file" accept=".repaint,application/json" hidden>
+  <button id="export" hidden>Save study</button>
+</header>
+<main>
+<div id="notice" role="status" aria-live="polite"></div>
+<section id="welcome">
+  <p class="eyebrow">Object inventory</p>
+  <h1>Try a new finish.</h1>
+  <p>Open a local <b>.repaint</b> study, choose an object by name or click, and check its edges from several angles. Edits live in this tab. Save a look to use it again.</p>
+  <button id="choose" class="primary">Choose a study</button>
+  <h2>Build one from the project folder</h2>
+  <p>Use the object IDs returned by the inventory. Replace <b>column</b> with your own ID and choose a new output file.</p>
+  <pre>python -I tools/objects.py list
+python -I tools/objects_repaint.py column --out finish.repaint</pre>
+  <p class="hint">The study contains fixed survey views and their visible selection layers. It never writes colors back to a scan.</p>
+</section>
+<section id="editor" hidden>
+  <article>
+    <div class="bar">
+      <div><div class="eyebrow" id="place"></div><h1 id="subject"></h1></div>
+      <div id="modes" aria-label="Preview mode" role="group">
+        <button data-mode="original">Original</button><button data-mode="selection">Mask</button><button data-mode="paint">Paint</button><button data-mode="check">Check</button>
+      </div>
+    </div>
+    <button id="picture" title="Click the object to paint it" aria-label="Paint the visible object">
+      <canvas id="view" width="800" height="600"></canvas>
+    </button>
+    <div class="bar angle">
+      <button id="prev" aria-label="Previous angle">←</button>
+      <label>View <select id="angle"></select></label><span id="count"></span>
+      <button id="next" aria-label="Next angle">→</button>
+    </div>
+    <p class="hint" id="explain"></p>
+    <div id="details" hidden>
+      <canvas id="detail" width="288" height="144" aria-label="Largest remaining color patch"></canvas>
+      <div><h2 id="issue"></h2><p id="finding"></p></div>
+    </div>
+  </article>
+  <aside>
+    <h2>Choose an object</h2>
+    <form id="search"><input id="query" type="search" aria-label="Object name or keyword" placeholder="Name or keyword" maxlength="100" required><button>Find</button></form>
+    <label class="sr" for="objects">Objects</label><select id="objects"></select>
+    <div class="line"><h2>Finish</h2><button id="reset">Reset</button></div>
+    <div class="palette"><input id="color" type="color" aria-label="Paint hue"><div id="swatches"></div></div>
+    <div id="knobs"></div>
+    <div class="actions"><button id="save" class="primary">Save look</button><button id="restore">Load look</button>
+      <input id="lookFile" type="file" accept=".json" hidden></div>
+    <button id="audit">Check all angles</button><div id="findings" aria-live="polite"></div>
+    <p class="hint">Check finds possible remnants of the old color. Save look keeps a preset for this mask. For moving shots use objects_repaint.py with --finish and the same protections. Edge cleanup affects this preview only.</p>
+  </aside>
+</section>
+<footer>Fixed survey angles · Draft selections · Local preview only</footer>
+</main>
+<script src="repaint.js"></script>
+</body>
+</html>

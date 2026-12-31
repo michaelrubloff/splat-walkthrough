@@ -878,7 +878,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       body.appendChild(errBanner);
     }
 
-    if (renderState.status === "idle" && renderState.warning) {
+    if ((renderState.status === "idle" || renderState.status === "running") && renderState.warning) {
       const warnBanner = document.createElement("div");
       warnBanner.className = "render-stale";
       warnBanner.setAttribute("role", "alert");

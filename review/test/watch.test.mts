@@ -310,6 +310,30 @@ test("buildNow absorbs the matching drafts notification and still builds an outs
   await eventually("a build of the outside write", () => builds === 2);
 });
 
+test("a typed direction emits requests only while a Library draft rebuilds the film", TEST_TIMEOUT, async t => {
+  const dir = tempProject(TEST_PROJECT, { name: "direction-watch" });
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+  let builds = 0, changes = 0;
+  const watcher = watchProject(dir, {
+    rebuild: async () => emptyBundle(String(++builds)),
+    dispose: async () => {},
+  }, ev => { if (ev.type === "requests") changes++; },
+  { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+  t.after(() => { watcher.close(); cleanupTempProject(dir); });
+  const save = (item: unknown) => writeFileSync(join(dir, "review/drafts.json"), JSON.stringify({
+    format: "splat-walkthrough-drafts", version: 1, drafts: [{ id: 1, status: "open", item }],
+  }));
+  save(null);
+  await eventually("text notification", () => changes > 0);
+  await sleep(500);
+  assert.equal(builds, 0);
+  save({ group: "Graphics", id: "label" });
+  await eventually("Library preview", () => builds === 1);
+  save(null);
+  await eventually("Library preview removed", () => builds === 2);
+});
+
 test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
   const dir = tempProject(TEST_PROJECT, { name: "watch-timing" });
   const events: ChangeEvent[] = [];

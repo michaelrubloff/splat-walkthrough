@@ -8,6 +8,7 @@ import {
 } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { FilmDoc } from "./film-types.ts";
 import { getMachineFacts, sampleGpuMemoryUsedMiB } from "./machine.mts";
 import {
@@ -196,14 +197,13 @@ export type RenderRunner = {
   close: () => Promise<void>;
 };
 
-const defaultSpawn: RenderSpawnFn = (command, args, options) => {
-  // On Windows, `npx` is a `.cmd` batch file (used only when tools/prio.py is absent);
-  // Node 22+ requires spawning `.cmd` through `cmd.exe`.
-  if (process.platform === "win32" && command.toLowerCase() === "npx") {
-    return spawn("cmd.exe", ["/d", "/s", "/c", "npx", ...args], options);
-  }
-  return spawn(command, args, options);
-};
+// Resolve the guard in this installation, never in an older film. The server still
+// owns the whole subprocess tree and its existing cancellation and progress pipes.
+const gpuGuard = fileURLToPath(new URL("../../tools/gpulock.py", import.meta.url));
+export function guardedRender(python: string, root: string, command: string, args: string[], output: string) {
+  return [python, "-I", "-B", gpuGuard, "run", "--name", "Review render", "--wait", "0",
+    "--project", root, "--warn-low-memory", "--new-output", output, "--", command, ...args];
+}
 
 export const killProcessTree = async (
   child: ChildProcess,
@@ -396,7 +396,6 @@ export const createRenderRunner = (
   deps?: RenderRunnerDeps,
 ): RenderRunner => {
   const root = resolve(projectDir);
-  const spawnFn = deps?.spawn ?? defaultSpawn;
   const killTreeFn = deps?.killProcessTree ?? killProcessTree;
   const machineFn = deps?.getMachineFacts ?? getMachineFacts;
   const sampleGpuFn =
@@ -436,6 +435,8 @@ export const createRenderRunner = (
     /** Set when the cancel timeout gave up waiting: a late exit must not touch newer state or files. */
     abandoned: boolean;
     lastLines: string[];
+    warning?: string;
+    ownsOutput: boolean;
     lastEmitMs: number;
     lastEmittedFrame: number;
     progressTimer: ReturnType<typeof setTimeout> | null;
@@ -482,6 +483,7 @@ export const createRenderRunner = (
       elapsedSeconds: Math.round(elapsedRaw),
       etaSeconds,
       canceling: job.canceling,
+      ...(job.warning && { warning: job.warning }),
     };
   };
 
@@ -699,7 +701,7 @@ export const createRenderRunner = (
       }
       const chosen = renderPlan.choices.find((c) => c.id === choice);
       if (!chosen || !chosen.command) {
-        return { ok: false, status: 400, error: UNKNOWN_ENGINE_REASON };
+        return { ok: false, status: 400, error: renderPlan.disabledReason ?? UNKNOWN_ENGINE_REASON };
       }
       if (chosen.verdict.kind === "not_enough" && !force) {
         return { ok: false, status: 409, error: chosen.verdict.message };
@@ -740,9 +742,12 @@ export const createRenderRunner = (
       const env = deps?.python?.env ?? process.env;
       const path = childPath(renderPlan.machine.platform, env.PATH);
       if (path !== env.PATH) spawnOpts.env = { ...env, PATH: path };
-      const child = spawnFn(chosen.command.command, chosen.command.args, spawnOpts);
+      const { command, args } = chosen.command;
+      const python = renderPythonChoice(root, platform, deps?.python).exe;
+      const [exe, ...argv] = guardedRender(python, root, command, args, absOutPath);
+      const child = deps?.spawn ? deps.spawn(command, args, spawnOpts) : spawn(exe, argv, spawnOpts);
       const trackedPid = typeof child.pid === "number" && child.pid > 0 ? child.pid : null;
-      if (trackedPid !== null && spawnFn === defaultSpawn) {
+      if (trackedPid !== null && !deps?.spawn) {
         liveRenderPids.add(trackedPid);
       }
 
@@ -774,6 +779,7 @@ export const createRenderRunner = (
         canceling: false,
         abandoned: false,
         lastLines: [],
+        ownsOutput: !!deps?.spawn,
         lastEmitMs: startedAtMs,
         lastEmittedFrame: 0,
         progressTimer: null,
@@ -788,7 +794,13 @@ export const createRenderRunner = (
       };
       active = job;
 
-      const stdoutSplitter = createLineSplitter((line) => handleOutputLine(job, line, true));
+      const stdoutSplitter = createLineSplitter((line) => {
+        if (line.trim() === "[gpulock] output reserved") job.ownsOutput = true;
+        else if (line.startsWith("[gpulock] warning ")) {
+          job.warning = line.slice("[gpulock] warning ".length);
+          if (active === job) broadcast(computeRunningState(job));
+        } else handleOutputLine(job, line, true);
+      });
       const stderrSplitter = createLineSplitter((line) => handleOutputLine(job, line, true));
 
       child.stdout?.setEncoding("utf8");
@@ -825,7 +837,7 @@ export const createRenderRunner = (
           // The cancel timeout already returned the panel to idle and removed the partial file; a newer render
           // may be running now. Only tidy what this late tree may have written to its own (reserved) path.
           abandonedOutputs.delete(job.absOutPath);
-          cleanupPartialOutputs(job.absOutPath);
+          if (job.ownsOutput) cleanupPartialOutputs(job.absOutPath);
           job.resolveDone();
           return;
         }
@@ -835,25 +847,26 @@ export const createRenderRunner = (
         }
 
         if (job.canceling || closed) {
-          cleanupPartialOutputs(job.absOutPath);
+          if (job.ownsOutput) cleanupPartialOutputs(job.absOutPath);
           broadcast({ status: "idle" });
           job.resolveDone();
           return;
         }
 
+        const failure = (message: string) => job.warning ? message + " " + job.warning : message;
         if (spawnErr) {
           const python = renderPythonChoice(root, renderPlan.machine.platform, deps?.python);
           const missing = (spawnErr as NodeJS.ErrnoException).code === "ENOENT" && chosen.command?.command === python.exe;
           const reason = missing ? renderPythonAdvice(python, renderPlan.machine.platform) : spawnErr.message;
           pushLastLine(job, spawnErr.message);
-          cleanupPartialOutputs(job.absOutPath);
+          if (job.ownsOutput) cleanupPartialOutputs(job.absOutPath);
           broadcast({
             status: "failed",
             choice: job.choice,
             label: job.label,
             engine: job.engine,
             outputFile: job.outputFile,
-            message: reason,
+            message: failure(reason),
             exitCode: null,
             lastLines: [...job.lastLines],
             elapsedSeconds,
@@ -864,8 +877,9 @@ export const createRenderRunner = (
         }
 
         if (code !== 0) {
-          // Remove any partial output file and .raw.mp4 staging sibling (start verified output did not exist before).
-          cleanupPartialOutputs(job.absOutPath);
+          // A rejected launch owns no files. Another server could be rendering to this same name.
+          const busy = code === 75 && job.lastLines.some(line => line.startsWith("gpulock:"));
+          if (job.ownsOutput && !busy) cleanupPartialOutputs(job.absOutPath);
           const lines =
             job.lastLines.length > 0
               ? [...job.lastLines]
@@ -876,7 +890,8 @@ export const createRenderRunner = (
             label: job.label,
             engine: job.engine,
             outputFile: job.outputFile,
-            message: `Render exited with code ${code ?? "unknown"}.`,
+            message: failure(busy ? lines.find(line => line.startsWith("gpulock:"))!
+              : `Render exited with code ${code ?? "unknown"}.`),
             exitCode: code,
             lastLines: lines,
             elapsedSeconds,
@@ -895,7 +910,7 @@ export const createRenderRunner = (
             label: job.label,
             engine: job.engine,
             outputFile: job.outputFile,
-            message: msg,
+            message: failure(msg),
             exitCode: 0,
             lastLines: [...job.lastLines],
             elapsedSeconds,
@@ -1000,7 +1015,7 @@ export const createRenderRunner = (
         active = null;
         job.abandoned = true;
         abandonedOutputs.add(job.absOutPath);
-        cleanupPartialOutputs(job.absOutPath);
+        if (job.ownsOutput) cleanupPartialOutputs(job.absOutPath);
         broadcast({
           status: "idle",
           warning: "The render was canceled, but some background processes may still be running.",

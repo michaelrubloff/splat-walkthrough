@@ -1,0 +1,65 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#11171a;--panel:#1c2429;--line:#35434b;--ink:#f1f4f6;--quiet:#b2c1c8;--mint:#85ebc1}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",Arial,sans-serif}
+header,.bar,.angle,.line,.actions,.palette,#search,#modes,#swatches,#details{display:flex;align-items:center;gap:9px}
+header{padding:14px max(20px,calc((100vw - 1300px)/2));background:#0c1114;border-bottom:1px solid var(--line);flex-wrap:wrap}
+a{color:var(--mint);text-decoration:none}
+a:hover{text-decoration:underline}
+header strong{font-size:20px;margin:0 7px}
+header small,.hint,#count,#finding,footer{color:var(--quiet);font-size:14px}
+#open{margin-left:auto}
+main{width:min(1300px,calc(100% - 40px));margin:auto}
+#notice{min-height:42px;padding:10px 0;color:var(--mint);overflow-wrap:anywhere}
+#notice[data-error="true"]{color:#ffbe99}
+#welcome{max-width:710px;margin:7vh auto 12vh}
+#welcome h1{font-size:clamp(35px,5vw,58px)}
+#welcome p{line-height:1.7}
+#welcome h2{margin-top:40px}
+pre{background:var(--panel);border:1px solid var(--line);padding:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+#editor{display:grid;grid-template-columns:minmax(0,1fr) 344px;gap:32px;align-items:start}
+aside{padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+article,aside{min-width:0}
+.eyebrow{font-size:12px;letter-spacing:.12em;color:var(--mint);text-transform:uppercase;overflow-wrap:anywhere}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,2.2vw,33px);letter-spacing:-.025em;line-height:1.2;overflow-wrap:anywhere}
+h2{font-size:17px}
+button,select,input{min-width:0;font:inherit;border:1px solid var(--line);background:#27333a;color:var(--ink);padding:8px 12px;border-radius:6px}
+button,select,input[type=color],input[type=range]{cursor:pointer}
+button:hover,select:hover{border-color:#91bba9}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--mint);outline-offset:2px}
+button[aria-pressed=true],.primary{color:#0d241c;background:var(--mint);border-color:var(--mint);font-weight:600}
+.primary:hover{background:#abf7d7}
+.bar,.line{justify-content:space-between;flex-wrap:wrap}
+#modes{gap:4px;flex-wrap:wrap}
+#modes button{padding:7px 10px;font-size:14px}
+#picture{margin:14px 0 0;display:block;width:100%;padding:0;background:#0c1114;overflow:hidden;cursor:crosshair}
+#view{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain}
+.angle{justify-content:center;margin:14px 0}
+.angle label{min-width:0}
+#angle{max-width:clamp(120px,34vw,260px)}
+#details{margin:16px 0;flex-wrap:wrap}
+#details>div{flex:1 1 220px}
+#detail{max-width:100%}
+#search{margin:15px 0 9px}
+#query{flex:1}
+#objects{width:100%}
+.line{margin:20px 0 10px;padding-top:16px;border-top:1px solid var(--line)}
+#reset{font-size:14px;padding:5px 11px}
+input[type=color]{padding:1px;width:52px;height:40px}
+#swatches{gap:7px}
+#swatches button{width:29px;height:29px;padding:0;border-radius:50%;border-color:#ffffff40}
+#swatches button[aria-pressed=true]{outline:2px solid white;outline-offset:2px}
+#knobs label{display:block;margin:16px 0}
+output{float:right;font-variant-numeric:tabular-nums;color:var(--mint)}
+input[type=range]{display:block;width:100%;accent-color:var(--mint);margin:7px 0;padding:0}
+.actions{margin:22px 0 14px}
+.actions button{flex:1}
+#audit{width:100%;margin-bottom:12px}
+#findings button{display:block;width:100%;text-align:left;margin-bottom:6px;font-size:14px}
+#findings:not(:empty){margin-bottom:12px}
+footer{margin:30px 0 18px;padding-top:12px;border-top:1px solid var(--line)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:860px){#editor{grid-template-columns:1fr;gap:18px}#view{max-height:none}aside{padding:18px}}
+@media(max-width:540px){main{width:calc(100% - 24px)}header{padding:10px 12px;gap:7px}header small{display:none}header strong{margin:0}header button{padding:6px 9px;font-size:13px}#notice{font-size:14px}#modes button{font-size:13px}.angle{gap:6px}#count{font-size:13px}.angle button{padding:7px 9px}.palette,#swatches{flex-wrap:wrap}}

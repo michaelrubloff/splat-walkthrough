@@ -5,7 +5,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import type { EditOp, EntryRef, JsonValue } from "../src/filmEdit-types.ts";
-import { listRequests } from "../src/requests.mts";
+import { listRequests, type Request } from "../src/requests.mts";
+import { directionFields } from "../src/direction.mts";
 import type { HistoryStep } from "../src/history.mts";
 import { retimeOps } from "../src/retime.ts";
 import { START_COMMAND, WindowClosedError, WindowError, callWindow, type Checkin } from "./windowClient.mts";
@@ -36,6 +37,11 @@ const guard = (fn: () => Promise<Result>) => async (): Promise<Result> => {
 // ---- film reading ---------------------------------------------------------------------------------------------
 
 const visible = (s: Segment): boolean => s.draftId === undefined; // drafts are not part of the film (spec 6.2)
+
+// Draft names, cues, words and locations belong to the local editor until Submit.
+const forAgent = (requests: Request[]) => requests.map(r => r.stage === "draft"
+  ? { id: r.id, kind: r.kind, stage: r.stage, status: r.status }
+  : r);
 
 const summarize = (film: FilmDoc) => {
   const stops = stopsOf(film);
@@ -193,16 +199,16 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   }));
 
   server.registerTool("list_requests", {
-    description: "Every open request (drafts and notes) with its stage (draft, submitted, taken). Works from files when the window is closed.",
+    description: "Open requests. Unsent drafts show only id, kind and status. Works from files when the window is closed.",
     inputSchema: { stage: z.enum(["draft", "submitted", "taken"]).optional().describe("Only this stage.") },
     annotations: READ,
   }, async ({ stage }) => guard(async () => {
     try {
-      const got = await win<{ requests: unknown[] }>("GET", `/api/v1/requests${stage ? `?stage=${stage}` : ""}`);
-      return text(json(got.requests));
+      const got = await win<{ requests: Request[] }>("GET", `/api/v1/requests${stage ? `?stage=${stage}` : ""}`);
+      return text(json(forAgent(got.requests)));
     } catch (err) {
       if (!(err instanceof WindowClosedError)) throw err;
-      return text(`${FROM_FILES}\n${json(listRequests(projectDir, { status: "open", ...(stage ? { stage } : {}) }))}`);
+      return text(`${FROM_FILES}\n${json(forAgent(listRequests(projectDir, { status: "open", ...(stage ? { stage } : {}) })))}`);
     }
   })());
 
@@ -279,6 +285,15 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     else if (still) content.push({ type: "text", text: `No still: ${still.error}` });
     return { content };
   }));
+
+  server.registerTool("direct_walk", {
+    description: "Edit a taken direction on the captured single-place walk. Set the speed (m/s) arriving at a PATH waypoint, a LOOKS key's offset and duration (seconds) with optional existing target, or add a warm grade (0 to 1) fading in at the requested moment. Indices start at zero. Read blocking.ts first. Check the rebuilt film before closing. Stale directions require a fresh anchor.",
+    inputSchema: { id: requestId, ...directionFields },
+    annotations: SAFE_WRITE,
+  }, async ({ id, ...edit }) => guard(async () => {
+    const caller = await callerOrFail();
+    return text(json(await win("POST", `/api/v1/requests/${id}/direct`, { caller, edit })));
+  })());
 
   server.registerTool("give_back_request", {
     description: "Give a request you took back to submitted, untouched, when you cannot do it. Safe to repeat.",

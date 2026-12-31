@@ -50,13 +50,16 @@ test("one command makes the project and opens the window on it", SLOW, async t =
   assert.deepEqual(readdirSync(s.folder).sort(), [PROJECT_NAME, "scan.ply"]);
 });
 
-test("a second run opens the same project and changes no byte", SLOW, async t => {
+test("moving from snow to night opens the lesson without changing the learner's project", SLOW, async t => {
   const s = setup(t);
-  await start(["--scan", s.scan], s.tools);
+  assert.equal(await start(["--scan", s.scan, "--level", "snow"], s.tools), 0);
+  assert.match(s.text(), /tutorial[\\/]3-snow\.md/);
   const film = join(s.dest, "src/blocking.ts");
   writeFileSync(film, readFileSync(film, "utf8") + "// my edit\n");
   const before = snapshot(s.dest);
-  assert.equal(await start(["--scan", s.scan], s.tools), 0);
+  s.lines.length = 0;
+  assert.equal(await start(["--scan", s.scan, "--level", "night"], s.tools), 0);
+  assert.match(s.text(), /tutorial[\\/]4-night\.md/);
   assert.deepEqual(snapshot(s.dest), before);
   assert.equal(s.calls.length, 2);
 });
@@ -82,8 +85,22 @@ test("without a scan it says where to get it and stops", SLOW, async t => {
 test("the list shows each level's state and opens nothing", SLOW, async t => {
   const s = setup(t);
   assert.equal(await start(["--list"], s.tools), 0);
+  assert.match(s.text(), /clouds .*not built yet/);
   assert.match(s.text(), /repaint .*not built yet/);
-  assert.match(s.text(), /night .*not open yet.*pictures/);
+  assert.match(s.text(), /snow .*: ready$/m);
+  assert.match(s.text(), /night .*: ready$/m);
+  assert.deepEqual(s.calls, []);
+});
+
+test("a held lesson still explains the hold and never makes a project", SLOW, async t => {
+  const s = setup(t);
+  s.tools.tutorial.levels.find(level => level.id === "night")!.held = "Waiting for new pictures.";
+  assert.equal(await start(["--list"], s.tools), 0);
+  assert.match(s.text(), /night .*not open yet.*Waiting for new pictures/);
+  s.lines.length = 0;
+  assert.equal(await start(["--scan", s.scan, "--level", "night"], s.tools), 2);
+  assert.match(s.text(), /not open yet.*Waiting for new pictures/);
+  assert.ok(!existsSync(s.dest));
   assert.deepEqual(s.calls, []);
 });
 
@@ -102,7 +119,7 @@ test("each refusal names its reason and leaves nothing behind", SLOW, async t =>
     [/no folder/, ["--scan", s.scan, "--folder", join(s.folder, "nowhere")]],
     [/Unknown level/, ["--scan", s.scan, "--level", "rain"]],
     [/not built yet/, ["--scan", s.scan, "--level", "repaint"]],
-    [/not open yet/, ["--scan", s.scan, "--level", "night"]],
+    [/not built yet/, ["--scan", s.scan, "--level", "clouds"]],
     [/--port/, ["--scan", s.scan, "--port", "nine"]],
     [/Unknown option/, ["--scan", s.scan, "--download"]],
     [/--scan needs/, ["--scan"]],
@@ -145,5 +162,6 @@ test("the command itself runs, from another folder", SLOW, t => {
   const r = spawnSync(process.execPath, [resolve(REPO, "tutorial/start.mjs"), "--list"], { cwd: tempFolder(t), encoding: "utf8", timeout: WAIT_MS });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Level 3: snow/);
+  assert.match(r.stdout, /Level 4: night .*: ready$/m);
   assert.equal(r.stderr, "");
 });

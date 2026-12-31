@@ -7,6 +7,10 @@ import type { ChangeEvent, watchProject } from "./watch.mts";
 import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
 import { isLookId } from "./lookId.ts";
+import { directionEdit, undoWithDirection, verifyDirection, writeDirection } from "./direction.mts";
+import { directionContext, guardCameraLock } from "./studioAssistant.mts";
+import { readProgress } from "./progress.mts";
+import { verifyLock } from "./studioLock.mts";
 import { couldNotRun, runPortalCheck, touchesPortals, type PortalCheckStore } from "./portalCheck.mts";
 import {
   CloseConflictError,
@@ -131,7 +135,20 @@ const STILL_ID = /^s[1-9]\d{0,8}$/;
 /** A still of the live preview at `t` (the playhead when null), asked of the page; a 503 line at once when none is open. */
 export async function grabStill(d: ApiV1Deps, t: number | null): Promise<StillResult> {
   if (d.pages() === 0) return { ok: false, status: 503, error: NO_PAGE };
-  return d.link.askStill((id) => d.emit({ type: "still", id, t }));
+  // The preview may include private Library experiments. A direction, note or
+  // marker by itself never hides a still. Recheck after the browser responds.
+  const privatePreview = (time: number | null) => {
+    const film = d.film();
+    if (!film?.drafts?.some(draft => draft.preview === "playing")) return false;
+    const privateIds = new Set(loadDrafts(d.root).filter(draft => draft.stage === "draft").map(draft => draft.id));
+    return film.drafts.some(draft => draft.preview === "playing" && privateIds.has(draft.id) &&
+      (time === null || film.timeline.rows.some(row => row.kind === "segments" &&
+        row.segments.some(s => s.draftId === draft.id && s.t0 <= time && time <= s.t1))));
+  };
+  const hidden = { ok: false, status: 409, error: "An unsent effect is visible in this preview. Use a frame outside its range." } as const;
+  if (privatePreview(t)) return hidden;
+  const answer = await d.link.askStill((id) => d.emit({ type: "still", id, t }));
+  return answer.ok && privatePreview(answer.t) ? hidden : answer;
 }
 
 /** The one-line reason a request body is not an edit, or null when it can be tried. */
@@ -178,11 +195,12 @@ const NOT_JSON = "The request body is not valid JSON.";
 type Active = { walk: string | null; effects: string[]; graphics: string[]; speed: number };
 export type RequestContext = {
   activeNow: Active;
+  studio?: ReturnType<typeof directionContext>;
   library: { example: string; settings: { name: string; type: string; default: string; description: string }[] } | null;
 };
 
 /** What was active at the request's time in the film as built now, and the Library entry its item names. */
-async function contextFor(film: FilmDoc | null, request: Request): Promise<RequestContext> {
+async function contextFor(root: string, film: FilmDoc | null, request: Request): Promise<RequestContext> {
   let activeNow: Active = structuredClone(request.active);
   if (film) {
     try {
@@ -203,7 +221,8 @@ async function contextFor(film: FilmDoc | null, request: Request): Promise<Reque
       };
     }
   }
-  return { activeNow, library };
+  return { activeNow, library, ...(film && request.direction && request.stage !== "draft"
+    ? { studio: directionContext(root, film, request.frame, request.direction.range, request.point?.world) } : {}) };
 }
 
 const BUSY = "Busy: another change is being saved. Try again in a moment.";
@@ -211,7 +230,9 @@ const isBusy = (err: unknown): boolean => err instanceof Error && /^another proc
 
 /** The status a store error maps to. The stores throw plain Errors with a next step in the message. */
 function storeStatus(err: unknown): number {
-  if (err instanceof HistoryConflictError || err instanceof CloseConflictError) return err.status;
+  if (err instanceof Error && "status" in err && err.status === 409) return 409;
+  if (err instanceof HistoryConflictError || err instanceof CloseConflictError ||
+      err instanceof EditConflictError || err instanceof EditRefusedError) return err.status;
   const msg = err instanceof Error ? err.message : "";
   if (/^no (request|draft) /.test(msg)) return 404;
   if (/^invalid request id|must be a (non-empty )?string/.test(msg)) return 400;
@@ -275,6 +296,7 @@ export async function handleApiV1(
       // step, so this edit's step never carries it and undoing the edit leaves it alone.
       d.history().record(filmFiles, "outside", outsideLabel);
       const list = ops ?? [op!];
+      if (list.some(op => ["LOOKS", "LEANS", "PORTAL_KEYS"].includes(op.ref.list))) guardCameraLock(d.root, "edit");
       const done = applyEdit(d.root, ops ?? op!, base);
       let step = null;
       let note: string | undefined;
@@ -300,8 +322,9 @@ export async function handleApiV1(
         ...(portals.check !== undefined ? { check: portals.check } : {}),
       });
     } catch (err) {
-      if (err instanceof EditConflictError || err instanceof EditRefusedError || err instanceof HistoryConflictError) {
-        d.sendJson(res, err.status, { error: d.oneLineError(err) });
+      if (err instanceof EditConflictError || err instanceof EditRefusedError || err instanceof HistoryConflictError ||
+          (err instanceof Error && "status" in err && err.status === 409)) {
+        d.sendJson(res, storeStatus(err), { error: d.oneLineError(err) });
       } else {
         d.sendJson(res, 500, { error: d.oneLineError(err) });
       }
@@ -332,9 +355,10 @@ export async function handleApiV1(
       } else {
         // Ask before undoing: the undo itself reopens the step's request when it still exists.
         const top = history.list(1)[0];
+        if (top?.files.some(file => file.rel === "src/blocking.ts")) guardCameraLock(d.root, "undo");
         const gone = top?.who === "agent" && top.requestId !== null &&
           !listRequests(d.root, { status: "all" }).some((r) => r.id === top.requestId);
-        const step = history.undo();
+        const step = undoWithDirection(d.root, history);
         // Only a caller that asks waits for the rebuilt film (an agent's next tool reads it). The page's Undo button answers at once.
         const refresh = (body as { wait?: unknown }).wait === true && step.files.some(f => !f.binary && filmFiles.includes(f.rel as FilmFile))
           ? refreshAfterWrite(d) : undefined;
@@ -349,7 +373,8 @@ export async function handleApiV1(
         });
       }
     } catch (err) {
-      if (err instanceof HistoryConflictError) d.sendJson(res, err.status, { error: d.oneLineError(err) });
+      if (err instanceof HistoryConflictError || (err instanceof Error && "status" in err && err.status === 409))
+        d.sendJson(res, storeStatus(err), { error: d.oneLineError(err) });
       else if (isBusy(err)) d.sendJson(res, 503, { error: BUSY });
       else d.sendJson(res, 500, { error: d.oneLineError(err) });
     }
@@ -469,7 +494,7 @@ async function handleRequests(
   };
   const withContext = async (request: Request): Promise<{ request: Request; context: RequestContext }> => ({
     request,
-    context: await contextFor(d.film(), request),
+    context: await contextFor(d.root, d.film(), request),
   });
   const find = (id: string): Request | undefined => listRequests(d.root, { status: "all" }).find((r) => r.id === id);
   const isGone = (caller: string): boolean => d.link.isGone(caller);
@@ -485,7 +510,8 @@ async function handleRequests(
         if (stage !== null && !STAGES.includes(stage as Stage)) {
           return send(400, { error: "stage must be draft, submitted or taken." });
         }
-        return send(200, { requests: listRequests(d.root, { status: "open", ...(stage ? { stage: stage as Stage } : {}) }) });
+        const status = url.searchParams.get("status") === "done" ? "done" : "open";
+        return send(200, { requests: listRequests(d.root, { status, ...(stage ? { stage: stage as Stage } : {}) }) });
       }
       if (parts.length === 2 && first === "submit") {
         if (!allow("POST")) return;
@@ -530,19 +556,65 @@ async function handleRequests(
         const found = find(first);
         return found ? send(200, await withContext(found)) : send(404, { error: missing(first) });
       }
+      if (parts.length === 3 && action === "direct") {
+        if (!allow("POST")) return;
+        const b = await body();
+        if (!b) return;
+        const parsed = directionEdit.safeParse(b.edit);
+        if (!parsed.success || typeof b.caller !== "string" || !b.caller.trim()) {
+          return send(400, { error: "Supply a caller and a valid pace, gaze or warmth edit." });
+        }
+        d.link.touch(b.caller);
+        const survey = fileVersion(d.root, "walk-brief.json") ? await readProgress(d.root) : undefined;
+        if (survey && !survey.canPlan) throw new CloseConflictError(survey.issue ?? "Check the survey and confirm the landmarks first.");
+        const before = d.film();
+        if (before) verifyLock(d.root, before);
+        const change = writeDirection(d.root, before, d.history(), first, b.caller, parsed.data);
+        const note = await refreshAfterWrite(d);
+        const current = find(first);
+        if (current?.change?.step !== change.step) return send(409, { error: "The request changed. Check the film again." });
+        try {
+          if (note) throw new CloseConflictError(note);
+          if (survey && survey.version !== (await readProgress(d.root)).version) {
+            throw new CloseConflictError("The survey changed. Recheck the anchors.");
+          }
+          const built = d.film();
+          if (built) verifyLock(d.root, built);
+          return send(200, { step: change.step, version: change.version, ...verifyDirection(d.root, d.film(), current) });
+        } catch (err) {
+          // Never roll back over a user's more recent change. An unverified
+          // direction remains taken and the agent can explain a partial result.
+          if (d.history().lastStepId() !== change.step || fileVersion(d.root, "src/blocking.ts") !== change.version) throw err;
+          undoWithDirection(d.root, d.history());
+          d.buildNow();
+          return send(409, { error: "The directed edit was reverted. " + d.oneLineError(err) });
+        }
+      }
       if (parts.length === 3 && (action === "withdraw" || action === "give-back" || action === "close")) {
         if (!allow("POST")) return;
         const b = await body();
         if (!b) return;
         if (!find(first)) return send(404, { error: missing(first) });
         if (action === "withdraw") return send(200, { request: withdraw(d.root, first) });
-        if (action === "give-back") return send(200, { request: giveBack(d.root, first) });
+        if (action === "give-back") {
+          const pending = find(first)?.change;
+          if (pending && pending.version === fileVersion(d.root, "src/blocking.ts")) {
+            return send(409, { error: "Review the saved edit. Close this request or undo the edit before giving it back." });
+          }
+          return send(200, { request: giveBack(d.root, first) });
+        }
         if (typeof b.caller !== "string" || b.caller.trim() === "" || typeof b.reply !== "string" || b.reply.trim() === "") {
           return send(400, { error: 'Send {"caller": "<your caller id>", "reply": "<what you did>"}.' });
         }
         d.link.touch(b.caller);
         // `note` names the agent's writes that stay their own undo steps (a later edit touched the same file); `adopted`
         // says the request was taken by a caller whose session has ended and is this caller's now.
+        const current = find(first);
+        if (current?.direction && current.status === "open") {
+          const film = d.film();
+          if (film) verifyLock(d.root, film);
+          verifyDirection(d.root, film, current);
+        }
         return send(200, closeRequest(d.root, d.history(), first, b.caller, b.reply, isGone));
       }
       return send(404, { error: `No route /api/v1${route}. See review/README.md for /api/v1.` });
@@ -572,7 +644,7 @@ async function handleRequests(
         }
       }
       const request = draftToRequest(addDraft(d.root, draft));
-      d.buildNow();
+      if (!request.direction || request.item) d.buildNow();
       return send(200, { request });
     }
     if (parts.length === 2) {
@@ -594,7 +666,7 @@ async function handleRequests(
         const locked = lockedLine({ id, stage: current.stage, status: current.status });
         if (locked) return send(409, { error: locked });
         const request = draftToRequest(updateDraft(d.root, num, patch));
-        d.buildNow();
+        if (!request.direction || request.item || current.item) d.buildNow();
         return send(200, { request });
       }
       const outcome = mutateDrafts<{ deleted: boolean; locked?: string }>(d.root, (drafts) => {

@@ -521,6 +521,64 @@ export function applyToSources(sources: FilmSources, op: EditOp | WalkOp): { sou
   return result;
 }
 
+/** Transfer one cue by index. Never write source text supplied by a browser. */
+export function transferCue(current:string, saved:string, list:string, index:number) {
+  if (!["EFFECTS","LOOKS","PATH"].includes(list) || !Number.isSafeInteger(index) || index < 0) refuse("Choose a cue or waypoint.");
+  const from=parse({[blocking]:saved},blocking), to=parse({[blocking]:current},blocking);
+  const src=exportedConst(from,list).value, dst=exportedConst(to,list).value;
+  if (!ts.isArrayLiteralExpression(src) || !ts.isArrayLiteralExpression(dst)) refuse("Choose literal cue lists.");
+  const incoming=element(src,index).getText(from);
+  const previous=dst.elements[index];
+  if (!previous && list!=="EFFECTS") refuse("Use a cut with corresponding stops and looks.");
+  const last=dst.elements.at(-1);
+  const prefix=last && commaAfter(to,last)===undefined ? "," : "";
+  const source=splice(to,[previous ? replace(previous.getStart(to),previous.end,incoming) :
+    replace(dst.end-1,dst.end-1,prefix+"\n  "+incoming+",\n")]);
+  parse({[blocking]:source},blocking);
+  return {source,preview:{list,index,before:previous?.getText(to)??"(add cue)",after:incoming}};
+}
+
+// The recipe can currently recreate the warm grade from Direct. Do not
+// silently approximate a custom grade, a clock tied to a stop or a LUT.
+export function recipeGrades(source:string) {
+  const file=parse({[blocking]:source},blocking);
+  const a=exportedConst(file,"EFFECTS").value;
+  if (!ts.isArrayLiteralExpression(a)) refuse("Use literal effects for portable recipes.");
+  const grades=[];
+  for (const entry of a.elements) {
+    const item=literal(entry);
+    if (!item || typeof item!=="object" || Array.isArray(item) || item.kind!=="grade") continue;
+    if (typeof item.at!=="number" || typeof item.amount!=="number" || item.grow!==.65 ||
+        Object.keys(item).some(k=>!["kind","at","amount","grow","shadows","mids","highlights"].includes(k)) ||
+        ["shadows","mids","highlights"].some((key,i)=>{
+          const n=[.04,.145,.1][i];
+          return JSON.stringify(item[key])!==JSON.stringify([n,0,-n]);
+        })) refuse("Custom grades stay in this cut. Portable recipes support the warm grade from Direct.");
+    grades.push({at:item.at,amount:item.amount});
+  }
+  return grades;
+}
+
+/** A grade on the actual film, preserving all existing cue text and comments. */
+export function appendGrade(source: string, at: number, warmth: number): string {
+  const file = parse({ [blocking]: source }, blocking);
+  const array = exportedConst(file, "EFFECTS").value;
+  if (!ts.isArrayLiteralExpression(array)) refuse("EFFECTS needs an array literal.");
+  const last = array.elements.at(-1);
+  const changes: Splice[] = [];
+  if (last && commaAfter(file, last) === undefined) changes.push(replace(last.end, last.end, ","));
+  const shift = (n: number) => [n, 0, -n];
+  const grade = checkedJsonValue({
+    kind: "grade", at, grow: 0.65, amount: warmth,
+    shadows: shift(0.04), mids: shift(0.145), highlights: shift(0.1),
+  });
+  const nl = source.includes("\r\n") ? "\r\n" : "\n";
+  changes.unshift(replace(array.end - 1, array.end - 1, nl + "  " + JSON.stringify(grade) + "," + nl));
+  const next = splice(file, changes);
+  parse({ [blocking]: next }, blocking);
+  return next;
+}
+
 /** One edit, or several applied together: all on the in-memory sources, one write per file, one compare-and-swap. */
 export function applyEdit(projectDir: string, edit: EditOp | WalkOp | (EditOp | WalkOp)[], base: Partial<Record<FilmFile, string>>): {
   versions: Record<FilmFile, string>; label: string; files: FilmFile[];

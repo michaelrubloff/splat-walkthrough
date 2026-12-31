@@ -22,7 +22,12 @@ let open = false;
 try {
   limit("the served film");
   const info = await inspect(request.port, stop.signal, request.project);
-  chrome = launchChrome(headlessChrome(), "about:blank") as Chrome;
+  const extraArgs = ["--disable-background-networking"];
+  if (process.env.SPLAT_PARITY_SINGLE_PROCESS === "1") {
+    extraArgs.push("--single-process", "--in-process-gpu", "--enable-gpu",
+      "--js-flags=--no-opt --no-maglev --no-sparkplug");
+  }
+  chrome = launchChrome(headlessChrome(), "about:blank", { extraArgs }) as Chrome;
   chrome.child.once("error", err => stop.abort(err));
   chrome.child.once("exit", code => stop.abort(Error("Chrome ended with exit code " + code)));
   const page = await openPage(chrome, stop, info, [], false, "", limit);

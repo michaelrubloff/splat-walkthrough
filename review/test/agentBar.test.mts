@@ -147,6 +147,26 @@ test("connectionLine says what the window can know, with the exact texts", { tim
   assert.match(connectionLine({ connected: true, push: true }, 0, true), / · not picked up: say "do my notes"$/);
 });
 
+test("a single draft is singular with or without an agent", () => {
+  for (const connected of [false, true]) {
+    for (const timeline of [false, true]) {
+      assert.match(connectionLine({ connected, push: false }, 1, false, timeline), /1 draft ready/);
+    }
+  }
+});
+
+test("the timeline explains local notes only when disconnected and keeps pending requests visible", () => {
+  const disconnected = { connected: false, push: false };
+  const hint = "○ Notes stay local · Use “Copy notes for assistant” · No agent connected";
+  assert.equal(connectionLine(disconnected, 0, false, true), hint);
+  assert.equal(connectionLine(disconnected, 2, false, true), hint + " · 2 drafts ready");
+  assert.match(connectionLine(disconnected, 0, true, true), /not picked up/);
+  for (const push of [false, true]) {
+    const connected = { connected: true, push };
+    assert.equal(connectionLine(connected, 1, false, true), connectionLine(connected, 1, false));
+  }
+});
+
 test("a submitted request waiting over 60 s adds 'not picked up'; taken or withdrawn ones are forgotten", { timeout: 10_000 }, () => {
   const seen = new Map<string, number>();
   const sub = { id: "d1", status: "open", stage: "submitted" } as const;

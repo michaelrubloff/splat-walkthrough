@@ -12,7 +12,7 @@ export type RequestHistory = {
    * the earlier takers it adopted the request from, each up to its handover); `separate` names the agent's writes left
    * as their own steps (see history.mts).
    */
-  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[]): { separate?: { rel: string; steps: number[] }[] } | void;
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[], directedStep?: number): { separate?: { rel: string; steps: number[] }[] } | void;
   list?(limit?: number): { id: number; who: string; requestId: string | null }[];
 };
 
@@ -66,6 +66,8 @@ export type Request = {
   point: Note["point"];
   active: Note["active"];
   reply: string | null;
+  direction?: Draft["direction"];
+  change?: Draft["change"];
 };
 
 export type RequestFilter = {
@@ -161,6 +163,8 @@ export const draftToRequest = (d: Draft): Request => ({
   point: d.point,
   active: d.active,
   reply: d.reply,
+  ...(d.direction && { direction: d.direction }),
+  ...(d.change && { change: d.change }),
 });
 
 const noteToRequest = (n: Note): Request => ({
@@ -445,6 +449,7 @@ export const giveBack = (projectDir: string, id: string): Request => {
       }
       d.stage = "submitted";
       untake(d);
+      delete d.change;
       return { save: true, value: draftToRequest(d) };
     });
   }
@@ -508,7 +513,7 @@ export const closeRequest = (
   let adopted = false;
   /** Files the step unless it exists; false when it could not be saved (`failure` holds why). */
   let failure = "";
-  const group = (takenAt: number, open: boolean, callers: FoldCaller[]): boolean => {
+  const group = (takenAt: number, open: boolean, callers: FoldCaller[], directedStep?: number): boolean => {
     // An open request has its step only when the journal holds it (a save of the request that failed after the step;
     // this close may be its retry, or an adopter's): the in-memory mark is not asked, as a request reopened by an undo
     // and taken again can repeat an old takenAt.
@@ -517,7 +522,7 @@ export const closeRequest = (
       : isAlreadyGrouped(history, projectDir, id, takenAt);
     if (filed) return true;
     try {
-      const got = history.groupAsAgent(takenAt, id, label, callers);
+      const got = history.groupAsAgent(takenAt, id, label, callers, directedStep);
       note = separateNote((got && got.separate) || []);
     } catch (err) {
       // its first sentence only: the next step is this error's own
@@ -579,10 +584,14 @@ export const closeRequest = (
     if (stage !== "taken") {
       throw new Error(`request ${id} is not taken; take it before closing`);
     }
+    const directedStep = "direction" in entry && entry.direction ? entry.change?.step : undefined;
+    if ("direction" in entry && entry.direction && !directedStep) {
+      throw new CloseConflictError("No directed change to review. Use direct_walk or give the request back.");
+    }
     const changed = takeOver(true);
     const takenAt = entry.takenAt ?? history.lastStepId();
     // The step first: if it cannot be saved, nothing else is saved and the request stays taken (by this caller, if adopted).
-    if (!group(takenAt, true, callersOf(entry, caller))) return { save: changed, value: { request: toRequest(entry), refused: true } };
+    if (!group(takenAt, true, callersOf(entry, caller), directedStep)) return { save: changed, value: { request: toRequest(entry), refused: true } };
     entry.takenAt = takenAt;
     entry.status = "done";
     entry.reply = reply;
@@ -629,6 +638,7 @@ export const reopen = (projectDir: string, id: string): Request => {
       d.stage = "draft";
       untake(d);
       d.reply = null;
+      delete d.change;
       return { save: true, value: draftToRequest(d) };
     });
   }

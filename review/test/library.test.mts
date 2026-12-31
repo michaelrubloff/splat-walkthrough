@@ -93,6 +93,7 @@ test("the set dressing entries list their settings with the real defaults, their
     if (id === "festoon") festoonCheck(item); else lanternCheck(item);
   }
   assert.equal(setting("festoon", "sag")?.default, "6 % of the run, at least 0.15");
+  assert.equal(setting("sign", "GFX.darkWear")?.default, "false");
   assert.equal(setting("festoon", "every")?.default, "0.6, 0.9 or 0.45 by design");
   assert.equal(setting("lantern", "drop")?.default, "0.6, 0.4 or 0.5 by design");
   assert.equal(setting("lantern", "size")?.default, "0.45, 0.3 or 0.4 by design");
@@ -121,6 +122,15 @@ test("the board entry lists the fields of both mounts, with its own defaults", {
   assert.equal(setting("scale")?.default, "1 (a note grows it to read)");
   assert.equal(entry.settings.filter(s => s.name === "mount").length, 1);
   assert.match(entry.example, /kind: "board"/);
+});
+
+test("the night entry keeps the common pick defaults beside the lamp list", () => {
+  const fields = readSchema().Effects.get("night")!;
+  const setting = (name: string) => fields.find(s => s.name === name)?.default;
+  assert.equal(setting("picks"), "Omitted");
+  assert.equal(setting("pick.rgb"), "Required");
+  assert.equal(setting("pick.lit"), "pick.rgb");
+  assert.equal(setting("pick.gain"), "3.0");
 });
 
 test("the screen entry lists the fields of both mounts, with its own defaults", { timeout: 20_000 }, () => {
@@ -417,7 +427,13 @@ test("fog fields match the Library descriptions and resolver defaults", { timeou
   assert.ok(fields);
   const entry = readCatalogCopy().entries.find(it => it.id === "fog")!;
   const { WEATHER_FIELDS } = await import("../../core/src/weatherFields.ts");
-  assert.deepEqual(Object.keys(entry.settings).sort(), Object.keys(WEATHER_FIELDS).filter(k => k !== "at").sort());
+  const { FIELD_CLASS } = await import("../../core/src/lookFields.ts");
+  // The Library covers the entire cue, including controls which require a fresh compilation.
+  const cue = Object.keys(FIELD_CLASS.fog).filter(k => !["kind", "place", "at", "look"].includes(k));
+  assert.deepEqual(Object.keys(entry.settings).sort(), cue.sort());
+  const compileOnly = cue.filter(k => !Object.hasOwn(WEATHER_FIELDS, k));
+  assert.deepEqual(compileOnly, ["rain", "sun", "wet"]);
+  assert.deepEqual(cue.filter(k => !compileOnly.includes(k)), Object.keys(WEATHER_FIELDS).filter(k => k !== "at").sort());
   for (const [name, value] of Object.entries({ grow: 4, reach: 60, low: 0.5, top: 1.8, drift: 0.25, amount: 1, halo: 0.3, clearS: "grow" })) {
     assert.equal(fields.find(f => f.name === name)?.default, String(value));
   }

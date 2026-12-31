@@ -53,7 +53,10 @@ export function standFilm(film: FilmDoc, looks: FilmLook[], scanFile: string): S
   if (track.film?.portals.length) throw new PackError("This film has a portal, which a pack cannot show yet.");
   if (places && places.length > 1) throw new PackError("This film has several places. A pack shows one place.");
   checkEffects(track.fx);
-  for (const look of looks) checkEffects(look.fx, look.id);
+  for (const look of looks) {
+    if (look.repaint) throw new PackError("A local repaint needs the original survey PLY. Omit that look from the pack.");
+    checkEffects(look.fx, look.id);
+  }
   const sky = places?.[0].files[1];
   if (sky !== undefined && extname(sky).toLowerCase() !== ".ply") throw new PackError(`The film's sky ${quoted(sky)} is not a PLY, which a pack cannot show yet.`);
   const { scale, flipX, rot, floor, position, quat, matrix } = track.scene;

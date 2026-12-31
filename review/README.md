@@ -5,6 +5,78 @@ An interactive browser window for checking any `splat-walkthrough` project's wal
 Already connected and working submitted notes? Read [`mcp/instructions.md`](mcp/instructions.md) for that workflow.
 This README is setup and reference; use its matching section when you need a connection or command.
 
+## Timeline studio
+
+In a [measured single-room walk](#from-a-brief-to-a-directed-edit), open **Studio** next to Review.
+Leave it closed to keep the full timeline width. The film stays in the same project. Frame numbers
+start at zero and both ends of a selection are included.
+
+1. **Route** shows the sampled floor, obstacles, lens and visible direction. Drag a numbered
+   standing position, use arrows on the map or type room coordinates in metres. Escape cancels a drag.
+   **Gaze** picks a surface in the picture. Adjust the turn offset and duration separately.
+   **Time** changes the hold or pace. Keeping the length borrows time from another pause.
+   Preview timing and check cues, notes and world points before accepting. A failed clearance check
+   leaves the previous walk in place. Inspect the indicated frame and measure a bypass when available.
+2. **Cuts** saves a named version. Set In and Out, then lock the loop to protect camera samples.
+   Without a loop the lock covers the opening through the playhead. Locks apply to the shared
+   camera path and gaze. Focus, exposure, grade and output framing have separate controls.
+3. **Direct** interprets a small vocabulary locally. Try “Keep the first five seconds unchanged”
+   or “Give me two endings. Start the turn earlier in one and make the other gentler and warmer.”
+   Choose **Propose**, inspect the numbers, then measure, change or reject them. Save both to
+   compare against the original. Use the timeline's **Send** for a connected assistant.
+4. In **Cuts**, choose a saved cut and **Compare**. Play the loop, drag the split, or compare by
+   frame, time or named stop. The second view renders the stored camera snapshot and needs memory
+   for another scan. **Restore** rebuilds the saved blocking file including its looks and background.
+   Graphics, notes and drafts stay shared. To keep other working changes, copy a single entry
+   after checking the replacement. Name a new cut after editing. The latest Studio edit supports
+   undo and redo unless the project diverges. Keep `review/studio.json`, `review/cuts` and the
+   project sources together. This is local working history, with no publishing or approval.
+5. **Finish** rebuilds autofocus and meters exposure. Inspect warnings at playback speed, including
+   subject framing, braking and flicker. Save a separate correction for each shape. Preview safe guides
+   and inspect the actual decoded file. **Render range** uses the selected endpoints. A full local
+   render draws exact frames in this tab and streams them to local FFmpeg. Keep the worker open.
+   Reopen Finish to resume after a tab reload, or retry a failed attempt after a restart. Checked
+   files receive new names in `review/out`. The [project Render panel](#render) uses the saved
+   project settings. A draft or an automated check never grants production approval.
+6. In **Cuts**, export a recipe for another measured room with the same named subjects and
+   stop sequence. Confirm landmarks in that room first. Check the measured result, then apply
+   framing separately. Portable grades support the warm treatment from Direct.
+
+## Doorway
+
+Open Doorway on a two-place Radix walk to try a rim, change the landing and export a preset.
+For a surveyed glide, [build a separate render draft](../guide-portals.md#render-a-saved-doorway)
+to check focus and clearance before inspecting the native frames.
+
+## One window for several looks
+
+From the repository root, choose a closed, trusted Radix project with saved looks. The following example
+uses frames 0, 80 and 174 and the look IDs `winter` and `night`. Supply a fresh output directory.
+
+```
+python -I tools/gpulock.py run --name looks --project <project> -- node review/scripts/look-sheet.mts <project> <folder> 0,80,174 winter night
+```
+
+Set `HYPERFRAMES_BROWSER_PATH` to the installed headless Chrome. The script runs a private loopback window
+at 1080p and captures the current walk, each look and a second pass to check PNG identity. A single window
+can reuse the loaded scene across compatible changes. A changed selection or effect can require reloading
+the scan. A project edit, unexpected page reload or different repeat stops the check. Only the completed
+sheet gets an `index.html`. In `results.json`, switch time ends after the exact redraw. Frame seeks, PNG
+capture and writing are separate. Memory samples are device-wide, on NVIDIA device zero when available.
+
+## Sharing a graphics card
+
+Review renders and Studio drafts reserve the graphics card with `tools/gpulock.py`. If another job
+holds the reservation, Review refuses to start. Leave `SPLAT_GPU_LOCK` unset for the per-user default
+or give all participating processes the same absolute local path. Avoid wrapping a guarded render in
+another reservation. Other programs and preview tabs can still use graphics memory.
+
+On a single card with a readable memory count, Review compares free memory with 1,024 MiB plus twice
+the combined size of the project's public PLY files. Below that estimate the job starts with a warning
+showing both numbers. It may run slowly or fail. Without a reading, Review skips the automatic check.
+Set `SPLAT_GPU_MIN_FREE_MIB` to a positive integer to refuse jobs below that many free MiB or without
+a valid reading. Set it to zero to skip the memory check. The reservation stays in effect either way.
+
 ## Compare two looks
 
 Run `node review/review.mts compare <project> [--port <n>] [--no-open]` from the repository root.
@@ -38,6 +110,53 @@ npm ci
 ## Commands
 
 Run from any folder, using Node 22.18+ (in the 22 line) or Node 24+. If `[project]` is omitted, it defaults to the current working directory.
+
+### Start on the timeline
+
+On the first walkthrough prompt with a trusted local scan, the assistant uses
+`tools/new_scan.py --name <film> --scan "<capture>" --brief "<request>" --install --timeline`.
+Once the project can preview, Review opens in your browser and the conversation continues.
+The **Example route** is provisional. Scrub the walk, press **N** to pin a note or drag an
+effect from **Library** onto the Effects track. Keep that tab open as the route changes.
+Starting Review doesn't render or approve the film.
+
+To resume an existing trusted project or retry after a launch error, run
+
+```
+node "<skill>/review/review.mts" timeline "<project>"
+```
+
+This prints a local `http://127.0.0.1:<port>/?timeline=1` link and returns control to the terminal.
+Open the link yourself if the browser didn't start. The command reuses a running project window.
+Use `--no-open` to get just the link. A background window closes after ten minutes without
+clients or activity, allowing any render in progress to finish. A server started with `serve`
+keeps its original lifetime. For unattended project creation or a survey-first request, omit `--timeline`.
+If the preview fails, keep the project and [survey from its files](../stages/1-survey.md). Continue with
+[manual blocking](../stages/2-walk.md) for several rooms, multiple levels or an unavailable planner.
+
+### From a brief to a directed edit
+
+1. The assistant passes the original request and any explicit `--duration` in seconds, `--shape`,
+   `--start`, `--end`, `--subject` and `--reveal`. The last four are names. A new project stores these
+   in `walk-brief.json`. On resume the same file remains in use. Expand the brief while you scrub or
+   pin notes to see scale, inspected views, landmarks and the next step.
+2. Complete [the survey](../stages/1-survey.md). For a missing landmark choose **Mark in preview**, click the
+   floor for a standing position or a surface for a gaze target, then **Confirm point**. **Plan walk** or
+   `python -I "<skill>/tools/walk_progress.py" "<project>" --plan` measures a draft through the local
+   scan. The planner handles one room on one level. It checks the project's exported camera. Open the brief
+   for limitations and rejected choices. Recheck timing and world pins after any calibration change.
+3. A new example route can update in place. For an existing walk Review offers the result first.
+   Inspect the proposal before applying it. A changed source requires a fresh plan. **Undo** returns
+   to the previous route. Rebuild autofocus and follow the [route and motion checks](../stages/2-walk.md).
+4. Pause and type a direction. **Here** freezes the moment as you type. Click it to anchor again.
+   An active loop or selected block can supply a range. **Pick point** adds a surface in this frame.
+   Enter or **Draft** saves privately. **Edit** changes the saved words. **Send** submits this one
+   direction, while **Submit all** also submits the other drafts and notes. If disconnected use
+   **Copy** to share a direction yourself. Review never configures an assistant.
+5. Submission, pickup and a reply are separate. A connected assistant may need a **do my notes** turn.
+   Open the status for the full reply. **Compare** uses the before picture held by this tab for the
+   same frame and look. Reloading clears those pictures. **Undo** on the latest completed request
+   restores the film and reopens the direction. A warm grade changes color, leaving scene lights intact.
 
 ### Open the window (`serve`)
 
@@ -112,7 +231,7 @@ node <skill>/review/review.mts exchange export [project] [--out <file>]
 node <skill>/review/review.mts exchange import [project] --file <file> [--apply] [--json]
 ```
 
-`export` writes `<project>/review/out/exchange.json`: the scan's transform, the camera of every frame, the stops, the timeline and, in `fields`, every number a person may change (waypoints, points to look at, looks, leans, effect, portal and graphic times). It needs neither the scan nor a GPU. The file is meant for a 3D editor such as Blender. **There is no Blender add-on yet**: this is the file it will use, and any program can read it.
+`export` writes `<project>/review/out/exchange.json`: the scan's transform, the camera of every frame, the stops, the timeline and, in `fields`, every number a person may change (waypoints, points to look at, looks, leans, effect, portal and graphic times). It needs neither the scan nor a GPU. The [Blender 5.3 companion](../blender/README.md) reads this file and writes a separate `exchange.returned.json`. Use that file with the import command above to review the changes before applying them. Other programs can also read the exchange file.
 
 - **Only `fields` comes back**, and only its numbers. To change one, set its `value` and put the value it had in `base`. All else in the file is for display.
 - A field with `"edit": false` cannot be changed here, and `why` says so in one line: a computed number, for example, or one the film does not use.
@@ -329,7 +448,7 @@ Written by `review.mts export` (and refreshed by `serve`). Its TypeScript defini
 | `compileKey` | `string` | `engineKey` with the Morph Lab values the engine reads through uniforms every frame left out (a pattern's `settings` except `settings.pattern`; a morph's `radius`, `softness` and `style`). The page reloads only when this changes; when only those values changed it applies them to the live uniforms. Equal to `engineKey` in a film with no pattern or morph. |
 | `values` | `{ effects, graphics, graphicFx, looks, leans, portals, theme }` (optional) | The plain settings of each film entry as written in the source (numbers, words and flags; no ties, points or lists), one object per entry in list order (`graphicFx` holds each graphic's companion effects), and the `src/scene.json` theme or `null`. What the inspector shows. Absent in a film from an older window. |
 | `sourceVersions` | `{ "src/blocking.ts": v, "src/gfxItems.ts": v, "src/scene.json": v }` (optional) | The versions (as `GET /api/v1/versions`) of the film files this export was built from. A client that computes an edit from this film sends them as the edit's `base`: a film file newer than the film is then a `409`, never an overwrite. Left out when a film file is linked from outside the project (the export still runs); a client then bases its edit on `GET /api/v1/versions`. |
-| `looks` | `{ id, name, note?, cues, fx?, fxWindows?, background, fxKey, repaintKey: null, report, problem, engines? }[]` (optional) | Present only when the project has a `src/looks/` folder. One entry per look file, fitted to this film by the project's own engine, with the effects, background and key the window needs to preview it. `problem` says why a look cannot be used; the other looks and the film are unaffected. An entry with the id `none` is the film without the look it uses. With looks, every frame carries the clock `t`. The film's own keys do not depend on this list. |
+| `looks` | `{ id, name, note?, cues, fx?, fxWindows?, background, fxKey, repaintKey: string \| null, repaint?, report, problem, engines? }[]` (optional) | Present only when the project has a `src/looks/` folder. One entry per look file, fitted to this film by the project's own engine, with the effects, background and key the window needs to preview it. `problem` says why a look cannot be used; the other looks and the film are unaffected. An entry with the id `none` is the film without the look it uses. With looks, every frame carries the clock `t`. The film's own keys do not depend on this list. |
 | `drafts` | `{ id, preview: "playing"\| "marker", why: string\| null }[]` | One entry per open draft that names an effect or a graphic. `playing`: the project's own `resolve` took the cue, so the film's `track.fx.items` has the effect with `draft: true` and `draftId`, and the Effects row has a block with `draftId` (anything else that reads the film skips items marked `draft`). `marker`: nothing plays; `why` is `"graphic"`, `"morph"`, `"older engine: run python tools/engine_sync.py"` (the project's engine has no `resolve`), or the engine's own reason when it refuses the cue. Only here: the export never writes `review/drafts.json`. With no drafts, `track` is exactly what `scripts/export-track.mts` writes. |
 
 Projects with custom per-moment events can optionally export `REVIEW_MARKS` (`{ t: number; label: string; row?: string }[]`) and `REVIEW_ENGINE_KEY` (any JSON-serializable value folded into `engineKey`) from `src/reviewMarks.ts`.
@@ -412,6 +531,14 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 | `POST /api/render/dismiss` | Resets a `done` or `failed` render state back to `idle` so the panel can show the three choices again (`200`, or `409` while a render is running). |
 | `POST /api/render/reveal` | Opens the folder containing the last finished render file in the system's file browser (`200`, `404` if none has finished, or `500` if the file browser could not be started). Takes no path from the request. |
 
+### Walk workspace routes
+
+| Method and path | Contract |
+|---|---|
+| `GET /api/progress` | Current brief, survey coverage, signature, missing landmarks, input `version`, `canPlan` and `route` with its state, message and details. Read again after requesting work. |
+| `POST /api/anchor` | Confirm a named point with `{version,name,world:[x,y,z]}`. Returns updated progress. A stale survey or brief returns 409. |
+| `POST /api/walk` | Request `{action:"plan",version}`, explicitly remeasure with `{action:"replan",version}` or accept the current proposal with `{action:"apply",id}`. 202 means work started. Busy, duplicate or stale requests return 409. |
+
 ## Versioned routes (`/api/v1`)
 
 The contract for every client (the page, the MCP server, a Python bridge). Same Host and Origin checks as above (a request with no `Origin` is allowed, a foreign `Origin` on a `POST`, `PATCH` or `DELETE` is `403`); `POST` bodies are JSON with `Content-Type: application/json`, even an empty `{}`. Every answer is JSON and arrives within 20 s; an error is `{ "error": "<one line saying what to do next>" }`. Every route has a sample request, success answer and error answers (with status codes) in `test/contract/v1.json`; `test/contractShape.mts` (`checkShape`) compares answers against it. Format: values in a sample only show the type; `null` matches only null; `{"$nullable": <sample>}` matches null or the sample; an object may carry `"$optional": ["key"]` for keys that can be absent; `{"$any": "text"}` matches any value (free-form data); a route's `also` lists its other success answers. The `format` entry at the top of the file says the same.
@@ -483,9 +610,16 @@ Keep the `default_tools_approval_mode` line. Without it Codex asks you before ea
 
 ### "Do my notes"
 
-1. Start the window: `node <skill>/review/review.mts <project>`. Your agent shows as connected in the window's agent bar.
+Typed directions are saved as drafts with a frame, time, active cues, optional range or point and
+source versions. In the window API, `GET /api/v1/requests?status=done` reads replies.
+`POST /api/v1/requests/:id/direct` accepts a taking `caller` and an `edit` object with a waypoint
+pace, gaze key, warmth or a combination. It verifies the rebuilt frame before returning a receipt.
+A stale anchor, lost ownership or a competing source change requires reconciliation. See the
+[versioned contract](test/contract/v1.json) for request fields and responses.
+
+1. If the window is closed, run `node "<skill>/review/review.mts" timeline "<project>"`. Your agent shows as connected in the window's agent bar.
 2. Drop Library items on the timeline, type an "@" line, or pin a note on the preview. Each becomes a draft or a note.
-3. Press **Submit**. Drafts you have not submitted are never sent to the agent.
+3. Press **Send** for one direction or **Submit all** for every saved draft and note. The MCP request list redacts unsent draft contents.
 4. Tell your agent "do my notes". It takes the requests one at a time, fits each to its place, closes each with a one-line reply and moves the playhead to the result. If you have unsent drafts it tells you how many and asks before submitting them.
 5. Watch the result in the preview. **Undo** in the window covers the agent's work too: one step per request, and it reopens that request so the agent can try again.
 
@@ -512,6 +646,7 @@ Every other agent keeps using "do my notes".
 |---|---|---|
 | `film_summary`, `list_requests`, `active_at`, `library_search` | Read the film, the open requests and the Library (items by words, with the exact example line and settings); work from the files (`window closed, from files`) when the window is closed. Draft blocks are left out. | no |
 | `history` | The newest undo steps: id, who made them, what they did. | no |
+| `direct_walk` | For a taken direction on a calibrated single-room walk, change pace, gaze or warmth and check the rebuilt film at that frame. See [request instructions](mcp/instructions.md). | no |
 | `take_request`, `give_back_request`, `close_request` | Take the oldest submitted request with its context and a still (a request taken by a session that has ended, such as the agent's own before a resume, is handed over first with its earlier edits; one another session the window heard from lately holds is named: the agent closes it if it took it itself before a restart or resume, and otherwise asks you); give it back; close it with a one-line reply (closing a request whose session has ended hands it over too; while the window still counts that session as live, the close waits up to 50 s for it). | no |
 | `submit_drafts` | Send your unsent drafts to the agent. | only after you say yes |
 | `show_moment`, `grab_still` | Move the window's playhead and highlight a block; a picture of the preview (needs the window open in a browser tab). | no |
@@ -520,11 +655,18 @@ Every other agent keeps using "do my notes".
 
 `set_value`, `retime` and `delete_entry` name entries by their position in the film the agent read (`film_summary`), so each is based on the versions that film was built from (`sourceVersions`): if a film file changed since (your edit, or the agent's own last one while the film rebuilds), the edit is refused and nothing is written, so a retried delete never removes the entry that moved up. The answer gives the step as the window labelled it (for example `dissolve speed 4 → 6`).
 
-Edits and stills need the window: without it they fail with `window not running: start it with node <skill>/review/review.mts <project>`, the server's own full path in place of `<skill>`. When its client goes away (its stdin ends) the server checks out (`agent/checkout`, waiting at most half a second) and exits, so the window stops showing it as connected at once and a request it held goes, with its edits, to the next agent session that takes or closes it. A server killed outright cannot check out: the window then counts it as gone 45 s after its last check-in, and a resumed session's `close_request` waits for that. The server's instructions (`review/mcp/instructions.md`) tell the agent how to work a request.
+Edits and stills need the window: without it they fail with `window not running: start it with node <skill>/review/review.mts timeline <project>`, the server's own full path in place of `<skill>`. When its client goes away (its stdin ends) the server checks out (`agent/checkout`, waiting at most half a second) and exits, so the window stops showing it as connected at once and a request it held goes, with its edits, to the next agent session that takes or closes it. A server killed outright cannot check out: the window then counts it as gone 45 s after its last check-in, and a resumed session's `close_request` waits for that. The server's instructions (`review/mcp/instructions.md`) tell the agent how to work a request.
 
 ## What it writes into a project
 
-Everything the review window writes lives inside `<project>/review/`, except when you click **Use for this film** or run `exchange import --apply`:
+Review stores local work under the project. The walk workspace also writes these files.
+
+- `walk-brief.json` holds intent and confirmed landmarks. The assistant and user can update it.
+- `review/out/first-walk.json` holds the most recent measured candidate and its source versions.
+- `review/drafts.json` holds saved directions, requests and Library drafts. Unfinished typing stays in the tab.
+- `src/blocking.ts` changes on first walk installation, camera edits, shape and background saves.
+
+Other project files used by Review include the following.
 
 - `review/out/film.json`: exported film document (written to a temporary file beside `film.json` and renamed into place).
 - `review/out/exchange.json`, and `review/out/exchange-before/` (only on `exchange export` and `exchange import --apply`): the exchange file, and the film files as they were before each import.

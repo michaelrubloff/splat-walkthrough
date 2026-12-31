@@ -11,7 +11,9 @@
       <div class="topbar-left">
         <nav class="view-tabs" aria-label="Film views">
           <button type="button" id="tab-review" class="btn" aria-pressed="true">Review</button>
+          <button type="button" id="btn-studio" class="btn" aria-pressed="false" aria-controls="studio" disabled>Studio</button>
           <button type="button" id="tab-library" class="btn" aria-pressed="false">Library</button>
+          <a class="btn" href="repaint" target="_top">Repaint</a>
         </nav>
         <span id="project-name" class="project-name">Loading film</span>
         <span id="move-badge" class="badge"></span>
@@ -43,6 +45,10 @@
       Drawn by a software renderer: colors and speed differ from a render
     </div>
     <div id="engine-notices" class="engine-notices" hidden></div>
+    <div class="timeline-intro" id="timeline-intro" hidden>
+      <span role="status"><strong>Example route</strong> Scrub the timeline, press <kbd>N</kbd> to pin a note, or drag an effect from Library onto the Effects track.</span>
+      <button type="button" class="btn" aria-label="Dismiss example route tip">Dismiss</button>
+    </div>
     <section id="library-panel" class="library-panel" aria-label="Film library" hidden></section>
     <main class="stage-wrap" tabindex="-1">
       <div id="stage" class="stage"></div>

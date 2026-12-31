@@ -153,7 +153,9 @@ test("the badge says sharpening while the light 4K picture plays from base color
   const view = { enginePath: "radix", liveLight: true, sharpening: true };
   const state = { playing: true, ready: true, frame: 0, exact: "live" };
   const badge = { textContent: "", title: "", dataset: { status: "" } };
+  const picking: boolean[] = [];
   const { updateHud } = pageFunctions(["resolvedExactStatus", "exactLabel", "SHARPENING_TITLE", "updateHud"], {
+    syncDirectionPick: (ready: boolean) => picking.push(ready),
     view, state, exactStatus, softwareRenderer: false, getFpsLive: () => 30, film: null, fatalError: null, drawingExact: false, transportButtons: [],
     elExact: badge, btnPlay: null, btnLoopClear: null, switches: null,
     ...Object.fromEntries(["elName", "elMove", "elRes", "elTime", "elFrame", "elFps", "elSorts", "elLoop"].map(name => [name, null])),
@@ -171,6 +173,9 @@ test("the badge says sharpening while the light 4K picture plays from base color
   assert.equal(badge.title, "");
   view.liveLight = false;
   assert.equal(shown(), "exact");
+  state.ready = false;
+  updateHud();
+  assert.deepEqual(picking, [true, true, true, false]);
 });
 
 // The page's own mount, with a stand-in view: `outcome` is how reading the rest of the saved copy ends.
