@@ -1,5 +1,6 @@
 """Capture comparison in synthetic projects. No photograph, renderer or network dependency."""
 import contextlib
+import faulthandler
 import importlib.util
 import io
 import json
@@ -194,12 +195,35 @@ class TrackTests(unittest.TestCase):
                 a.touch()
                 b.touch()
                 if j == 3:
-                    self.assertEqual(views.frames(folder, 2), [a, b])
+                    self.assertEqual(views.frames(folder, 2), [a.resolve(), b.resolve()])
                 else:
                     with self.assertRaises(views.CaptureError):
                         views.frames(folder, 2)
                 a.unlink()
                 b.unlink()
+
+    def test_render_folder_accepts_batch_alias_but_rejects_escape(self):
+        faulthandler.dump_traceback_later(15, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        batch, outside = root / "batch", root / "outside"
+        folder = batch / "plain"
+        folder.mkdir(parents=True)
+        frame = folder / "1.png"
+        frame.touch()
+        self.assertEqual(views.frames(folder / ".." / "plain", 1), [frame.resolve()])
+
+        outside.mkdir()
+        (outside / "1.png").touch()
+        link = batch / "film"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        for path in (outside, link):
+            with self.subTest(path=path), self.assertRaisesRegex(views.CaptureError, "inside this batch"):
+                views.frames(path, 1, batch=batch)
 
 
 class ProjectTests(Shots):

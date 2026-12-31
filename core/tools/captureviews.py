@@ -350,9 +350,12 @@ def compare(rows, photos, scans):
 
 # ---- local, private sheets ----
 
-def frames(folder, count):
+def frames(folder, count, *, batch=None):
     """A gap, repeated number or stray PNG could pair every subsequent render with the wrong photo."""
-    if folder.resolve() != folder:
+    # Expand aliases in the batch path, but never follow a redirected render folder.
+    if batch is None:
+        batch = folder.parent
+    if folder.resolve() != batch.resolve() / folder.name:
         raise CaptureError("keep the render folder inside this batch")
     names = list(folder.glob("*.png"))
     if len(names) != count:
@@ -462,7 +465,7 @@ def sheet(name, masks=None, keep=None):
         raise CaptureError("the tracks changed; make a new batch")
     if seconds is not None and read_json(batch / "film.json")["frames"][0]["t"] != seconds:
         raise CaptureError("the film time changed; make a new batch")
-    sequences = {key: frames(batch / key, len(sources)) for key in names}
+    sequences = {key: frames(batch / key, len(sources), batch=batch) for key in names}
     paths = mask_paths(masks, manifest["pairs"])
     rows, photos, scans = [], [], []
     with tempfile.TemporaryDirectory(dir=batch) as temp:

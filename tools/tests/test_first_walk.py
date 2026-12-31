@@ -25,12 +25,13 @@ def put(path, obj):
 
 class FirstWalkTest(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # The project must hard-link the checkout's fixture even when system temp is on another drive.
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=SKILL)))
         self.root = self.folder / 'walk'
         self.env = {**os.environ, 'SPLAT_CACHE': str(self.folder / 'cache')}
         result = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', SKILL / 'tools/new_scan.py',
                                  '--name', 'walk', '--parent', self.folder,
-                                 '--scan', FIXTURE / 'public/scene.ply'], env=self.env, capture_output=True)
+                                 '--scan', FIXTURE / 'public/scene.ply'], env=self.env, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.brief = self.root / 'walk-brief.json'
         self.scene = self.root / 'src/scene.json'
