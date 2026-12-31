@@ -69,7 +69,9 @@ function mount(e: Engine, def: VersionDef): Version {
     const items = def.fx?.items.filter(it => it.kind !== "formation");
     if (def.fx && items?.length) {
       const fx = structuredClone({ ...def.fx, items });
-      state.effects = createFx(fx, fx.glowKey, e.fxModes);
+      const shelter = items.some(it => it.kind === "snow" && it.shelter);
+      if (shelter && !e.air) throw Error("Snow shelter needs a fresh air map. Remount the scene.");
+      state.effects = createFx(fx, fx.glowKey, e.fxModes, undefined, shelter ? e.air : undefined);
       state.effects.install(layers);
       if (state.effects.weather) state.weatherProblem = weatherIssue(e, fx);
     }
@@ -125,6 +127,7 @@ export function createComparison(e: Engine, defs: VersionDef[]): Comparison {
   verify(defs);
   if (e.film?.portals.some(p => p.morphOnly)) throw Error("Choose a film without a morph.");
   if (e.portals || e.film?.portals.length) throw Error("Choose a film without portals.");
+  const mountedAir = e.air;
   const versions: Version[] = [];
   let pass: ReturnType<typeof cutPass> | undefined;
   let picture: Picture | undefined;
@@ -145,7 +148,7 @@ export function createComparison(e: Engine, defs: VersionDef[]): Comparison {
     if (e.effects?.weather || versions.some(v => v.state.effects?.weather)) return;
     e.weather?.dispose();
     e.weather = undefined;
-    e.air = undefined;
+    e.air = mountedAir;
   }
   try {
     for (const def of defs) versions.push(mount(e, def));

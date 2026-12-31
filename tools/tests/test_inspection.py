@@ -43,6 +43,17 @@ class InspectionTests(Project):
         self.assertIn("new report folder", self.inspect(fail=True))
         self.assertEqual(self.file.read_bytes(), self.before)
 
+    def test_project_root_with_alias(self):
+        self.process("-c", """
+import sys
+sys.path.insert(0, 'tools')
+import inspection
+# A different spelling of the same directory, even where symlinks require privileges.
+inspection.inventory.ROOT = inspection.inventory.ROOT / 'tools' / '..'
+inspection.main()
+""", "sign", "--label", "Valve", "--out", "out/report")
+        self.assertTrue((self.output / "index.html").exists())
+
     def test_rejects_stale_and_unaligned_reports(self):
         self.inspect("--capture", fail=True)
         self.write("src/generated/survey.json", [dict(CAMERA, x=9)])

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
@@ -9,7 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { FilmDoc } from "../src/film-types.ts";
 import { framing, focusFindings, outputFilm, motionFindings, type Framing } from "../src/outputFilm.ts";
-import { checkDisk, close, finish, renderIdentity, movie } from "../src/studioFinish.mts";
+import { activity, checkDisk, close, finish, renderIdentity, movie } from "../src/studioFinish.mts";
 import { fileVersion } from "../src/filmEdit.mts";
 
 const settings:Framing={shape:"9:16",yaw:5,pitch:3,from:60,light:1,grade:null,look:null};
@@ -53,7 +54,8 @@ test("focus metrics distinguish unknown hits from measured blur, range and free 
   assert.throws(()=>checkDisk(1024,450,640,360),/Insufficient/);
   assert.ok(checkDisk(2**30,450,640,360)>2**24);
 });
-test("draft warnings persist through resume and failure", {timeout:10_000},async t=>{
+for (const mode of ["failure","timeout with failed save"] as const)
+test("draft warnings persist through resume and " + mode, {timeout:10_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),"draft-"));
   const encoder=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough()});
   encoder.stdin.once("finish",()=>{encoder.stdout.end();encoder.stderr.end();encoder.emit("close",1);});
@@ -77,12 +79,31 @@ test("draft warnings persist through resume and failure", {timeout:10_000},async
   const st=statSync(scan);
   film.scanStamps["scene.ply"]=st.size+"-"+st.mtimeMs;
   const call=(args:any)=>finish(root,film,args,async()=>{throw Error("No rebuild");});
+  let expire!:()=>void;
+  if (mode!=="failure") {
+    const original = globalThis.setTimeout;
+    t.mock.method(globalThis,"setTimeout",(fn:()=>void,ms:number,...args:any[])=>{
+      if (ms===120000) expire=fn;
+      return original(fn,ms,...args);
+    });
+  }
   const {row}=await call({op:"start",config:settings,lo:0,hi:1});
   assert.equal(row.warning,warning);
   const {id}=row;
   assert.equal((await call({op:"status"})).active.row.warning,warning);
   const resumed=await call({op:"resume",id});
   assert.equal(resumed.row.warning,warning);
+  assert.equal(activity(root),"draft render");
+  if (mode!=="failure") {
+    writeFileSync(join(root,"review/out/deliveries.json"),"invalid");
+    const warn=t.mock.method(console,"warn",()=>{});
+    expire();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(warn.mock.callCount(),1);
+    assert.equal(activity(root),null);
+    assert.deepEqual(fs.readdirSync(join(root,"review/out")).filter(x=>x.startsWith("draft-")),[]);
+    return;
+  }
   await call({op:"fail",id,writer:resumed.writer,reason:"Drawing failed."});
   const [failed]=(await call({op:"status"})).records;
   assert.equal(failed.state,"failed");
@@ -90,7 +111,7 @@ test("draft warnings persist through resume and failure", {timeout:10_000},async
   assert.equal(failed.warning,warning);
 });
 
-test("writes are scoped to one framing, reject stale changes, hide interrupted or replaced output",async()=>{
+test("writes are scoped to one framing, reject stale changes, hide interrupted or replaced output",{timeout:10_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),"draft-"));
   try {
     const film=sample();
@@ -110,9 +131,20 @@ test("writes are scoped to one framing, reject stale changes, hide interrupted o
     writeFileSync(join(root,file),"demo");
     const row={file,id:"demo",state:"complete",bytes:4,sha:fileVersion(root,file)};
     writeFileSync(join(root,"review/out/deliveries.json"),JSON.stringify([row,{...row,id:"bad",state:"running"}]));
+    const open=fs.openSync;
+    let reads=0;
+    t.mock.method(fs,"openSync",(...args:Parameters<typeof open>)=>{
+      if (args[0]===join(root,file)) ++reads;
+      return open(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+    for (let i=0;i<2;i++) assert.equal((await call({op:"status"})).records[0].state,"complete");
     assert.equal(movie(root,"bad"),null);
     assert.equal(movie(root,"demo"),join(root,file));
+    assert.equal(reads,1);
     writeFileSync(join(root,file),"evil");
+    fs.utimesSync(join(root,file),1,1);
     assert.equal(movie(root,"demo"),null);
     await assert.rejects(call({op:"start",lo:0,hi:90}),/range/);
     await assert.rejects(call({op:"frame",id:"bad"}),/no longer active/);

@@ -150,6 +150,7 @@ def open_film(context, filepath):
     doc = ex.load(path)
     points, strips = _validate(doc)
     original = context.window.scene
+    cameras, actions = set(bpy.data.cameras), set(bpy.data.actions)
     walk = bpy.data.scenes.new("Walkthrough")
     timing = bpy.data.scenes.new("Walkthrough timing")
     text = bpy.data.texts.new("Original exchange.json")
@@ -184,6 +185,10 @@ def open_film(context, filepath):
         bpy.data.scenes.remove(walk)
         bpy.data.scenes.remove(timing)
         bpy.data.texts.remove(text)
+        for collection, before in ((bpy.data.cameras, cameras), (bpy.data.actions, actions)):
+            for block in set(collection) - before:
+                if not block.users:
+                    collection.remove(block)
         raise
     return walk
 
@@ -196,6 +201,7 @@ def load_scan(walk, filepath):
     if any(o.get("sw_scan") for o in walk.objects):
         raise ex.ExchangeError("This scene already has a scan.")
     before = set(walk.objects)
+    clouds = set(bpy.data.pointclouds)
     try:
         bpy.ops.wm.ply_import(filepath=str(path))
         added = list(set(walk.objects) - before)
@@ -209,6 +215,9 @@ def load_scan(walk, filepath):
     except Exception:
         for obj in set(walk.objects) - before:
             bpy.data.objects.remove(obj, do_unlink=True)
+        for cloud in set(bpy.data.pointclouds) - clouds:
+            if not cloud.users:
+                bpy.data.pointclouds.remove(cloud)
         raise
 
 

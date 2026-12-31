@@ -208,6 +208,31 @@ class ObstacleTest(unittest.TestCase):
         self.assertTrue(result['pause']['occluded'])
         self.assertIn('post hidden or off center at frame 177', reasons)
 
+    def test_walk_edit_and_planner_skip_only_invalid_rows(self):
+        code = """
+import sys
+from types import SimpleNamespace
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+import first_walk, walk_edit
+assert walk_edit.Room is first_walk.Room
+def measure(x):
+    scene = SimpleNamespace(world=lambda **_: dict(x=x, h=np.zeros(len(x)), z=np.zeros(len(x))))
+    stairs = SimpleNamespace(load_floor=lambda: ({'nx': 0}, None))
+    return walk_edit.Room(scene, stairs, {'start': np.zeros(3), 'end': np.array([1, 0, 0])})
+room = measure([0, np.inf, 1, np.nan])
+assert room.space.n == 2 and walk_edit.map_data(room)['geometry']['floorSamples'] == 2
+try:
+    measure([np.nan, np.inf])
+except ValueError as error:
+    assert 'No usable geometry' in str(error)
+else:
+    raise AssertionError('accepted an empty scan')
+"""
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', code, SKILL / 'tools'],
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_route_detours_around_sparse_barrier_and_stops_at_closed_wall(self):
         for closed in (False, True):
             floor = np.mgrid[0:6:.1, 0:5:.1].reshape(2, -1)

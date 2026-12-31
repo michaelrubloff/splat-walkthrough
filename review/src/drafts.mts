@@ -28,6 +28,14 @@ const directionSchema = z.object({
   scanStamps: z.record(z.string(), z.string().max(128)),
 });
 export type Direction = z.infer<typeof directionSchema>;
+function parseDirection(value: unknown): Direction {
+  const result = directionSchema.safeParse(value);
+  if (!result.success) {
+    const field = result.error.issues[0].path.join(".");
+    throw Error(`Check the direction${field ? " field " + field : ""}. Capture the frame again.`);
+  }
+  return result.data;
+}
 export type DirectionChange = {
   version: string; step: number; beforePose: string; camera: boolean; grade: boolean;
 };
@@ -147,7 +155,7 @@ export const checkNewDraft = (raw: unknown): NewDraft => {
   }
   return {
     ...(raw.key !== undefined ? { key: raw.key } : {}),
-    ...(raw.direction === undefined ? {} : { direction: directionSchema.parse(raw.direction) }),
+    ...(raw.direction === undefined ? {} : { direction: parseDirection(raw.direction) }),
     item: checkItem(raw.item),
     cue: checkCue(raw.cue),
     text: raw.text,
@@ -190,7 +198,7 @@ export const checkDraftPatch = (raw: unknown): DraftPatch => {
     } else if (key === "active") {
       patch.active = checkActive(raw.active, "draft");
     } else if (key === "direction") {
-      patch.direction = directionSchema.parse(raw.direction);
+      patch.direction = parseDirection(raw.direction);
     } else {
       throw new Error(`unknown patch field: ${key}`);
     }

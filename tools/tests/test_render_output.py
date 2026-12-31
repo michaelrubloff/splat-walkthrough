@@ -51,6 +51,24 @@ class RenderOutputTest(unittest.TestCase):
                 self.assertEqual(Path(folder, "tools/out/hf_render.log").read_bytes(), data)
             return result
 
+    def test_slow_job_cleanup_after_success(self):
+        code = """
+import sys
+from unittest.mock import Mock
+sys.path.insert(0, sys.argv[1])
+import render_process as r
+r.kernel = Mock()
+r.kernel.WaitForSingleObject.return_value = 258
+job = Mock(returncode=0)
+job._members.return_value = [1]
+r._WindowsRender._drain(job)
+job._close_job.assert_called_once()
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", code, ROOT / "core/tools"],
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Warning", result.stderr)
+
     def test_hyperframes_scan_workers(self):
         args = ("hyperframes/tools/hf_render.py", b"dummy", "--track", "track.json", "--out", "movie.mp4")
         self.assertNotIn("--scan-workers", self.launch(*args).builder)

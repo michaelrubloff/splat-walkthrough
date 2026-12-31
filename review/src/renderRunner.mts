@@ -856,7 +856,8 @@ export const createRenderRunner = (
         const failure = (message: string) => job.warning ? message + " " + job.warning : message;
         if (spawnErr) {
           const python = renderPythonChoice(root, renderPlan.machine.platform, deps?.python);
-          const missing = (spawnErr as NodeJS.ErrnoException).code === "ENOENT" && chosen.command?.command === python.exe;
+          const error = spawnErr as NodeJS.ErrnoException;
+          const missing = error.code === "ENOENT" && (error.path ?? (deps?.spawn ? command : exe)) === python.exe;
           const reason = missing ? renderPythonAdvice(python, renderPlan.machine.platform) : spawnErr.message;
           pushLastLine(job, spawnErr.message);
           if (job.ownsOutput) cleanupPartialOutputs(job.absOutPath);

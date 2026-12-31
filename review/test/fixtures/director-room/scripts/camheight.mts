@@ -1,6 +1,7 @@
 // Run with: node scripts/camheight.mts  -- lens height above the floor UNDERFOOT (the tread or level the walker stands
 // on, src/floor.ts) and tilt over the path: QA for "how tall does the walker read". preflight parses the first line.
-// Fails if the median is outside 1.62-1.68 m.
+// Check an explicit walking height within 3 cm, otherwise use 1.62-1.68 m.
+import * as blocking from "../src/blocking.ts";
 import { camPositionAt, virtQuatAt, DURATION_S, timelineForTools } from "../src/motion.ts";
 import * as THREE from "three";
 const { perFrame: pf, move, glide } = timelineForTools();
@@ -29,6 +30,9 @@ if (move === "glide" && glide) {
   process.exit(0);
 }
 const med = q(L, 0.5);
-const ok = med >= 1.62 && med <= 1.68;
-console.log(ok ? "PASS" : `FAIL: median ${med.toFixed(3)} m is outside 1.62-1.68 m`);
+const target = (blocking as { WALK_LENS_HEIGHT?: number }).WALK_LENS_HEIGHT;
+const lo = target === undefined ? 1.62 : target - 0.03;
+const hi = target === undefined ? 1.68 : target + 0.03;
+const ok = med >= lo && med <= hi;
+console.log(ok ? "PASS" : `FAIL: median ${med.toFixed(3)} m is outside ${lo.toFixed(2)}-${hi.toFixed(2)} m`);
 process.exit(ok ? 0 : 1);

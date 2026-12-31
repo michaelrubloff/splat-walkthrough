@@ -1125,6 +1125,13 @@ for (const [kind, res, startSize, width] of [
         headers: { "content-type": "application/json" }, body: JSON.stringify({ shape }), signal: AbortSignal.timeout(WAIT_MS) });
       for (const bad of ["3:2", "constructor"]) assert.equal((await post(bad)).status, 400);
       assert.equal(readFileSync(blocking, "utf8"), source);
+      const catalog = join(root, "review/studio.json");
+      writeFileSync(catalog, JSON.stringify({versions:[],lock:{lo:0,hi:2,digest:"locked"}}));
+      const locked = await post("9:16");
+      assert.equal(locked.status, 409);
+      assert.match((await locked.json()).error, /Release the camera lock/);
+      assert.equal(readFileSync(blocking, "utf8"), source);
+      writeFileSync(catalog, JSON.stringify({versions:[],lock:null}));
       const saved = await post("9:16");
       assert.equal(saved.status, 200, saved.ok ? undefined : await saved.text());
       assert.equal((await saved.json()).track.shape, "9:16");

@@ -2483,7 +2483,6 @@ window.addEventListener("keydown", (e) => {
     syncPickArmedClass();
     return;
   }
-  if (e.target instanceof Element && e.target.closest("#studio,#btn-studio")) return;
   if (renderView.isOpen()) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -2491,6 +2490,7 @@ window.addEventListener("keydown", (e) => {
     }
     return;
   }
+  if (e.target instanceof Element && e.target.closest('#studio,#btn-studio[aria-pressed="true"]')) return;
   if (e.key === "Escape" && !e.repeat && directionPicking) {
     e.preventDefault();
     directionPick.click();

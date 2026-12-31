@@ -53,6 +53,14 @@ assert '.ply' not in setup.trouble[-1][1]
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_duration_above_planner_limit(self):
+        result = subprocess.run([sys.executable, "-I", ROOT / "tools/new_scan.py", "--name", "walk",
+                                 "--scan", "missing.ply", "--brief", "walk", "--duration", "120.1"],
+                                cwd=self.folder, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("120 seconds", result.stderr)
+        self.assertFalse((self.folder / "walk").exists())
+
     def test_same_ply_compares_size_and_content(self):
         a = self.folder / "a.ply"
         a_copy = self.folder / "a_copy.ply"

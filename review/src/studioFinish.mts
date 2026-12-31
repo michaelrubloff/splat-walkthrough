@@ -111,7 +111,9 @@ type Job = {
 };
 const jobs = new Map<string,Job>();
 const measuring = new Map<string,Promise<unknown>>();
-export const busy = (root:string) => jobs.has(root) || measuring.has(root);
+export const activity = (root:string) => jobs.get(root)?.row.meter ? "exposure measurement" :
+  jobs.has(root) ? "draft render" : measuring.has(root) ? "focus measurement" : null;
+export const busy = (root:string) => !!activity(root);
 function rows(root:string):RecordRow[] { return read(root,log,[]); }
 function save(root:string,row:RecordRow) {
   editProjectFile(root,log,src=>JSON.stringify([row,...(src ? JSON.parse(src) : []).filter((x:RecordRow)=>x.id!==row.id)]));
@@ -124,11 +126,19 @@ function fileHash(path:string) {
     return h.digest("hex");
   } finally { closeSync(fd); }
 }
+const verified = new Map<string,{stamp:string; sha:string}>();
 function playable(root:string,row:RecordRow) {
   if (row.state !== "complete" || !row.file || !/^review\/out\/cut_\d+x\d+_v\d+\.mp4$/.test(row.file)) return null;
   const path = join(out(root),row.file.slice("review/out/".length));
-  const st = lstatSync(path,{throwIfNoEntry:false});
-  return st?.isFile() && st.size === row.bytes && fileHash(path)===row.sha ? path : null;
+  const st = lstatSync(path,{bigint:true,throwIfNoEntry:false});
+  if (!st?.isFile() || Number(st.size)!==row.bytes) return null;
+  const stamp = [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join("/");
+  let entry = verified.get(path);
+  if (entry?.stamp!==stamp) {
+    entry = {stamp,sha:fileHash(path)};
+    verified.set(path,entry);
+  }
+  return entry.sha===row.sha ? path : null;
 }
 export function movie(root:string,id:string) {
   const row = rows(root).find(r=>r.id===id);
@@ -139,8 +149,9 @@ function finishRow(root:string,job:Job,state:RecordRow["state"],reason?:string) 
   jobs.delete(root);
   clearTimeout(job.timer);
   Object.assign(job.row,{state,seconds:(Date.now()-job.row.started)/1000,reason});
-  save(root,job.row);
-  rmSync(job.scratch,{recursive:true,force:true,maxRetries:3});
+  try { save(root,job.row); } catch (err) { console.warn("Could not save draft status.",err); }
+  try { rmSync(job.scratch,{recursive:true,force:true,maxRetries:3}); }
+  catch (err) { console.warn("Could not remove draft files.",err); }
 }
 function stop(root:string,job:Job,reason?:string) {
   return job.stop ??= (async()=>{
@@ -156,7 +167,7 @@ export async function close(root:string) {
 }
 function touch(root:string,job:Job) {
   clearTimeout(job.timer);
-  job.timer = setTimeout(()=>void stop(root,job,"Drawing stopped. Reopen the project and retry."),120000);
+  job.timer = setTimeout(()=>void stop(root,job,"Drawing stopped. Reopen the project and retry.").catch(err=>console.warn("Could not stop draft.",err)),120000);
   job.timer.unref();
 }
 

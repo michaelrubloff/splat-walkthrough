@@ -91,6 +91,15 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
   const progress=el("progress") as HTMLProgressElement;
   let data:any, stamp="", operation=false, active="", snapshot="", statusRequest=0;
   let config:FramingSet={};
+  const fields=["yaw","pitch","from","look","light","grade"] as const;
+  const drafts=new Map<Shape,{values:Record<string,string>;revision:string;original?:Framing}>();
+  let refused:Shape|undefined, failure="";
+  function remember() {
+    const key=shape(), draft=drafts.get(key);
+    const values=Object.fromEntries(fields.map(id=>[id,input(id).value]));
+    drafts.set(key,{values,revision:draft?.revision??data?.revision,original:draft ? draft.original : config[key]});
+  }
+  for(const id of fields) input(id).oninput=remember;
   function atFrame() {
     const index=api.frame();
     const sigma=(value:number|null|undefined)=>value==null?"?":value.toFixed(2);
@@ -163,13 +172,24 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     set("warning","Focus and exposure refer to the shared camera. Recheck the picture after a shape or look change.");
   }
   function load() {
-    const c=config[shape()]??defaults();
-    for(const key of ["yaw","pitch","from","look","light"] as const) input(key).value=String(c[key]??"");
-    input("grade").value=c.grade===null?"":String(c.grade*100);
+    const c=config[shape()]??defaults(), draft=drafts.get(shape());
+    const looks=el("look") as HTMLSelectElement;
+    looks.replaceChildren(new Option("As edited",""));
+    for(const look of api.film().looks??[]) if(!look.problem) looks.add(new Option(look.name,look.id));
+    for(const key of fields) {
+      const value=draft?.values[key]??String(key==="grade" && c.grade!==null ? c.grade*100 : c[key]??"");
+      if(input(key).value!==value) input(key).value=value;
+      if(key==="look" && value && !input(key).value) {
+        looks.add(new Option("Unavailable · "+value,value));
+        looks.value=value;
+        api.message("The selected look is unavailable. Choose a look before saving.");
+      }
+    }
     el("shot").replaceChildren(); set("caption",""); plan(); checks();
   }
   function controls() {
     for(const id of ["render","full","focus","meter","preview","original"]) input(id).disabled=operation || !!active;
+    input("save").disabled=operation || !data || !!refused;
     el("cancel").hidden=!active;
     el("resume").hidden=operation || !active;
   }
@@ -202,22 +222,35 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     const seq=++statusRequest;
     const response=await call({op:"status"});
     if(seq!==statusRequest) return;
+    const changed=data && JSON.stringify(config[shape()])!==JSON.stringify(response.config[shape()]);
     data=response;
     config=data.config;
     active=data.active?.row?.id??"";
-    if(reset) load(); else checks();
+    if(refused) {
+      const draft=drafts.get(refused);
+      if(draft && JSON.stringify(draft.original)!==JSON.stringify(config[refused])) {
+        drafts.delete(refused);
+        input("shape").value=refused;
+        reset=true;
+        failure="Framing changed in another tab. Review the saved "+refused+" values now shown before editing again.";
+      } else if(draft) draft.revision=data.revision;
+      refused=undefined;
+    }
+    if(changed && !drafts.has(shape())) api.message("Showing the latest saved "+shape()+" framing.");
+    if(reset || changed) load(); else checks();
     if(active) set("memory",data.active.row.warning??"");
-    if(active && !operation) set("status","Render in progress at f"+data.active.next+". Resume here if the drawing tab closed.");
+    if(failure) set("status",failure);
+    else if(active && !operation) set("status","Render in progress at f"+data.active.next+". Resume here if the drawing tab closed.");
     controls(); records(); plan(); atFrame();
   }
   async function run(task:()=>Promise<unknown>) {
     if(operation) return;
-    operation=true; controls();
+    operation=true; failure=""; controls();
     try { await task(); }
-    catch(e) { set("status",(e as Error).message); }
+    catch(e) { failure||=(e as Error).message; set("status",failure); }
     finally {
       operation=false; controls();
-      await sync().catch(e=>set("status",e.message));
+      await sync().catch(e=>set("status",failure||e.message));
     }
   }
   function action(name:string,fn:()=>Promise<unknown>) {el(name).onclick=()=>void run(fn);}
@@ -255,7 +288,7 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
       await draw(cut,[row.width,row.height],async view=>{
         for(let f=job.next;f<=row.hi;f++) {
           if(active!==id) return;
-          if(await view.drawExact(f,row.meter?"meter":"final",f===job.next)!=="exact") throw new Error("Unsettled frame "+f);
+          if(await view.drawExact(f,row.meter?"meter":"final",true)!=="exact") throw new Error("Unsettled frame "+f);
           const data=(await view.canvasPng()).split(",")[1];
           if (!data) throw Error("Insufficient memory for this frame. Try a smaller size.");
           // Bounded posts also support noisy 4K PNGs without raising the server's request limit.
@@ -291,9 +324,19 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
   });
   action("meter",()=>start(0,api.film().timeline.frames-1,true));
   action("save",async()=>{
-    const result=await call({op:"save",config:selected(),revision:data.revision});
+    const key=shape(), draft=drafts.get(key), revision=draft?.revision??data.revision;
+    const result=await call({op:"save",config:selected(),revision}).catch(e=>{
+      if(e.status===409) refused=key;
+      throw e;
+    });
+    if(drafts.get(key)===draft) drafts.delete(key);
+    for(const [other,copy] of drafts) if(copy.revision===revision) {
+      copy.revision=result.revision;
+      if(other===key) copy.original=result.config;
+    }
+    config[key]=result.config;
     data.revision=result.revision;
-    await api.call("state"); set("status","Saved "+shape()+" framing in this project.");
+    await api.call("state"); set("status","Saved "+key+" framing in this project.");
   });
   action("preview",()=>preview(false));
   action("original",()=>preview(true));
@@ -301,7 +344,7 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
   action("render",()=>start(num("lo"),num("hi")));
   action("resume",async()=>render(await call({op:"resume",id:active})));
   el("cancel").onclick=async()=>{
-    const id=active; active="";
+    const id=active; active=""; failure="";
     try { await call({op:"cancel",id}); set("status","Cancelled. No partial file was published."); }
     catch(e) { set("status",(e as Error).message); }
     await sync().catch(()=>{});
@@ -312,7 +355,7 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     document.getElementById("studio-close")?.click();
     render.click();
   };
-  el("here").onclick=()=>{input("from").value=String(api.frame());checks();};
+  el("here").onclick=()=>{input("from").value=String(api.frame());remember();checks();};
   el("selection").onclick=()=>{
     const range=api.selection().loop;
     if(!range) return set("status","Select a loop on the timeline first.");
@@ -327,11 +370,12 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     if(stamp===current) {atFrame(); return;}
     stamp=current;
     if(snapshot && snapshot!==stamp) set("caption","Cached frame · preview again after changes.");
-    const looks=el("look") as HTMLSelectElement;
-    looks.replaceChildren(new Option("As edited",""));
-    for(const look of film.looks??[]) if(!look.problem) looks.add(new Option(look.name,look.id));
-    if(!data) input("shape").value=film.track.shape??"16:9";
-    if(num("hi")>=film.timeline.frames) input("hi").value=String(film.timeline.frames-1);
+    if(!data && !drafts.size) input("shape").value=film.track.shape??"16:9";
+    controls();
+    if(num("hi")>=film.timeline.frames) {
+      input("hi").value=String(film.timeline.frames-1);
+      if(data) api.message("The cut is shorter. Last frame now matches its end.");
+    }
     void sync(true).catch(e=>set("status",e.message));
   };
 }

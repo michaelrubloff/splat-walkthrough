@@ -17,7 +17,7 @@ Try this entry in `EFFECTS` in `src/blocking.ts`. Compare `shelter: 0` with `she
 { kind: "snow", at: .5, grow: 3, flakes: 20000, fog: .003, shelter: 1 }
 ```
 
-Shelter fades falling flakes below measured roofs in proportion to cover. It leaves the procedural mist and ground coverage alone. A positive value requires the map. Thin roof edges, open-sided structures and scan gaps can fool the estimate. Inspect transitions on both sides of the threshold.
+Shelter fades falling flakes below measured roofs in proportion to cover. It leaves the procedural mist and ground coverage alone. A positive value requires the map. To compare looks, open the film with the map loaded before selecting sheltered snow. If Compare asks for a fresh map, reload the scene with shelter enabled. The PlayCanvas adapter refuses sheltered snow. Thin roof edges, open-sided structures and scan gaps can fool the estimate. Inspect transitions on both sides of the threshold.
 
 ## Try deeper shadows on tire tracks and curbs
 

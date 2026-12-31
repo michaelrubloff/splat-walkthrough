@@ -15,11 +15,14 @@ start at zero and both ends of a selection are included.
    standing position, use arrows on the map or type room coordinates in metres. Escape cancels a drag.
    **Gaze** picks a surface in the picture. Adjust the turn offset and duration separately.
    **Time** changes the hold or pace. Keeping the length borrows time from another pause.
+   Typed values stay with each handle or gaze key during refreshes. Apply them before adding or
+   removing handles or keys. Check the status line if a change forces a reset.
    Preview timing and check cues, notes and world points before accepting. A failed clearance check
    leaves the previous walk in place. Inspect the indicated frame and measure a bypass when available.
 2. **Cuts** saves a named version. Set In and Out, then lock the loop to protect camera samples.
    Without a loop the lock covers the opening through the playhead. Locks apply to the shared
-   camera path and gaze. Focus, exposure, grade and output framing have separate controls.
+   camera path and gaze. Select **Unlock** before saving a different project shape.
+   Focus, exposure, grade and output framing have separate controls.
 3. **Direct** interprets a small vocabulary locally. Try “Keep the first five seconds unchanged”
    or “Give me two endings. Start the turn earlier in one and make the other gentler and warmer.”
    Choose **Propose**, inspect the numbers, then measure, change or reject them. Save both to
@@ -32,10 +35,13 @@ start at zero and both ends of a selection are included.
    undo and redo unless the project diverges. Keep `review/studio.json`, `review/cuts` and the
    project sources together. This is local working history, with no publishing or approval.
 5. **Finish** rebuilds autofocus and meters exposure. Inspect warnings at playback speed, including
-   subject framing, braking and flicker. Save a separate correction for each shape. Preview safe guides
+   subject framing, braking and flicker. Switching shapes keeps unsaved corrections for each shape
+   in this tab. Use **Save framing** to keep them after a reload. If another tab saved different
+   values for that shape, review the reloaded values before editing again. Preview safe guides
    and inspect the actual decoded file. **Render range** uses the selected endpoints. A full local
    render draws exact frames in this tab and streams them to local FFmpeg. Keep the worker open.
-   Reopen Finish to resume after a tab reload, or retry a failed attempt after a restart. Checked
+   Reopen Finish to resume after a tab reload. If the graphics device is lost, reload and retry
+   the failed draft. Checked
    files receive new names in `review/out`. The [project Render panel](#render) uses the saved
    project settings. A draft or an automated check never grants production approval.
 6. In **Cuts**, export a recipe for another measured room with the same named subjects and
@@ -75,7 +81,8 @@ On a single card with a readable memory count, Review compares free memory with 
 the combined size of the project's public PLY files. Below that estimate the job starts with a warning
 showing both numbers. It may run slowly or fail. Without a reading, Review skips the automatic check.
 Set `SPLAT_GPU_MIN_FREE_MIB` to a positive integer to refuse jobs below that many free MiB or without
-a valid reading. Set it to zero to skip the memory check. The reservation stays in effect either way.
+a valid reading. An empty value uses the automatic estimate. Zero skips the memory check.
+A required minimum above the card's total capacity fails immediately. The reservation still applies.
 
 ## Compare two looks
 
@@ -136,7 +143,7 @@ If the preview fails, keep the project and [survey from its files](../stages/1-s
 
 ### From a brief to a directed edit
 
-1. The assistant passes the original request and any explicit `--duration` in seconds, `--shape`,
+1. The assistant passes the original request and any explicit `--duration` (over 0 and up to 120 seconds), `--shape`,
    `--start`, `--end`, `--subject` and `--reveal`. The last four are names. A new project stores these
    in `walk-brief.json`. On resume the same file remains in use. Expand the brief while you scrub or
    pin notes to see scale, inspected views, landmarks and the next step.

@@ -135,6 +135,26 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
   let cache="", busy=false, loading="", selected=0, look=1, tab="Move";
   let lastStop=-1, initial=true, timing="hold";
   let picked:Vec3|null=null;
+  const fields:Record<string,string[]>={move:["U","V"],hold:["Hold"],pace:["Pace"],name:["Name"],
+    look:["Offset","Duration","Ease","Target"],lens:["Height","Fov"]};
+  const drafts=new Map<string,string>();
+  const key=(kind:string,id:string,index:number)=>id+":"+(kind==="lens" ? 0 : index);
+  const indexFor=(kind:string)=>kind==="look"?look:selected;
+  for(const [kind,ids] of Object.entries(fields)) for(const id of ids)
+    input(id).addEventListener("input",()=>drafts.set(key(kind,id,indexFor(kind)),input(id).value));
+  function load(kind:string,id:string,value:string|number) {
+    const name=key(kind,id,indexFor(kind)), draft=drafts.get(name);
+    if(draft!==undefined) {
+      if(!input(id).disabled && (id!=="Target" || Array.from(sel(id).options).some(o=>o.value===draft))) {
+        if(input(id).value!==draft) input(id).value=draft;
+        return;
+      }
+      drafts.delete(name);
+      api.message("The route changed. "+id+" is unavailable, so its unsaved value was cleared.");
+    }
+    if(typeof value==="string") input(id).value=value;
+    else set(id,value);
+  }
   let drag:{id:number;at:Point;now:Point;kind:"move"|"hold";base:string;dwell?:number}|null=null;
   let rejected:{a:Point;b:Point}|null=null;
   const status=(text:string,error=false)=>{
@@ -157,10 +177,10 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     const l=data.looks[look];if(!l) return;
     picked=null;
     get("XYZ").textContent="";
-    sel("Target").value=l.target;
-    set("Offset",l.o);set("Duration",l.dur);set("Ease",100*l.ease);
     input("Offset").disabled=input("Duration").disabled=look===0;
     input("Ease").disabled=!data.extended || look===0;
+    load("look","Target",l.target);
+    load("look","Offset",l.o);load("look","Duration",l.dur);load("look","Ease",100*l.ease);
     get("Arrival").textContent=look? "Offset from "+pair(l.t-l.o)+" s. More ease softens the endpoints. Turn speed may extend the duration." : "Opening gaze from frame 0.";
   }
   function choose(index:number,seek=false) {
@@ -169,11 +189,11 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     selected=limit(index,0,points.length-1);
     const wp=points[selected];
     sel("Point").selectedIndex=selected;
-    set("U",wp.u);set("V",wp.v);set("Hold",wp.dwell??0);set("Pace",wp.speed??.55);
+    load("move","U",wp.u);load("move","V",wp.v);load("pace","Pace",wp.speed??.55);
     const stop=data.stops.find(s=>s.wp===selected);
     timing=stop?"hold":"pace";
-    input("Name").value=stop?.name??"";
     input("Name").disabled=input("Hold").disabled=btn("HoldApply").disabled=btn("Rename").disabled=!stop;
+    load("name","Name",stop?.name??"");load("hold","Hold",wp.dwell??0);
     btn("PaceApply").disabled=selected===0;
     btn("Remove").disabled=selected===0||selected===points.length-1;
     if(stop) sel("Beat").selectedIndex=data.beats.findIndex(b=>b.name===stop.name);
@@ -193,12 +213,22 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     lastStop=currentStop();
     if(initial && lastStop>=0)selected=lastStop;
     initial=false;
+    for(const name of drafts.keys()) {
+      const id=name.split(":")[0];
+      if(fields.lens.includes(id)) continue;
+      const changed=fields.look.includes(id) ? sel("Look").options.length!==data.looks.length :
+        sel("Point").options.length!==film.route.waypoints.length;
+      if(changed) {
+        drafts.delete(name);
+        api.message("The number of handles or gaze keys changed. Unsaved values for those controls were cleared.");
+      }
+    }
     options("Point",film.route.waypoints.map((w,i)=>(i+1)+" · "+(data!.stops.find(s=>s.wp===i)?.name??"Waypoint")),selected);
     options("Look",data.looks.map((l,i)=>(i===0?"Start":"Turn "+i)+" · "+l.target),look);
     sel("Target").replaceChildren(...[...film.subjects.map(s=>s.name),"path","pathLow"].map(name=>new Option(name,name)));
     options("Beat",data.beats.map(b=>b.name),0);
-    set("Height",data.height);set("Fov",data.hfov);
     input("Height").disabled=!data.extended;
+    load("lens","Height",data.height);load("lens","Fov",data.hfov);
     get("Summary").textContent="Route · "+data.geometry.floorSamples+" floor samples · "+Math.round(100*data.res)+" cm grid";
     get("Controls").hidden=false;
     fillLook();choose(selected);
@@ -315,12 +345,22 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     if(cache!==base()) {void refresh(true);return;}
     busy=true;
     const active=cache;
+    const submitted=new Map(drafts);
     const jump=btn("Jump"),detour=btn("Detour");
     jump.hidden=detour.hidden=true; rejected=null;details([]);
     status("Sampling the full walk and checking sightlines…");
     try {
       const result=await api.call(preview?"measure":"camera",{edit});
-      if(preview && base()!==active) return;
+      if(preview && base()!==active) {
+        status("The cut changed. Preview the updated walk again.");
+        return;
+      }
+      if(!preview) for(const change of Array.isArray(edit)?edit:[edit]) {
+        for(const id of fields[change.kind]??[]) {
+          const name=key(change.kind,id,change.index);
+          if(drafts.get(name)===submitted.get(name)) drafts.delete(name);
+        }
+      }
       status((preview?"Preview only":"Rebuilt")+" · "+result.frames+" frames · "+(result.details?.[1]??"Measured camera"));
       details(result.details??[]);
       get<HTMLDetailsElement>("Details").open=preview;
@@ -507,7 +547,8 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     if(!busy && !loading && base() && base()!==cache) {cancel();void refresh();}
     if(data && !drag && !busy && !loading) {
       const stop=currentStop();
-      if(stop!==lastStop && stop>=0 && !host.contains(document.activeElement)) choose(stop);
+      if(stop!==lastStop && stop>=0 && !host.contains(document.activeElement) &&
+        !["U","V","Hold","Pace","Name"].some(id=>drafts.has(id+":"+selected))) choose(stop);
       lastStop=stop;
     }
     draw();

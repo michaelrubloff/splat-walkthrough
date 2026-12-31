@@ -170,14 +170,18 @@ def free_mib():
     """Only use a reading for a single, unambiguous device. Never add GPU capacities."""
     smi = shutil.which("nvidia-smi")
     if not smi:
-        return None
+        return None, None
     try:
-        report = subprocess.run([smi, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+        report = subprocess.run([smi, "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits"],
                                 capture_output=True, timeout=5)
         value = report.stdout.strip()
-        return int(value) if not report.returncode and value.isdigit() else None
+        if not report.returncode and len(value.splitlines()) == 1:
+            free, _, total = value.partition(b",")
+            return (int(free) if free.strip().isdigit() else None,
+                    int(total) if total.strip().isdigit() else None)
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        pass
+    return None, None
 
 
 def headroom(project):
@@ -195,7 +199,7 @@ def reserve(name, project, callback=None, *, wait_s=0, min_free_mib=None, poll_s
     With warn_low_memory only the automatic estimate can be exceeded at launch.
     """
     if min_free_mib is None:
-        min_free_mib = os.getenv("SPLAT_GPU_MIN_FREE_MIB")
+        min_free_mib = os.getenv("SPLAT_GPU_MIN_FREE_MIB") or None
     if min_free_mib is not None and not str(min_free_mib).isdecimal():
         raise LockBusy("SPLAT_GPU_MIN_FREE_MIB must be a nonnegative integer")
     if not math.isfinite(wait_s) or wait_s < 0:
@@ -207,8 +211,10 @@ def reserve(name, project, callback=None, *, wait_s=0, min_free_mib=None, poll_s
         record = try_take(path, name)
         if record:
             try:
-                available = free_mib() if floor else 0
+                available, total = free_mib() if floor else (0, None)
                 limit = " (SPLAT_GPU_MIN_FREE_MIB)" if warn_low_memory and min_free_mib is not None else ""
+                if total is not None and floor > total and (not warn_low_memory or min_free_mib is not None):
+                    raise LockBusy(f"GPU has {total} MiB total, need {floor} MiB{limit}")
                 if available is None and min_free_mib is not None:
                     raise LockBusy("cannot verify requested free GPU memory on this machine" + limit)
                 if available is None or available >= floor or (warn_low_memory and min_free_mib is None):
@@ -290,7 +296,11 @@ def main(argv=None):
             if a.new_output:
                 print("[gpulock] output reserved", flush=True)
             with subprocess.Popen(command) as child:
-                track_child(record, child.pid)
+                try:
+                    track_child(record, child.pid)
+                except Exception as exc:
+                    # The job has already launched. A busy exit here could cause a duplicate render.
+                    say(f"gpulock: warning: could not track the running child: {exc}")
                 return child.wait()
     except (LockBusy, deps.DepsError) as exc:
         print(f"gpulock: {exc}", file=sys.stderr)

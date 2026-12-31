@@ -9,6 +9,7 @@ export const useLiveLight = (engine: EnginePath, size: Size, playing: boolean): 
   engine === "radix" && playing && Math.min(...size) === 2160;
 
 type GPUCanvas = { getConfiguration(): { device: {
+  lost?: Promise<{message:string}>;
   pushErrorScope(filter: "out-of-memory" | "validation"): void;
   popErrorScope(): Promise<{ message: string } | null>;
 } } | null };
@@ -24,12 +25,15 @@ const release = (resources: ({ dispose(): void } | undefined)[]): void => {
   }
 };
 
+const deviceLoss = new WeakMap<object, string>();
+
 // Three allocates textures on their first draw. Include that draw in the trial
 // and wait for the WebGPU error scopes before releasing the previous targets.
 export const checkAllocation = async (engine: RadixEngine, draw: () => Promise<void>): Promise<void> => {
   const context = engine.renderer.getContext() as unknown as GPUCanvas | WebGL2RenderingContext;
   if ("getError" in context) {
     await draw();
+    if (context.isContextLost?.()) throw new Error("The graphics device was lost. Retry the draft.");
     if (context.drawingBufferWidth !== engine.rtA.width || context.drawingBufferHeight !== engine.rtA.height) {
       throw new Error("The canvas exceeds the available GPU memory.");
     }
@@ -39,12 +43,18 @@ export const checkAllocation = async (engine: RadixEngine, draw: () => Promise<v
   }
   const device = context.getConfiguration()?.device;
   if (!device) throw new Error("The GPU canvas is unavailable.");
+  if (device.lost && !deviceLoss.has(device)) {
+    deviceLoss.set(device,"");
+    void device.lost.then(info=>deviceLoss.set(device,"The graphics device was lost. "+info.message));
+  }
+  if (deviceLoss.get(device)) throw new Error(deviceLoss.get(device));
   device.pushErrorScope("out-of-memory");
   device.pushErrorScope("validation");
   try {
     await draw();
   } finally {
     const errors = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
+    if (deviceLoss.get(device)) throw new Error(deviceLoss.get(device));
     const error = errors.find(Boolean);
     if (error) throw new Error(error.message);
   }

@@ -132,6 +132,7 @@ export const resolve = (c: FxCue, i: number): FxItem => {
         }
       }
       const light = (p: NightPick, name: string) => {
+        if (name === "pick" && p.rgb === undefined) p = { ...p, rgb: [1, 0, 0] };
         if (!p || !Array.isArray(p.rgb)) fail(i, c, name + ".rgb must be [r, g, b]");
         return {
           rgb: rgb(name + ".rgb", p.rgb, [1, 0, 0]),

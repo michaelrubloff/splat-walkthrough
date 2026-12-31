@@ -736,7 +736,7 @@ const createSparkView = async (
         }
       }),
 
-    drawExact: (frame: number, mode: Mode): Promise<"exact" | "unsettled"> =>
+    drawExact: (frame: number, mode: Mode, checkSize = false): Promise<"exact" | "unsettled"> =>
       enqueue(async () => {
         if (useBackgroundSort) {
           await sortLoop.idle();
@@ -757,6 +757,7 @@ const createSparkView = async (
           return "exact";
         } finally {
           engine.sortTries = prevSortTries;
+          if (checkSize && engine.renderer.getContext().isContextLost()) throw Error("The graphics device was lost. Retry the draft.");
         }
       }),
 

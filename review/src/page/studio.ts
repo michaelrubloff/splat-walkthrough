@@ -57,7 +57,7 @@ export function bindStudio(controls:Controls) {
       if (!["finish","propose","map","measure","snapshot","previewCopy","recipe"].includes(action)) await call("state");
       return value;
     } catch(e) {
-      if ((e as any)?.status===409 && action!=="finish") void call("state").catch(error);
+      if ((e as any)?.status===409) await call("state").catch(error);
       throw e;
     }
   };
@@ -91,7 +91,7 @@ export function bindStudio(controls:Controls) {
     if (dock.hidden) {
       controls.cancelPick();
       stopComparison();
-      btn.focus();
+      btn.blur();
     } else {
       data=null;
       lastFilm=controls.film();

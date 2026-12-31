@@ -29,7 +29,7 @@ def make_base_project(root: Path, *, radix: bool) -> None:
     )
     write(
         root / "src" / "motion.ts",
-        "export const EYE_HEIGHT = 1.72;\nexport const PHONE_DROP = 0.06;\nexport const BRAKE_S = 1.5;\n",
+        (ROOT / "core/src/motion.ts").read_text(encoding="utf8"),
     )
     if radix:
         write(
@@ -62,6 +62,44 @@ def status_lines(stdout: str, tag: str) -> list[str]:
 
 
 class PreflightEngineTests(unittest.TestCase):
+    def test_default_legacy_and_chosen_height(self):
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "scripts/hf-build.mts", "// build\n")
+
+        def height(expected, value, node=False):
+            lines = status_lines(run_preflight(project, use_node=node).stdout, "[height]")
+            self.assertTrue(any(line.startswith(expected) and value in line for line in lines), lines)
+
+        height("PASS", "1.64")
+        write(project / "src/blocking.ts", "export const WALK_LENS_HEIGHT = 1.5;")
+        height("PASS", "1.50")
+        if shutil.which("node"):
+            script = project / "scripts/camheight.mts"
+            write(script, 'console.log("median 1.51")')
+            height("PASS", "1.51", True)
+            write(script, 'console.log("median 1.65")')
+            height("FAIL", "1.65", True)
+        write(project / "src/blocking.ts", "")
+        write(project / "src/motion.ts", "const EYE_HEIGHT = 1.55; const PHONE_DROP = 0.06;")
+        height("FAIL", "1.49")
+
+    @unittest.skipUnless(shutil.which("node") and (ROOT / "review/node_modules/three").is_dir(), "requires Review")
+    def test_camheight_checks_the_chosen_height(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "review") as folder:
+            root = Path(folder)
+            write(root / "scripts/camheight.mts", (ROOT / "core/scripts/camheight.mts").read_text(encoding="utf8"))
+            write(root / "src/motion.ts", """
+export const DURATION_S = 1, camPositionAt = () => ({y:1.5});
+export const virtQuatAt = () => ({x:0,y:0,z:0,w:1});
+export const timelineForTools = () => ({perFrame:Array(30).fill({floor:0}),move:"walk"});
+""")
+            for target, expected in [(1.5, 0), (1.8, 1)]:
+                write(root / "src/blocking.ts", f"export const WALK_LENS_HEIGHT = {target};")
+                result = subprocess.run(["node", "scripts/camheight.mts"], cwd=root, timeout=15, capture_output=True)
+                self.assertIn(b"median 1.500", result.stdout, result.stderr)
+                self.assertEqual(result.returncode, expected)
+
     def test_preview_marker_in_a_referenced_ply_header_stops_preflight(self):
         project = self.make_dir()
         make_base_project(project, radix=True)

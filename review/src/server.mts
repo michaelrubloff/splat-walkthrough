@@ -927,6 +927,9 @@ export const startServer = async (
       }
       savingShape = true;
       try {
+        if (shape !== (film?.track.shape ?? "16:9") && studio.locked()) {
+          return sendJson(res, 409, { error: "Release the camera lock under Cuts before changing the frame shape." });
+        }
         // The user's own step, recorded as /api/v1/edit does: no await from the first record to the last.
         watcher.history.record([BLOCKING_FILE], "outside", outsideLabel);
         writeBlockingShape(root, shape);
@@ -1193,8 +1196,9 @@ export const startServer = async (
         sendJson(res, 409, { error: "Wait for the shape to finish saving before rendering." });
         return;
       }
-      if (walk.active() || studio.active() || finishing.busy(root)) {
-        return sendJson(res, 409, { error: "Wait for the measured walk to finish before rendering." });
+      const activity = walk.active() ? "measured walk" : studio.active() ? "Studio edit" : finishing.activity(root);
+      if (activity) {
+        return sendJson(res, 409, { error: `Wait for the ${activity} to finish before rendering.` });
       }
       startingRenders++;
       let result;
@@ -1439,7 +1443,7 @@ export const startServer = async (
       // A state file that cannot be removed reads as stale to clients (its pid is gone); close still finishes.
     }
     walk.close();
-    await finishing.close(root);
+    await finishing.close(root).catch(err => console.warn("Could not close Finish.", err));
     watcher.close();
     agentLink.close();
     await renderRunner.close();

@@ -103,7 +103,12 @@ function matches(text: string, names: string[]) {
 
 /** Small offline vocabulary. No provider, request queue, file writes or arbitrary code execution. */
 export async function propose(root: string, film: FilmDoc, body: unknown): Promise<Proposal> {
-  const { text, frame, range, point, target, base } = input.parse(body);
+  const result = input.safeParse(body);
+  if (!result.success) {
+    const field = result.error.issues[0].path[0];
+    throw Error(field === "text" ? "Enter a direction of 1 to 4000 characters." : `Check the ${String(field ?? "direction")} and try again.`);
+  }
+  const { text, frame, range, point, target, base } = result.data;
   const { fps, frames, rows } = film.timeline;
   if (frame >= frames || (range && (range[0] > range[1] || range[1] >= frames))) {
     throw Error("The selection changed. Check the playhead and loop.");

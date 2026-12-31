@@ -102,7 +102,10 @@ test("a held lamp list shares style, scales only portable reach and exports one 
   const { resolve } = await load("src/fxState.ts");
   const cue = { kind: "night", at: 0, fall: 1 };
   assert.deepEqual(resolve({ ...cue, picks: [lamp] }, 0), resolve({ ...cue, pick: lamp }, 0));
-  for (const invalid of [[], null, Array(9).fill(lamp), [lamp, null], [lamp, { ...lamp, gain: 0 }]]) {
+  const legacy = { at: lamp.at };
+  assert.deepEqual(resolve({ ...cue, pick: legacy }, 0), resolve({ ...cue, pick: { ...legacy, rgb: [1,0,0] } }, 0));
+  assert.deepEqual(resolve({ ...cue, pick: { ...legacy, lit: style.lit } }, 0).pick.rgb, [1,0,0]);
+  for (const invalid of [[legacy], [], null, Array(9).fill(lamp), [lamp, null], [lamp, { ...lamp, gain: 0 }]]) {
     assert.throws(() => resolve({ ...cue, picks: invalid }, 0), /picks/);
   }
   assert.throws(() => resolve({ ...cue, picks, pick: lamp }, 0), /either pick or picks/);

@@ -1,7 +1,7 @@
 import { GFX } from "@project/gfxItems.ts";
 import { ENGINE_KIND } from "@project/phone.ts";
 import { fetchFilm, fetchState, scanWorkerOptions } from "../api.ts";
-import { appearance, camera, limits, materials, mix, renderIssue, sample, shapes, source, starters, unpack, validate,
+import { appearance, camera, limits, materials, mix, renderIssue, sample, shapes, source, starters, storedPresets, unpack, validate,
   type NumberKey, type Preset, type Settings } from "./model.ts";
 import { preview } from "./preview.ts";
 
@@ -169,8 +169,7 @@ async function start() {
     }
   }
 
-  const storeKey="review.doorway.v1";
-  const saved:Preset[]=[];
+  let saved:Preset[]=[];
   function showSaved() {
     get("saved").replaceChildren();
     for (const item of saved) {
@@ -181,8 +180,7 @@ async function start() {
     if (!saved.length) get("saved").textContent="No saved presets yet";
   }
   try {
-    const rows:unknown=JSON.parse(localStorage.getItem(storeKey) || "[]");
-    if (Array.isArray(rows)) for(const item of rows) saved.push(unpack(item,3600));
+    saved=storedPresets(localStorage);
   } catch {say("Browser storage unavailable or invalid. Export a JSON file to keep this draft.");}
   showSaved();
   const snapshot=()=>{
@@ -193,9 +191,8 @@ async function start() {
   get("save").onsubmit=e=>{
     e.preventDefault();
     try {
-      const item=snapshot();
-      if(saved.some(x=>x.name===item.name)) throw Error("That name is taken. Choose a new name to keep both versions.");
-      localStorage.setItem(storeKey,JSON.stringify([item,...saved]));saved.unshift(item);showSaved();
+      saved=storedPresets(localStorage,snapshot());
+      showSaved();
       say("Saved here. Export JSON to use this preset on another server.");
     } catch (err) {say(message(err));}
   };

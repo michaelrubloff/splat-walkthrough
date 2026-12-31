@@ -157,7 +157,8 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     dest = args.out.absolute()
-    if (not dest.resolve().is_relative_to(inventory.ROOT / "out") or dest.resolve() == inventory.ROOT / "out"
+    output = inventory.ROOT.resolve() / "out"
+    if (not dest.resolve().is_relative_to(output) or dest.resolve() == output
             or dest.exists() or dest.is_symlink()):
         parser.error("choose a new report folder inside this project's out directory")
     try:

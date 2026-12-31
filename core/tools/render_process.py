@@ -112,7 +112,9 @@ class _WindowsRender(subprocess.Popen):
             deadline = time.monotonic() + 5
             for handle in handles:
                 if kernel.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000))) != 0:
-                    raise OSError("A render process did not finish closing")
+                    if self.returncode != 0:
+                        raise OSError("A render process did not finish closing")
+                    print("Warning: A render process did not finish closing", file=sys.stderr)
         self._close_job()
 
 

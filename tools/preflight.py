@@ -206,6 +206,9 @@ def check_colorspace(root):
 
 def check_height(root, use_node, glide):
     script = root / "scripts" / "camheight.mts"
+    chosen = re.search(r"(?m)^\s*export\s+const\s+WALK_LENS_HEIGHT(?:\s*:\s*number)?\s*=\s*([-+]?\d+(?:\.\d*)?)\s*(?:;|$)",
+                       read(root / "src/blocking.ts"))
+    target = float(chosen.group(1)) if chosen else None
     if glide and not use_node:
         report("WARN", "[height]", "run node scripts/camheight.mts to check the glide height")
         return
@@ -222,6 +225,10 @@ def check_height(root, use_node, glide):
             m = re.search(r"median ([0-9.]+)", out)
             if m:
                 med = float(m.group(1))
+                if target is not None:
+                    ok = 1.44 <= target <= 1.84 and target - .03 <= med <= target + .03
+                    report("PASS" if ok else "FAIL", "[height]", f"lens median {med:.2f} m (chosen {target:.2f} m)")
+                    return
                 ok = 1.60 <= med <= 1.75
                 report("PASS" if ok else "FAIL", "[height]", f"lens median {med:.2f} m (want about 1.65; "
                        "below 1.6 reads as a short walker)")
@@ -236,11 +243,15 @@ def check_height(root, use_node, glide):
         report("FAIL", "[height]", "scripts/camheight.mts is missing")
         return
     txt = read(root / "src" / "motion.ts")
-    e = re.search(r"EYE_HEIGHT\s*=\s*([0-9.]+)", txt)
+    if target is not None and "WALK_LENS_HEIGHT" in txt:
+        report("PASS" if 1.44 <= target <= 1.84 else "FAIL", "[height]",
+               f"chosen lens height {target:.2f} m (WALK_LENS_HEIGHT must be 1.44 to 1.84 m)")
+        return
+    e = re.search(r"EYE_HEIGHT\s*=\s*(?:framing\.WALK_LENS_HEIGHT\s*===\s*undefined\s*\?\s*)?([0-9.]+)", txt)
     d = re.search(r"PHONE_DROP\s*=\s*([0-9.]+)", txt)
     if e and d:
         lens = float(e.group(1)) - float(d.group(1))
-        ok = lens >= 1.60
+        ok = 1.60 <= lens <= 1.75
         report("PASS" if ok else "FAIL", "[height]", f"nominal lens height {lens:.2f} m (EYE_HEIGHT {e.group(1)} - "
                f"PHONE_DROP {d.group(1)}); want about 1.65")
     else:

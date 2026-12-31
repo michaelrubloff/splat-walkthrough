@@ -88,7 +88,7 @@ class GpuLockTests(unittest.TestCase):
     def test_cancel_while_waiting_leaves_no_lock(self):
         def cancel(message):
             raise KeyboardInterrupt()
-        with mock.patch.dict(os.environ, SPLAT_GPU_LOCK=str(self.path)), mock.patch.object(gpulock, "free_mib", return_value=0):
+        with mock.patch.dict(os.environ, SPLAT_GPU_LOCK=str(self.path)), mock.patch.object(gpulock, "free_mib", return_value=(0, 1024)):
             with self.assertRaises(KeyboardInterrupt), gpulock.reserve("test", ".", cancel, wait_s=1, min_free_mib=1):
                 self.fail()
             self.assertFalse(self.path.exists())
@@ -99,7 +99,7 @@ class GpuLockTests(unittest.TestCase):
             reasons.append(why)
             self.assertIsNone(gpulock.holder())
         with mock.patch.dict(os.environ, SPLAT_GPU_LOCK=str(self.path)), \
-                mock.patch.object(gpulock, "free_mib", side_effect=[400, 1500]):
+                mock.patch.object(gpulock, "free_mib", side_effect=[(400, 2048), (1500, 2048)]):
             with gpulock.reserve("worker", self.path.parent, waiting, wait_s=3,
                                  min_free_mib=1024, poll_s=.01) as record:
                 self.assertEqual(record["freeMiB"], 1500)
@@ -109,7 +109,7 @@ class GpuLockTests(unittest.TestCase):
             self.assertFalse(self.path.exists())
 
     def test_explicit_minimum_needs_telemetry(self):
-        with mock.patch.dict(os.environ, SPLAT_GPU_LOCK=str(self.path)), mock.patch.object(gpulock, "free_mib", return_value=None):
+        with mock.patch.dict(os.environ, SPLAT_GPU_LOCK=str(self.path)), mock.patch.object(gpulock, "free_mib", return_value=(None, None)):
             with self.assertRaisesRegex(gpulock.LockBusy, "cannot verify"), gpulock.reserve("test", ".", min_free_mib=1):
                 self.fail()
             self.assertFalse(self.path.exists())
@@ -169,7 +169,7 @@ class GpuLockTests(unittest.TestCase):
 
         def run(free, warn=True):
             code = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import gpulock; "
-                    f"gpulock.free_mib = lambda: {free}; sys.exit(gpulock.main())")
+                    f"gpulock.free_mib = lambda: ({free}, 2048); sys.exit(gpulock.main())")
             return subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ROOT / "tools"),
                                    "run", "--wait", "0", "--project", str(project),
                                    *(["--warn-low-memory"] if warn else []), "--new-output", str(project / "out.mp4"),
@@ -177,6 +177,7 @@ class GpuLockTests(unittest.TestCase):
                                   capture_output=True, text=True, env=env, timeout=15)
 
         self.assertEqual(run(400, warn=False).returncode, 75)
+        env["SPLAT_GPU_MIN_FREE_MIB"] = ""
         low = run(400)
         self.assertEqual(low.returncode, 0, low.stderr)
         self.assertEqual(low.stdout.count("[gpulock] warning"), 1)
@@ -201,6 +202,29 @@ class GpuLockTests(unittest.TestCase):
         self.assertEqual((busy.returncode, busy.stdout), (75, ""))
         self.assertIn("GPU is in use by other", busy.stderr)
         self.assertEqual(gpulock.holder(self.path)["token"], "theirs")
+
+    def test_impossible_floor_and_tracking_failure(self):
+        code = """
+import sys
+from unittest import mock
+sys.path.insert(0, sys.argv.pop(1))
+import gpulock
+with mock.patch.object(gpulock.shutil, 'which', return_value='smi'), mock.patch.object(
+        gpulock.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=b'400, 512')):
+    try:
+        with gpulock.reserve('test', '.', min_free_mib=1024, wait_s=60):
+            raise AssertionError('accepted impossible floor')
+    except gpulock.LockBusy as e:
+        assert '512 MiB total' in str(e), e
+with mock.patch.object(gpulock, 'track_child', side_effect=gpulock.LockBusy('changed')):
+    sys.exit(gpulock.main(['run','--wait','0','--',sys.executable,'-I','-c','raise SystemExit(37)']))
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", code, ROOT / "tools"],
+                                env={**os.environ, "SPLAT_GPU_LOCK": str(self.path)}, timeout=15,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertIn("warning", result.stderr)
+        self.assertFalse(self.path.exists())
 
     def test_command_line(self):
         env = {**os.environ, "SPLAT_GPU_LOCK": str(self.path)}

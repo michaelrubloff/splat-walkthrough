@@ -7,7 +7,7 @@ import type { FilmDoc } from "../src/film-types.ts";
 import { directionContext, gradeEdit, guardCameraLock, propose } from "../src/studioAssistant.mts";
 import { captureDirection } from "../src/page/directionBar.ts";
 import { grabStill, type ApiV1Deps } from "../src/apiV1.mts";
-import { addDraft } from "../src/drafts.mts";
+import { addDraft, checkNewDraft, checkDraftPatch } from "../src/drafts.mts";
 
 function measured(): FilmDoc {
   return {
@@ -32,6 +32,13 @@ function measured(): FilmDoc {
 const root = join(import.meta.dirname, "fixtures/radix-room");
 const frame = 326;
 const direction = (text: string) => propose(root, measured(), { frame, text, base: "same" });
+
+test("invalid directions give readable advice on create, patch and propose", {timeout:5000}, async () => {
+  const draft = {direction:{}, text:"a", t:0, frame:0};
+  assert.throws(()=>checkNewDraft(draft), /Check the direction field fps/);
+  assert.throws(()=>checkDraftPatch(draft), /Check the direction field fps/);
+  await assert.rejects(direction(" "), /Enter a direction/);
+});
 
 test("an earlier look and second gentle warm ending have their own values and one base", async () => {
   const result = await direction("Give me two endings. In one, start turning earlier and hold on the panel. In the other, take a gentler turn and warm the picture. Leave the opening alone.");

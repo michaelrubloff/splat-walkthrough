@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Track } from "../../core/src/track.ts";
-import { appearance, camera, destination, mix, radius, ring, sample, source, starters, unpack, validate } from "../src/page/doorway/model.ts";
+import { appearance, camera, destination, mix, radius, ring, sample, source, starters, storedPresets, unpack, validate } from "../src/page/doorway/model.ts";
 
 const ident = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 const track = () => ({
@@ -14,6 +14,22 @@ const track = () => ({
       film:{t,place:t<5?0:1,portal:0,planeDist:5-t}};
   }),
 }) as unknown as Track;
+
+test("preset saves merge other tabs and keep unreadable rows", {timeout:5000}, ()=>{
+  const settings=starters(source(track()))[0];
+  const row=(name:string)=>({name,version:1 as const,settings});
+  const future='{"version":2, "number":9007199254740993}';
+  let raw="["+future+","+JSON.stringify(row("old"))+"]";
+  const storage={getItem:()=>raw,setItem:(_:string,v:string)=>{raw=v;}};
+  assert.deepEqual(storedPresets(storage),[row("old")]);
+  storedPresets(storage,row("X"));
+  assert.deepEqual(storedPresets(storage,row("Y")).map(x=>x.name),["Y","X","old"]);
+  assert.ok(raw.includes(future));
+  assert.throws(()=>storedPresets(storage,row("old")), /taken/);
+  raw="{}";
+  assert.throws(()=>storedPresets(storage,row("Z")));
+  assert.equal(raw,"{}");
+});
 
 test("mixing rim and exit leaves the opening shape, approach and clock alone",()=>{
   const s=source(track()),[a,b]=starters(s);

@@ -245,5 +245,5 @@ export function timelineStudio(root:string,o:Options) {
       }
     } finally { applying=false; }
   }
-  return {run,state,active:()=>applying};
+  return {run,state,active:()=>applying,locked:()=>!!readIndex(root).index.lock};
 }

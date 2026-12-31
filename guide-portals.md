@@ -64,7 +64,8 @@ position the exit. The custom opening uses width, height and an exponent that mo
 ellipse to rounded rectangle. Speed changes the distance travelled on either side of the crossing. Reaching
 the end early holds that pose. The clock must leave at least 0.05 seconds fully open on both sides of the crossing.
 
-Save here keeps settings in the browser at this server address. Export JSON makes a reusable file containing
+Save here keeps settings in the browser at this server address. It reads the latest list before saving,
+including presets from other tabs. Unreadable entries stay in storage. Export JSON makes a reusable file containing
 only the named controls. Import it at another address and check the framing against that walk. The exit
 offsets are relative to the loaded film. Review uses the existing focus samples and a 720-pixel long side.
 The preview leaves the original film alone. A separate command can turn the exported preset into a render draft.

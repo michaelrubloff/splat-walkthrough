@@ -430,8 +430,8 @@ def main(argv=None):
             ap.error("include --brief when supplying the walk's duration or landmarks")
         for key, value in intent.items():
             if key == "duration":
-                if not 0 < value < float("inf"):
-                    ap.error("--duration must be a positive number of seconds")
+                if not 0 < value <= 120:
+                    ap.error("--duration must be greater than 0 and at most 120 seconds")
             elif not value.strip() or len(value) > (8192 if key == "brief" else 160):
                 ap.error(f"--{key} must contain text up to {8192 if key == 'brief' else 160} characters")
         if a.shape:

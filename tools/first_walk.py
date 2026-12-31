@@ -110,7 +110,8 @@ class Room:
         self.scene = scene
         w = scene.world(min_op=.35)
         xyz = np.column_stack([w['x'], w['h'], w['z']])
-        check(len(xyz) > 0 and np.isfinite(xyz).all(), 'No usable geometry. Check the scan and calibration.')
+        xyz = xyz[np.isfinite(xyz).all(axis=1)]
+        check(len(xyz) > 0, 'No usable geometry. Check the scan and calibration.')
         self.space = cKDTree(xyz)
         ends = np.array([points[k][[0, 2]] for k in ('start', 'end')])
         check(.45 <= math.dist(*ends) <= 20, 'Choose distinct standing points 0.45–20 m apart in one room.')

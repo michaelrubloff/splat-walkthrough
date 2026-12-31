@@ -28,6 +28,9 @@ export function fxScope(
   const reject = (reason: string): never => {
     throw new Error(`[pc-fx] ${reason}`);
   };
+  if (fx.items.some(it => it.kind === "snow" && it.shelter)) {
+    reject("snow shelter needs the Radix engine");
+  }
   if (fx.items.some(it => it.kind === "pattern" || it.kind === "morph" || it.kind === "grade")) {
     reject("pattern, morph and grade effects need the Radix engine");
   }

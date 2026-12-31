@@ -34,7 +34,8 @@ If the user changes engine, preserve the first project and reconcile their edits
 
 Pass the brief as one literal argument. Add only the choices the user supplied. For example, add
 `--duration 15 --shape 16:9 --start "entrance" --end "balcony" --subject "windows"` for those explicit
-choices. Start and end name standing locations. Subject and optional `--reveal` name the first and
+choices. The requested duration must be greater than zero and at most 120 seconds.
+Start and end name standing locations. Subject and optional `--reveal` name the first and
 last gaze targets. The assistant translates the words into these fields. Leave unconfirmed positions
 unmarked. The brief is saved locally in `walk-brief.json`. Never use the words as shell commands.
 With Review installed, a plain PLY can start with `--timeline` alone when installation is deferred.

@@ -73,6 +73,23 @@ export function unpack(input: unknown, duration: number): Preset {
   validate(data.settings, duration);
   return {version:1, name:data.name.trim(), settings:{...data.settings}};
 }
+export function storedPresets(storage: Pick<Storage,"getItem"|"setItem">, item?: Preset) {
+  const key="review.doorway.v1";
+  const raw=storage.getItem(key) ?? "[]";
+  const rows:unknown=JSON.parse(raw);
+  if (!Array.isArray(rows)) throw Error("Browser presets are unreadable. Export JSON to keep this draft.");
+  const saved:Preset[]=[];
+  for (const row of rows) {
+    try { saved.push(unpack(row,3600)); } catch { /* Keep unknown rows in storage. */ }
+  }
+  if (item) {
+    if (saved.some(x=>x.name===item.name)) throw Error("That name is taken. Choose a new name to keep both versions.");
+    // Preserve even unrecognized rows byte for byte.
+    storage.setItem(key,"["+JSON.stringify(item)+(rows.length ? ","+raw.slice(raw.indexOf("[")+1) : "]"));
+    saved.unshift(item);
+  }
+  return saved;
+}
 export function clock(d: Settings): PortalClock {
   return {ignite:d.ignite, openS:d.openS, close:d.close, closeS:d.closeS};
 }

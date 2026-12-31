@@ -43,6 +43,9 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
   **Direct** understands a limited set of requests for changes to timing, gaze and warmth.
 - In **Finish** you can rebuild focus, meter exposure and save framing for each shape. Render a range
   or a full draft and check the decoded file. Keep the drawing tab open until it finishes.
+- Studio keeps typed Route values and unsaved framing through refreshes. If another tab changes the
+  same framing, Finish shows the saved values after a conflict. Unlock the camera before saving a new
+  project shape. A lost graphics device stops a draft and Finish keeps the failure message visible.
 
 **Looks and objects**
 
@@ -54,11 +57,12 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
   A grade after a night effect can dim lamps picked by that effect.
 - In a night cue in `src/blocking.ts` you can limit one lamp with `pick.radius` in meters or fade up to
   eight lights together with `picks`. Where selections overlap, the strongest light wins.
+  A single pick still defaults to red. A grade followed by night keeps fitted paint channels at or above zero.
 - Run [`review/scripts/look-sheet.mts`](review/README.md#one-window-for-several-looks) to compare saved
   looks at the same frames and check that switching back gives the same pictures. The [tutorial](tutorial/README.md)
   now shows how to compare snow and night on one walk.
 - On a single-place Radix walk you can try [sheltered snow and deeper tire tracks](review/WEATHER.md)
-  in Review. Rain, wet surfaces and directional warmth require WebGPU depth.
+  in Review. Comparing sheltered snow requires a loaded air map. Rain, wet surfaces and directional warmth require WebGPU depth.
 - In [Repaint](review/REPAINT.md) you can test a color from several survey angles, protect details such
   as signs and rails, and save a moving-camera look for one measured object without changing the scan.
 - In `GFX` in `src/gfxItems.ts` you can set `darkWear: true` to make grime and rust more visible on dark
@@ -72,7 +76,8 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
   let you compare camera views with local photos. Check alignment and permissions before using a photo.
 - In [Doorway](guide-portals.md#doorway-in-review) you can preview a ring and landing on a two-place
   Radix walk and export a preset. For a compatible surveyed glide, `review/scripts/doorway.mts` can build
-  a separate draft with fresh focus. Glass and Ripple are preview only.
+  a separate draft with fresh focus. Glass and Ripple are preview only. Saving a preset keeps entries
+  from other tabs and skips unreadable entries without deleting them.
 - With the [3D companion](blender/README.md) you can open a camera path from
   `node review/review.mts exchange export <project>` and return edits for a dry run. Load the scan separately.
 
@@ -80,7 +85,10 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
 
 - Review's **Render** and Studio's **Finish** now show the free graphics memory and the estimated need
   when memory looks low. The job starts with a warning. A busy reservation or an unmet
-  `SPLAT_GPU_MIN_FREE_MIB` limit still stops the job.
+  `SPLAT_GPU_MIN_FREE_MIB` limit still stops the job. An empty limit uses the automatic estimate.
+  A required minimum above the card's capacity stops the wait immediately.
+- Walk planning ignores invalid point coordinates and accepts requested durations up to 120 seconds.
+  Preflight and the camera check use the chosen walking lens height.
 - You can try parallel scan loading with `node scripts/hf-build.mts --scan-workers 4`. The readers are
   shared across places. Omit the option to keep the existing loader.
 - You can check for a reduced preview scan with `tools/preflight.py` before rendering. Both preflight

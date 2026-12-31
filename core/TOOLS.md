@@ -465,7 +465,8 @@ tools/qa.py [min_view]              body clearance, 3D view distance, yaw/pitch 
 tools/turncheck.py [tl] [ref]       turn peaks (<= the film's cap, 30 deg/s unless blocking says otherwise), holds vs the
                                     last approved timeline (versions/<vN>/), and the lens's lurch at stops and between them
 tools/focuscheck.py --band 0.2      how soft the frame center is, every frame
-node scripts/camheight.mts          lens height above the floor underfoot (median 1.62-1.68 m)
+node scripts/camheight.mts          lens height above the floor underfoot (median 1.62-1.68 m by default)
+                                    With WALK_LENS_HEIGHT set, check within 3 cm of that height.
 node scripts/aimcheck.mts           does each look land on its subject
 node scripts/glidecheck.mts         on a glide film: checks speed, height, roll, duration, pass-throughs, and zero steps (preflight runs it)
 tools/budget.py                     the walk + end card within the brief's limits

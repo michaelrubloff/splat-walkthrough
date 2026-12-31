@@ -53,6 +53,7 @@ Set `SPLAT_PARITY_KIT` to that folder. The three checks used most, each with a n
 - Only one check uses the GPU at a time on a machine. For any other GPU work beside it, take the same lock:
   `python -I tools/gpulock.py run -- <command>`. Review renders and Studio drafts already take it.
   With `--project`, the guard normally waits for enough free graphics memory or refuses at the timeout.
+  A required minimum above the card's total memory fails immediately. An empty limit uses the estimate.
   Review adds `--warn-low-memory` to start with a warning when free memory falls below the estimate.
   A positive `SPLAT_GPU_MIN_FREE_MIB` still requires a reading at or above that limit. Zero skips
   the memory check. Neither setting bypasses a busy reservation.
