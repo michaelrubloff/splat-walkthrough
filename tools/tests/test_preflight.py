@@ -72,8 +72,10 @@ class PreflightEngineTests(unittest.TestCase):
             self.assertTrue(any(line.startswith(expected) and value in line for line in lines), lines)
 
         height("PASS", "1.64")
-        write(project / "src/blocking.ts", "export const WALK_LENS_HEIGHT = 1.5;")
-        height("PASS", "1.50")
+        for ending in ["", " // chosen", " /* chosen */", " as const;", " as const // chosen", ";"]:
+            with self.subTest(ending=ending):
+                write(project / "src/blocking.ts", f"export const WALK_LENS_HEIGHT = 1.5{ending}\n")
+                height("PASS", "chosen lens height 1.50")
         if shutil.which("node"):
             script = project / "scripts/camheight.mts"
             write(script, 'console.log("median 1.51")')
@@ -81,6 +83,8 @@ class PreflightEngineTests(unittest.TestCase):
             write(script, 'console.log("median 1.65")')
             height("FAIL", "1.65", True)
         write(project / "src/blocking.ts", "")
+        write(project / "src/motion.ts", "const EYE_HEIGHT = 1.85; const PHONE_DROP = 0.06;")
+        height("PASS", "1.79")
         write(project / "src/motion.ts", "const EYE_HEIGHT = 1.55; const PHONE_DROP = 0.06;")
         height("FAIL", "1.49")
 

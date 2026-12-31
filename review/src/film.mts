@@ -680,9 +680,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     ...(m.row !== undefined ? { row: m.row } : {}),
   }));
 
-  const starterScene = !track.film && isStarterScene(scene);
   const rows = rowsFromFilm({
-    starterScene,
     fps: tl.fps,
     frames: tl.frames,
     durationS: tl.durationS,
@@ -761,7 +759,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     format: "splat-walkthrough-film",
     calibrated: calibrated(scene),
     calibrationTodo: hasCalibrationTodo(scene),
-    starterScene,
+    starterScene: !track.film && isStarterScene(scene),
     version: 1,
     conventions: `${track.conventions} Room frame: world (x, z) = C + u*A + v*N. Times are seconds on the film's clock; frame = round(t * fps).`,
     project: { name: projectName, engine: detectEngine(root) },

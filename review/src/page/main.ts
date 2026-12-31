@@ -3069,7 +3069,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   mountedPose = previewPose(activeFilm, estimate);
   try {
     view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
-      { ...options, previewPose: mountedPose, onLoss: () => showError(graphicsStopped), scanWorkers, scanCache, onNotices: renderEngineNotices, ...(baseFirst && { baseFirst }),
+      { ...options, previewPose: mountedPose, scanWorkers, scanCache, onNotices: renderEngineNotices, ...(baseFirst && { baseFirst }),
         ...(measuring && { measure: measuring.backend ? { backend: measuring.backend } : {} }) });
   } catch (error) {
     scanCache?.dispose();
@@ -3127,11 +3127,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   canvasRenderVersion = initDrawVer;
   requestedLiveFrame = -1;
   requestedLiveVersion = -1;
-  if (deviceStopped) throw Error(graphicsStopped);
   state.exact = exact;
-  state.ready = true;
-  if (exact !== "live") reportFirstFrame();
-  if (view.sharpening && !measuring?.holdRest) void finishScan(view).catch(showError);
 };
 
 // The first picture showed base color only. Load the rest behind it, then draw again.
@@ -3171,17 +3167,34 @@ const remountWithoutCopy = async (mounted: View): Promise<void> => {
 };
 
 const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
-  if (!switches) return mountAtCurrentSize(doc, background, fromSaved, options);
   const attempt = async () => {
+    let loss: Error | undefined;
+    let mounted: View | null = null;
+    const onLoss = () => {
+      loss = Error(graphicsStopped);
+      if (mounted && mounted === view) showError(graphicsStopped);
+    };
     try {
-      await mountAtCurrentSize(doc, background, fromSaved, options);
+      await mountAtCurrentSize(doc, background, fromSaved, { ...options, onLoss });
+      if (loss) throw loss;
+      mounted = view;
     } catch (error) {
       const failed = view;
       view = null;
       await failed?.dispose();
-      throw error;
+      throw loss ?? error;
     }
+    if (deviceStopped) {
+      deviceStopped = false;
+      elError?.classList.remove("device-stopped");
+      if (elStage) elStage.hidden = false;
+      clearError();
+    }
+    state.ready = true;
+    if (state.exact !== "live") reportFirstFrame();
+    if (mounted?.sharpening && !measuring?.holdRest) void finishScan(mounted).catch(showError);
   };
+  if (!switches) return attempt();
   await switches.mount(attempt, () => {
     renderEngineNotices([...(view?.notices ?? []), "The window could not draw at 4K. It opened at 1080p."]);
   });
@@ -3330,7 +3343,7 @@ const init = async (): Promise<void> => {
   }
 
   film = await fetchFilm();
-  if (film.starterScene && !film.track.film && new URLSearchParams(location.search).get("timeline") === "1") {
+  if (film.starterScene) {
     // Never await the worker on the startup path. Use the first mount if it
     // wins the race, otherwise reuse the mounted scan tables after startup.
     void fetch("api/preview-floor", { cache: "no-store", signal: AbortSignal.timeout(22000) })

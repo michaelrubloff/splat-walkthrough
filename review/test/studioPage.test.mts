@@ -13,14 +13,21 @@ test("a lost device rejects the drawing frame even with clean error scopes", {ti
   await assert.rejects(checkAllocation(engine,async()=>assert.fail("drew again")), /device was lost/);
 });
 
-test("Studio preserves typed fields, refreshes conflicts and reports a failed second frame", {timeout:10000}, async t=>{
+test("Studio preserves edits, stops on last-frame loss and reports a failed record save", {timeout:10000}, async t=>{
   const hook=registerHooks({resolve(name,context,next) {
     if(name!=="./view.ts") return next(name,context);
     return {shortCircuit:true,url:"data:text/javascript,"+encodeURIComponent(`
-      export async function createView() {
-        return {notices:[],dispose(){},canvasPng:()=>"data:,AAAA",
+      export async function createView(layer,cut,size,playing,{onLoss}) {
+        const device=globalThis.draftDevice;
+        device.lose=onLoss;
+        let frame;
+        return {notices:[],dispose(){},canvasPng(){
+            if(device.when==="read" && frame===device.last) onLoss();
+            return "data:,AAAA";
+          },
           drawExact(f,mode,check) {
-            if(f===1 && check) throw Error("Device lost at frame 1");
+            frame=f;
+            if(device.when==="draw" && f===1 && check) throw Error("Device lost at frame 1");
             return "exact";
           }};
       }`)};
@@ -40,7 +47,9 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
       addEventListener(type:string,fn:unknown){this["on"+type]=fn;},
       classList:{toggle:noop,contains:()=>false},getContext:()=>new Proxy({},{get:()=>noop})};
   }
-  const globals:any={document:{querySelector:find,createElement:element,body:element(),getElementById:(id:string)=>find("#"+id)},
+  const draftDevice={when:"draw",last:1,lose:noop};
+  const recordWarning="The movie is in review/out/cut.mp4. Its record could not be written. Disk full.";
+  const globals:any={draftDevice,document:{querySelector:find,createElement:element,body:element(),getElementById:(id:string)=>find("#"+id)},
     Option:class {value:string; constructor(_:string,v:string){this.value=v;}},
     ResizeObserver:class {observe(){}}, window:{addEventListener:noop}};
   for(const [k,v] of Object.entries(globals)) {
@@ -75,7 +84,10 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
       base="other";revision="two";yaw=13;
       return {ok:false,status:409,json:async()=>({error:"Conflict"})};
     }
-    if(b.op==="start") {active=true;return ok({row:{id:"job",lo:0,hi:1},cut:film,next:0});}
+    if(b.op==="start") {active=true;draftDevice.last=b.hi;return ok({row:{id:"job",lo:b.lo,hi:b.hi},cut:film,next:b.lo});}
+    if(b.op==="frame" && draftDevice.when==="upload" && b.frame===draftDevice.last) draftDevice.lose();
+    if(b.op==="fail" || b.op==="end") active=false;
+    if(b.op==="end") return ok({row:{file:"review/out/cut.mp4"},recordWarning});
     return ok({});
   });
   const sync=bindStudio({film:()=>film,frame:()=>0,cancelPick:noop,seek:noop} as never);
@@ -119,6 +131,19 @@ test("Studio preserves typed fields, refreshes conflicts and reports a failed se
   assert.equal(requests.find(b=>b.op==="fail").reason,"Device lost at frame 1");
   assert.ok(!requests.some(b=>b.op==="end"));
   assert.match(f("status").textContent,/Device lost at frame 1/);
+  for(const hi of [1,0]) for(const when of ["read","upload"]) {
+    draftDevice.when=when;
+    requests.length=0;
+    f("lo").value="0";f("hi").value=String(hi);
+    f("render").onclick();await tick();
+    assert.equal(requests.filter(b=>b.op==="frame").length,hi+Number(when==="upload"));
+    assert.match(requests.find(b=>b.op==="fail").reason,/device was lost/);
+    assert.ok(!requests.some(b=>b.op==="end"));
+    assert.match(f("status").textContent,/device was lost/);
+  }
+  draftDevice.when="never";
+  f("full").onclick();await tick();sync();await tick();
+  assert.equal(f("status").textContent,recordWarning);
 });
 
 import { watchGraphics, graphicsStopped, isGraphicsLoss } from "../src/page/graphicsLoss.ts";

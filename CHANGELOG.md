@@ -27,10 +27,12 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
   before the survey. You can scrub the example route and pin notes while the assistant checks the scan.
   Say “survey first” for the earlier order or “no browser” to skip the window. For scripts, omit
   `--timeline` from `tools/new_scan.py`.
-- On a new scan, Review tries to find the floor and turn the picture upright for a provisional view.
-  If it cannot find the floor, a message explains why the picture may look wrong. The estimate only
-  changes the preview. It leaves the project's calibration alone and gives way to the survey automatically.
-- If the graphics device stops, Review hides the last picture and tells you to reload the page.
+- On a timeline-first launch with the original starter scene, Review tries to find the floor and
+  turn the preview upright. You can scrub and pin frame notes while you wait for the survey.
+  Reloading retries a failed estimate. The estimate leaves the project's calibration alone.
+  Ordinary Review keeps the picture badge, speed figures and spot picking even with the starter scene.
+- If the device stops while opening at 4K, Review retries at 1080p. If the device stops on the
+  final attempt or while viewing, Review hides the last picture and tells you to reload the page.
 - You can reopen an existing walk with `node review/review.mts timeline <project>`. If the browser stays
   closed, open the printed link. The assistant can continue the survey without the window.
 - In the Review brief you can check which views have been inspected, mark where to stand and confirm
@@ -49,7 +51,9 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
   or a full draft and check the decoded file. Keep the drawing tab open until it finishes.
 - Studio keeps typed Route values and unsaved framing through refreshes. If another tab changes the
   same framing, Finish shows the saved values after a conflict. Unlock the camera before saving a new
-  project shape. A lost graphics device stops a draft and Finish keeps the failure message visible.
+  project shape. A lost graphics device stops a draft even on the last frame. Finish keeps the
+  failure message visible. If Finish cannot save the record of a completed draft or exposure
+  measurement, it explains why and gives the file location for a finished movie.
 
 **Looks and objects**
 
@@ -87,14 +91,15 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
 
 **Rendering and checks**
 
-- If `src/scene.json` still has a TODO, **Render** warns that the calibration is unconfirmed and
+- Only when `src/scene.json` still has a TODO does **Render** warn that the calibration is unconfirmed and
   sizes and speeds in the film may be wrong. You can still start the render.
 - Review's **Render** and Studio's **Finish** now show the free graphics memory and the estimated need
   when memory looks low. The job starts with a warning. A busy reservation or an unmet
   `SPLAT_GPU_MIN_FREE_MIB` limit still stops the job. An empty limit uses the automatic estimate.
   A required minimum above the card's capacity stops the wait immediately.
 - Walk planning ignores invalid point coordinates and accepts requested durations up to 120 seconds.
-  Preflight and the camera check use the chosen walking lens height.
+  Preflight and the camera check use the chosen walking lens height. Without a chosen height,
+  the `--no-node` check still accepts a nominal walking lens height of 1.60 m or higher.
 - You can try parallel scan loading with `node scripts/hf-build.mts --scan-workers 4`. The readers are
   shared across places. Omit the option to keep the existing loader.
 - You can check for a reduced preview scan with `tools/preflight.py` before rendering. Both preflight

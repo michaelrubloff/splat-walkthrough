@@ -257,11 +257,11 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     }
   }
   function action(name:string,fn:()=>Promise<unknown>) {el(name).onclick=()=>void run(fn);}
-  async function draw(cut:FilmDoc,size:[number,number],fn:(view:Awaited<ReturnType<typeof createView>>)=>Promise<void>) {
+  async function draw(cut:FilmDoc,size:[number,number],fn:(view:Awaited<ReturnType<typeof createView>>)=>Promise<void>,onLoss?:()=>void) {
     const layer=document.createElement("div"); layer.hidden=true;
     document.body.append(layer);
     try {
-      const view=await createView(layer,cut,size,()=>false,{exactOnly:true});
+      const view=await createView(layer,cut,size,()=>false,{exactOnly:true,onLoss});
       try {
         await view.sharpen?.();
         await view.complete?.();
@@ -284,6 +284,8 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     const {row,cut,writer}=job;
     if(job.reused) { set("status","Reused verified "+row.file); progress.max=1;progress.value=1;return; }
     const id=row.id;
+    let lost=false;
+    const checkDevice=()=>{ if(lost) throw Error("The graphics device was lost. Retry the draft."); };
     active=id; controls();
     set("memory",row.warning??"");
     progress.max=row.hi-row.lo+1;progress.value=job.next-row.lo;
@@ -294,6 +296,7 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
           if(active!==id) return;
           if(await view.drawExact(f,row.meter?"meter":"final",true)!=="exact") throw new Error("Unsettled frame "+f);
           const data=(await view.canvasPng()).split(",")[1];
+          checkDevice();
           if (!data) throw Error("Insufficient memory for this frame. Try a smaller size.");
           // Bounded posts also support noisy 4K PNGs without raising the server's request limit.
           const chunk=4*1024*1024;
@@ -304,12 +307,14 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
           progress.value=f-row.lo+1;
           set("status",(row.meter?"Metering ":"Drawing ")+progress.value+" / "+progress.max+" · "+row.width+" × "+row.height);
         }
-      });
+      },()=>{ lost=true; });
       if(active!==id) return;
       set("status","Checking decoded frames…");
+      checkDevice();
       const result=await call({op:"end",id,writer});
+      if(result.recordWarning) failure=result.recordWarning;
       if(row.meter) await api.call("state");
-      set("status",result.row.file?"Verified "+result.row.file:"Exposure rebuilt and checked.");
+      set("status",failure || (result.row.file?"Verified "+result.row.file:"Exposure rebuilt and checked."));
     } catch(e) {
       if(active===id) { await call({op:"fail",id,writer,reason:(e as Error).message}).catch(()=>{});
         throw new Error([(e as Error).message,row.warning].filter(Boolean).join(" ")); }

@@ -13,6 +13,7 @@ import { loadRenderHistory } from "../src/renderPlan.mts";
 import { killProcessTree, spawnRevealCommand } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderPlan, RenderState } from "../src/render-types.ts";
 import { createRenderView } from "../src/page/renderView.ts";
+import { filmForLaunch } from "../src/page/earlyTimeline.ts";
 import { progressLine } from "../src/page/progress.ts";
 import { isStarterScene, previewFloor } from "../src/progress.mts";
 import { renderPython } from "../src/renderPython.mts";
@@ -1246,11 +1247,45 @@ test("look plan and POST select the same command and reject unknown looks", TEST
   assert.deepEqual(args, plan.choices[1].command!.args);
 });
 
+test("a failed estimate is retried and closing Review stops its replacement", TEST_TIMEOUT, async t => {
+  const { dir } = makeMinimalProject();
+  const file = join(dir, "review/out/film.json");
+  const film = JSON.parse(readFileSync(file, "utf8"));
+  film.starterScene = true;
+  film.scanStamps = { "scene.ply": "invalid" };
+  film.sourceVersions = { "src/scene.json": "version" };
+  writeFileSync(file, JSON.stringify(film));
+  const server = await serve(t, { projectDir: dir, open: false, pageBuild: stubPageBuild(),
+    exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
+  }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
+  const children: ChildProcess[] = [];
+  const started = (message: unknown) => {
+    const child = (message as { process: ChildProcess }).process;
+    child.once("spawn", () => {
+      if (!child.spawnargs.some(arg => arg.endsWith("preview_floor.py"))) return;
+      children.push(child);
+      if (children.length === 2) void server.close();
+    });
+  };
+  subscribe("child_process", started);
+  t.after(() => { unsubscribe("child_process", started); });
+  await fetchT(server.url + "/app");
+  assert.equal(children.length, 0);
+  // The fixture has an incomplete PLY. The first worker should return null.
+  assert.equal(await (await fetchT(server.url + "/api/preview-floor")).json(), null);
+  assert.equal(children.length, 1);
+  await fetchT(server.url + "/app?timeline=1");
+  await server.close();
+  assert.equal(children.length, 2);
+  assert.equal(children[1].killed, true);
+});
+
 // Exercise the real panel and HTTP routes. Only the drawing process, machine
 // readings, browser elements and clock are stand-ins.
-for (const kind of ["starter", "TODO remark", "surveyed"]) {
+for (const kind of ["starter", "TODO remark", "rounded axes", "missing floor", "surveyed"]) {
   test(`Render plans and starts with a ${kind} scene`, TEST_TIMEOUT, async t => {
     const starter = kind === "starter", surveyed = kind === "surveyed";
+    const todo = starter || kind === "TODO remark";
     const parent = mkdtempSync(join(tmpdir(), "review-calibration-"));
     const root = join(parent, "room");
     const scene = join(root, "src/scene.json");
@@ -1263,6 +1298,9 @@ for (const kind of ["starter", "TODO remark", "surveyed"]) {
           "--name", "room", "--scan", scan, "--brief", "Walk across the room",
         ], { timeout: 30000, windowsHide: true });
         const neutral = JSON.parse(readFileSync(scene, "utf8"));
+        // An authored route can still use the original, untouched metric scene.
+        const blocking = join(root, "src/blocking.ts");
+        writeFileSync(blocking, readFileSync(blocking, "utf8").replace("u: 2.0,", "u: 3.0,"));
         assert.equal(isStarterScene(neutral), true);
         for (const change of [
           { TODO: "Confirm scale" }, { scale: 1.01 }, { floor: 0.001 }, { flipX: true }, { rot: [0, 0.01, 0] },
@@ -1271,10 +1309,13 @@ for (const kind of ["starter", "TODO remark", "surveyed"]) {
         ]) assert.equal(isStarterScene({ ...neutral, ...change }), false, JSON.stringify(change));
       } else {
         tempProject(RADIX_FIXTURE, { into: parent, name: "room" });
-        if (!surveyed) writeFileSync(scene, JSON.stringify({
-          ...JSON.parse(readFileSync(scene, "utf8")), TODO: "Confirm the scale", scale: 1.2, floor: 5.2,
+        const existing = JSON.parse(readFileSync(scene, "utf8"));
+        if (kind === "missing floor") delete existing.floor;
+        if (kind === "rounded axes") Object.assign(existing.room, { A: [0.71, 0.71], N: [-0.71, 0.71] });
+        if (!surveyed) writeFileSync(scene, JSON.stringify(todo ? {
+          ...existing, TODO: "Confirm the scale", scale: 1.2, floor: 5.2,
           flipX: true, rot: [0.01, 0, 0],
-        }));
+        } : existing));
       }
     } catch (error) {
       removeTempProject(parent);
@@ -1291,21 +1332,32 @@ for (const kind of ["starter", "TODO remark", "surveyed"]) {
       },
     }, () => removeTempProject(parent));
     const get = (path: string) => fetchT(server.url + "/" + path);
-    assert.equal((await get("app?timeline=1")).status, 200);
-    const film = await (await get("api/film")).json() as FilmDoc;
+    const app = await get("app?timeline=1");
+    assert.equal(app.status, 200);
+    const tip = (await app.text()).match(/<strong>Example route<\/strong>(.*?)<\/span>/)?.[1] ?? "";
+    assert.match(tip, /Scrub the timeline.*<kbd>N<\/kbd>.*pin a note/);
+    assert.doesNotMatch(tip, /drag|effect/i);
+    const exported = await (await get("api/film")).json() as FilmDoc;
+    const film = filmForLaunch(exported, "?timeline=1");
     assert.equal(film.calibrated, surveyed);
+    assert.equal(film.calibrationTodo, todo);
     assert.equal(film.starterScene, starter);
     assert.equal(film.timeline.rows.some(row => row.id === "speed" && row.kind === "graph"), !starter);
     assert.equal(/\d\.\d\d m\/s/.test(JSON.stringify(film.timeline.rows)), !starter);
     const estimate = await (await get("api/preview-floor")).json();
     if (starter) {
+      const ordinary = filmForLaunch(exported, "");
+      assert.equal(ordinary.route.waypoints[1].u, 3);
+      assert.equal(ordinary.starterScene, false);
+      assert.ok(ordinary.timeline.rows.some(row => row.id === "speed"));
+      assert.match(JSON.stringify(ordinary.timeline.rows), /walk \d\.\d\d m\/s/);
       assert.ok(Math.abs(estimate.pose.floor) < .02);
       assert.equal(estimate.pose.flipX, false);
       assert.equal(estimate.version, film.sourceVersions!["src/scene.json"]);
     } else {
       assert.equal(estimate, null);
       assert.equal(previewFloor(root)(film), null, "no worker promise");
-      if (!surveyed) {
+      if (todo) {
         assert.equal(film.track.scene.floor, 5.2);
         assert.equal(film.track.scene.flipX, true);
       }
@@ -1324,7 +1376,7 @@ for (const kind of ["starter", "TODO remark", "surveyed"]) {
       assert.equal(progressLine(progress, "ready"), "Calibration needed");
       const map = await studio("map", { base });
       assert.equal(map.status, 422);
-      assert.match((await map.json()).error, /Calibrate scale and floor/);
+      assert.match((await map.json()).error, kind === "rounded axes" ? /perpendicular unit room axes/ : /Calibrate scale and floor/);
     }
 
     class Element {
@@ -1365,8 +1417,8 @@ for (const kind of ["starter", "TODO remark", "surveyed"]) {
     assert.equal(panel.all().find(el => el.dataset.startChoice === "final")?.disabled, false);
     function checkWarning() {
       const lines = panel.all().map(el => el.text).filter(text => /calibration/i.test(text));
-      assert.equal(lines.length, surveyed ? 0 : 1);
-      if (!surveyed) assert.match(lines[0], /unconfirmed.*src\/scene\.json.*TODO.*sizes and speeds in the film may be wrong/);
+      assert.equal(lines.length, todo ? 1 : 0);
+      if (todo) assert.match(lines[0], /unconfirmed.*src\/scene\.json.*TODO.*sizes and speeds in the film may be wrong/);
     }
     checkWarning();
     await view.api.start("final");

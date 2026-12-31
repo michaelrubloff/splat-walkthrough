@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rowsFromFilm, type TimelineInput } from "../src/timeline.ts";
+import { filmForLaunch } from "../src/page/earlyTimeline.ts";
+import type { FilmDoc } from "../src/film-types.ts";
 
 const base: TimelineInput = {
   fps: 30, frames: 300, durationS: 10, move: "walk",
@@ -72,7 +74,9 @@ test("refs, anchors, until and wake given with the input ride on the segments; n
 });
 
 test("a provisional walk shows no measured speed", {timeout:2000}, () => {
-  const rows = rowsFromFilm({...base, starterScene:true});
+  const film = { starterScene: true, move: base.move, timeline: { rows: rowsFromFilm(base) } } as FilmDoc;
+  const { rows } = filmForLaunch(film, "?timeline=1").timeline;
+  assert.match(JSON.stringify(filmForLaunch(film, "").timeline.rows), /walk 0.60 m\/s/);
   assert.equal(row(rows,"speed"),undefined);
   assert.doesNotMatch(JSON.stringify(rows), /m\/s/);
   const walk = row(rows,"walk");

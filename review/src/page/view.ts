@@ -232,6 +232,7 @@ const createRadixView = async (
   film: FilmDoc,
   size: [number, number],
   wantsLiveLight: (size: [number, number]) => boolean,
+  watch: (engine: RadixEngine) => (() => void) | undefined,
   opts?: ViewOptions,
 ): Promise<View> => {
   const [width, height] = size;
@@ -268,7 +269,7 @@ const createRadixView = async (
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
   })) as RadixEngine;
-  const stopWatching = opts?.onLoss && watchGraphics(engine.renderer.domElement, engine.renderer.getContext(), opts.onLoss);
+  const stopWatching = watch(engine);
   timing?.open("engine-ready");
   if (opts?.measure) (engine.renderer.inspector as { active?: boolean }).active = false; // until measure asks for GPU times
 
@@ -622,6 +623,7 @@ const createSparkView = async (
   host: HTMLElement,
   film: FilmDoc,
   size: [number, number],
+  watch: (engine: SparkEngine) => (() => void) | undefined,
   opts?: ViewOptions,
 ): Promise<View> => {
   const [width, height] = size;
@@ -644,7 +646,7 @@ const createSparkView = async (
     film: currentFilm.track.film,
     fx: liveFx,
   })) as SparkEngine;
-  const stopWatching = opts?.onLoss && watchGraphics(engine.renderer.domElement, engine.renderer.getContext(), opts.onLoss);
+  const stopWatching = watch(engine);
   timing?.open("engine-ready");
 
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
@@ -934,7 +936,17 @@ export const createView = async (
   opts?: ViewOptions,
 ): Promise<View> => {
   const path = enginePathFor(projectPhone);
-  return path === "radix"
-    ? createRadixView(host, film, size, px => !opts?.exactOnly && !opts?.compare && useLiveLight(path, px, isPlaying()), opts)
-    : createSparkView(host, film, size, opts);
+  let stopWatching: (() => void) | undefined;
+  const watch = ({ renderer }: RadixEngine | SparkEngine) => {
+    if (opts?.onLoss) stopWatching = watchGraphics(renderer.domElement, renderer.getContext(), opts.onLoss);
+    return stopWatching;
+  };
+  try {
+    return path === "radix"
+      ? await createRadixView(host, film, size, px => !opts?.exactOnly && !opts?.compare && useLiveLight(path, px, isPlaying()), watch, opts)
+      : await createSparkView(host, film, size, watch, opts);
+  } catch (error) {
+    stopWatching?.();
+    throw error;
+  }
 };

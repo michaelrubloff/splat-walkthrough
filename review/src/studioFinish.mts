@@ -149,9 +149,17 @@ function finishRow(root:string,job:Job,state:RecordRow["state"],reason?:string) 
   jobs.delete(root);
   clearTimeout(job.timer);
   Object.assign(job.row,{state,seconds:(Date.now()-job.row.started)/1000,reason});
-  try { save(root,job.row); } catch (err) { console.warn("Could not save draft status.",err); }
+  let recordWarning: string | undefined;
+  try { save(root,job.row); } catch (err) {
+    console.warn("Could not save draft status.",err);
+    if (state==="complete" || state==="measured") {
+      const saved=state==="complete" ? "The movie is in "+job.row.file+"." : "Exposure was rebuilt and checked.";
+      recordWarning=saved+" Its record could not be written. "+errorText(err);
+    }
+  }
   try { rmSync(job.scratch,{recursive:true,force:true,maxRetries:3}); }
   catch (err) { console.warn("Could not remove draft files.",err); }
+  return recordWarning;
 }
 function stop(root:string,job:Job,reason?:string) {
   return job.stop ??= (async()=>{
@@ -312,7 +320,6 @@ async function end(root:string,job:Job,refresh:()=>Promise<any>) {
       values.review={key:exposureKey(cut)};
       await install(root,cut,ae,job.aeVersion,values,refresh);
       row.checked="Metered all frames and verified exposure after rebuild.";
-      finishRow(root,job,"measured");
     } else {
       const {stdout}=await execute(py(root),["-I","-B","-X","utf8",join(tools,"vidqa.py"),path,"--frames",String(count),
         ...(row.audio?[]:["--no-audio-ok"])],{windowsHide:true,timeout:120000}).catch(e=>{throw bad(e.stdout||errorText(e));});
@@ -335,9 +342,8 @@ async function end(root:string,job:Job,refresh:()=>Promise<any>) {
         copyFileSync(path,join(folder,name),constants.COPYFILE_EXCL);
       }
       row.file="review/out/"+name;
-      finishRow(root,job,"complete");
     }
-    return {row};
+    return {row,recordWarning:finishRow(root,job,row.meter?"measured":"complete")};
   } catch (err) { await stop(root,job,errorText(err)); throw err; }
 }
 

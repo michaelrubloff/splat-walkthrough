@@ -111,6 +111,66 @@ test("draft warnings persist through resume and " + mode, {timeout:10_000},async
   assert.equal(failed.warning,warning);
 });
 
+for (const meter of [false,true])
+test("a failed final record warns and cleans up a good "+(meter?"measurement":"movie"),{timeout:10_000},async t=>{
+  const root=mkdtempSync(join(tmpdir(),"draft-"));
+  const original=childProcess.execFile;
+  let worker:typeof import("../src/studioFinish.mts");
+  t.after(async()=>{
+    childProcess.execFile=original;
+    t.mock.restoreAll(); syncBuiltinESMExports();
+    await worker?.close(root);
+    rmSync(root,{recursive:true,force:true});
+  });
+  const film=sample();
+  film.track.frames.length=film.timeline.frames=1;
+  mkdirSync(join(root,"public"));
+  const scan=join(root,"public/scene.ply");
+  writeFileSync(scan,"synthetic");
+  film.scanStamps["scene.ply"]="9-"+statSync(scan).mtimeMs;
+  t.mock.method(childProcess,"spawn",(_exe:string,args:string[])=>{
+    const encoder=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough()});
+    writeFileSync(args.at(-1)!,"checked movie");
+    encoder.stdout.write("[gpulock] output reserved\n");
+    encoder.stdin.once("finish",()=>{encoder.stdout.end();encoder.stderr.end();encoder.emit("close",0);});
+    return encoder;
+  });
+  // Import with stand-ins for the probe and checks, before the module captures promisified execFile.
+  const stream={codec_type:"video",nb_read_frames:1,duration:1/30,color_space:"bt709",color_transfer:"bt709",color_primaries:"bt709"};
+  Object.assign(childProcess,{execFile:(exe:string,args:string[],_:unknown,done:Function)=>{
+    if(args.at(-1)?.endsWith("exposure.json")) writeFileSync(args.at(-1)!,JSON.stringify({ev:[0],wb:[[1,1,1]]}));
+    done(null,{stdout:exe==="ffprobe"?JSON.stringify({streams:[stream]}):"checked"});
+  }});
+  syncBuiltinESMExports();
+  worker=await import(new URL("../src/studioFinish.mts?meter="+meter,import.meta.url).href);
+  const call=(b:object)=>worker.finish(root,film,b,async()=>{
+    Object.assign(film.track.frames[0],{ev:0,wb:[1,1,1]});
+    return {film};
+  });
+  const {row,writer}=await call({op:"start",config:{...settings,from:0},meter,lo:0,hi:0});
+  Object.assign(stream,{width:row.width,height:row.height});
+  const png=Buffer.alloc(33);
+  png.writeUInt32BE(0x89504e47); png.writeUInt32BE(row.width,16); png.writeUInt32BE(row.height,20);
+  await call({op:"frame",id:row.id,writer,frame:0,png:png.toString("base64")});
+  const rename=fs.renameSync;
+  t.mock.method(fs,"renameSync",(from:string,to:string)=>{
+    if(to===join(root,"review/out/deliveries.json")) throw Error("Disk full");
+    rename(from,to);
+  });
+  t.mock.method(console,"warn",()=>{});
+  syncBuiltinESMExports();
+  const result=await call({op:"end",id:row.id,writer});
+  assert.equal(result.row.state,meter?"measured":"complete");
+  assert.match(result.recordWarning,/record could not be written.*Disk full/);
+  if(meter) assert.match(result.recordWarning,/Exposure was rebuilt/);
+  else {
+    assert.ok(result.recordWarning.includes("review/out/") && result.recordWarning.includes(row.file));
+    assert.equal(readFileSync(join(root,row.file),"utf8"),"checked movie");
+  }
+  assert.equal(worker.activity(root),null);
+  assert.deepEqual(fs.readdirSync(join(root,"review/out")).filter(x=>x.startsWith("draft-")),[]);
+});
+
 test("writes are scoped to one framing, reject stale changes, hide interrupted or replaced output",{timeout:10_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),"draft-"));
   try {

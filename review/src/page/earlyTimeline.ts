@@ -4,6 +4,18 @@ type IntroFilm = Pick<FilmDoc, "project" | "move" | "route" | "subjects"> & { va
 
 const isTimelineLaunch = (search: string) => new URLSearchParams(search).get("timeline") === "1";
 
+// Tabs share the full export. Only a timeline-first tab treats the untouched scene as provisional.
+export function filmForLaunch(film: FilmDoc, search: string): FilmDoc {
+  if (!film.starterScene) return film;
+  if (!isTimelineLaunch(search)) return { ...film, starterScene: false };
+  const rows = film.timeline.rows.filter(row => row.id !== "speed").map(row => {
+    if (row.id !== "walk" || row.kind !== "segments") return row;
+    return { ...row, segments: row.segments.map(segment =>
+      segment.label.startsWith(film.move + " ") ? { ...segment, label: film.move } : segment) };
+  });
+  return { ...film, timeline: { ...film.timeline, rows } };
+}
+
 // Match the example in core/src/blocking.ts in room coordinates. An existing project
 // can also be launched with ?timeline=1 and should go straight to its own route.
 function isExampleRoute(film: IntroFilm): boolean {

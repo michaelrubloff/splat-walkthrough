@@ -12,7 +12,6 @@ const edits = (e: Edits): Pick<Segment, "ref" | "anchor" | "endAnchor" | "endAt"
 });
 
 export type TimelineInput = {
-  starterScene?: boolean;
   fps: number;
   frames: number;
   durationS: number;
@@ -61,7 +60,7 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
         const next = i.stops[k + 1];
         if (next.arr > stop.dep) {
           const avg = meanSpeed(i.speed, i.fps, stop.dep, next.arr);
-          segments.push({ t0: stop.dep, t1: next.arr, label: i.starterScene ? i.move : `${i.move} ${avg.toFixed(2)} m/s` });
+          segments.push({ t0: stop.dep, t1: next.arr, label: `${i.move} ${avg.toFixed(2)} m/s` });
         }
       }
     }
@@ -148,7 +147,7 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
     }
   }
 
-  if (!i.starterScene) rows.push({ id: "speed", label: "Speed", kind: "graph", values: i.speed.slice(), unit: "m/s" });
+  rows.push({ id: "speed", label: "Speed", kind: "graph", values: i.speed.slice(), unit: "m/s" });
 
   if (i.steps.length > 0) {
     rows.push({

@@ -543,7 +543,8 @@ export const startServer = async (
     }
   };
 
-  const estimateFloor = previewFloor(root);
+  const floorWorker = new AbortController();
+  const estimateFloor = previewFloor(root, floorWorker.signal);
   const renderRunner = createRenderRunner(
     root,
     (renderState) => {
@@ -1450,6 +1451,7 @@ export const startServer = async (
     } catch {
       // A state file that cannot be removed reads as stale to clients (its pid is gone); close still finishes.
     }
+    floorWorker.abort();
     walk.close();
     await finishing.close(root).catch(err => console.warn("Could not close Finish.", err));
     watcher.close();

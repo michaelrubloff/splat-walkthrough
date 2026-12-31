@@ -1,6 +1,7 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import type { Background, FilmDoc } from "../film-types.ts";
 import type { NewNote, Note } from "../notes.mts";
+import { filmForLaunch } from "./earlyTimeline.ts";
 
 // Keep the film keys and optional build timings in sync with the SSE producer.
 export type { ChangeEvent } from "../watch.mts";
@@ -52,7 +53,7 @@ export const checkScan = async (name: string): Promise<boolean> => {
 export const fetchFilm = async (): Promise<FilmDoc> => {
   const res = await fetch("api/film", { cache: "no-store" });
   if (!res.ok) throw new Error(await readError(res, "could not load film"));
-  return (await res.json()) as FilmDoc;
+  return filmForLaunch(await res.json(), window.location.search);
 };
 
 export const fetchScanStamps = async (): Promise<FilmDoc["scanStamps"]> => {
@@ -118,5 +119,5 @@ export const saveShape = async (shape: Shape): Promise<FilmDoc> => {
     body: JSON.stringify({ shape }),
   });
   if (!res.ok) throw new Error(await readError(res, "Could not save the shape."));
-  return (await res.json()) as FilmDoc;
+  return filmForLaunch(await res.json(), window.location.search);
 };
