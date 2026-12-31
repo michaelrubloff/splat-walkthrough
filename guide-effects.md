@@ -11,7 +11,7 @@ none of this and renders exactly as it always did.
 |---|---|---|
 | `dissolve` | from a point a front runs out; what it passes becomes motes that drift off; it can re-form | a point, a speed, a reach; `above` to spare the floor |
 | `scan` | a wall of light sweeps along a direction; behind it the capture shows as bare colored points | a point, a direction, a speed, a depth |
-| `night` | day falls to night; what is picked by color lights up and throws its light; stars; a sky backdrop | how long the fall takes; optional `pick`, `stars`, `sky` |
+| `night` | day falls to night; what is picked by color lights up and throws its light; stars; a sky backdrop | how long the fall takes; optional `pick` or `picks`, `stars`, `sky` |
 | `snow` | flakes fall round the lens and snow settles on what faces up, with a cold haze | how long it takes to settle |
 | `fog` | distant things fade into the air, and low mist lies on the ground and drifts | `reach`, the meters at which about a third of the view is left; `amount: 0` for mist alone, `low: 0` for fog alone |
 | `grade` | moves the scan's colors toward a chosen light: a tone curve, color strength and a tint per tone range | nothing; it can be fitted to a reference picture (below) |
@@ -47,6 +47,25 @@ none of this and renders exactly as it always did.
   For a shared look, set `"effects.0.pick.radius": 0.35` beside `effects.0.pick.at` and `effects.0.pick.rgb`
   in the project's `src/looks/looks.json` fit. Replace 0 with the night effect's index. The radius is a
   physical measurement, so fitting a different view leaves it unchanged. Use at least 0.01 m.
+- **Several lights at night.** Use one night cue with `picks: [lampA, lampB]` in place of `pick`.
+  Each of the 1 to 8 entries needs its own `at` and `rgb`. All other pick settings work per lamp.
+  A single fade darkens the place once. The strongest selection weight wins where lamps overlap. Ties favor
+  higher gain and then the earlier entry. The strongest spill in each color channel lights the surroundings.
+  For a shared look, keep the common style in its portable `pick` and put the list in the local fit's
+  `set`. Omit any other `effects.0.pick` overrides. For example, with the night cue first, replace
+  the sample positions and colors with measurements from your place.
+
+  ```json
+  {
+    "effects.0.picks": [
+      { "at": [1, 2, 4], "rgb": [1, 1, 1], "radius": 0.25 },
+      { "at": [1, 7, 4], "rgb": [1, 0.9, 0.7], "radius": 0.2, "gain": 1.5 }
+    ]
+  }
+  ```
+
+  Each entry inherits the look's tolerance, tint, gain and scaled reach unless overridden.
+  Distances in the list are meters. Omit the list and the single pick to leave both lights off.
 - **Metering** (auto-exposure and white balance) runs without the effects, or the phone lifts a night back up and
   takes the blue out of snow (`[fx-meter]`). Remotion's `Meter` composition does this by itself; in HyperFrames and
   PlayCanvas add `--debug-opts noFx=true` to the metering render.

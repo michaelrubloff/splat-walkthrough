@@ -40,6 +40,9 @@ Set `SPLAT_PARITY_KIT` to that folder. The three checks used most, each with a n
     python -I tools/parity.py run --base origin/main --branch HEAD --checks window --out <folder>  # the review window's frames and keys
     python -I tools/parity.py run --base origin/main --branch HEAD --checks time --out <folder>    # ms per frame
 
+- Use `--offline` with a local browser in `HYPERFRAMES_BROWSER_PATH` to prevent dependency installs.
+  Window and timing checks can use matching Review dependencies alone. For final frames the engine store
+  must also contain each side's locked packages. A missing installation stops that run.
 - `HEAD` checks the last commit. To include uncommitted changes, give the checkout's folder instead (`--branch .`).
 - A branch that is behind its base shows the base's newer changes as differences. The report says so and names the commit
   to use as `--base` instead.
@@ -48,7 +51,11 @@ Set `SPLAT_PARITY_KIT` to that folder. The three checks used most, each with a n
 - A run that stops early still leaves a report, marked NOT COMPLETE, and does not exit 0. A browser that did not start is
   tried once more and the report says "retried". Pictures that differ are never tried again.
 - Only one check uses the GPU at a time on a machine. For any other GPU work beside it, take the same lock:
-  `python -I tools/gpulock.py run -- <command>`.
+  `python -I tools/gpulock.py run -- <command>`. Review renders and Studio drafts already take it.
+  With `--project`, the guard normally waits for enough free graphics memory or refuses at the timeout.
+  Review adds `--warn-low-memory` to start with a warning when free memory falls below the estimate.
+  A positive `SPLAT_GPU_MIN_FREE_MIB` still requires a reading at or above that limit. Zero skips
+  the memory check. Neither setting bypasses a busy reservation.
 - The films are in `tools/paritylib/films/`, with walks that fit the Queensboro Plaza and Chambers Street scans. For your
   own scans, change the scene and walk files there until the lens sees the scan. A feature that adds a kind of film
   adds it to `films.json`. Two all-black pictures count as a failure; a film with frames that are meant to be black names

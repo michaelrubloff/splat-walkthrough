@@ -21,10 +21,10 @@ is CC BY-NC: credit the author, no commercial use. A film you make from it follo
 
 ## Start
 
-In a terminal, in this repository's folder:
+Open a terminal in this repository's folder. Replace the text in quotes with the path to your scan. Keep the quotes.
 
 ```sh
-node tutorial/start.mjs --scan <the downloaded .ply>
+node tutorial/start.mjs --scan "path to your scan.ply"
 ```
 
 It makes a folder `queensboro-tutorial` beside the scan and opens the film in your browser. The scan is linked, so it is
@@ -66,7 +66,22 @@ Not every level is open yet. This shows which ones your copy can do:
 node tutorial/start.mjs --list
 ```
 
-Level 3 is a good first one: [snow](3-snow.md).
+Start with [Level 3, snow](3-snow.md). Then try [Level 4, night](4-night.md) to light the green street sign.
+Both use the same film. When you reopen the window, add `--level night` to print the path to that lesson.
+Your edits stay in place. You make each change yourself or with your agent.
+
+```sh
+node tutorial/start.mjs --scan "path to your scan.ply" --level night
+```
+
+## Compare with daylight
+
+After saving a look, restore the film's original `EFFECTS` and `BACKGROUND` lines from
+[the starter film](film/blocking.ts). Keep the terminal running. In the review tab, keep the address through the
+port number and replace the rest with the `/compare` path at the end of the lesson.
+
+Drag the divider to see both versions at the same moment. Press Space to play. Use Back to return to the editor.
+You can also [open Compare from a terminal](../review/README.md#compare-two-looks).
 
 ## Make a video
 

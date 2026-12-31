@@ -4,16 +4,58 @@ Part of the splat-walkthrough process. `SKILL.md` has the gates, "Working habits
 this page has the steps of Stage 0. It is read when that stage begins.
 
 Gates (as in `SKILL.md`):
-- Ask which shape the user wants if the brief leaves it open (widescreen 16:9 is the default). Ask which engine only
+- On the first walkthrough prompt, open the interactive timeline once before survey for a trusted local scan or
+  project. Respect headless and no-browser requests and “survey first”.
+- Ask these questions only for new films, alongside the timeline. Ask which shape the user wants if the brief leaves it open
+  (widescreen 16:9 is the default). Ask which engine only
   if the user has named none: Remotion is the default.
 - Fix every preflight FAIL before the first render. No earlier capture's walk, script, branding or look is a template.
 
 ## Steps
-Ask which shape the user wants if the brief leaves it open. Offer widescreen (16:9, the default),
-vertical (9:16), square (1:1), or portrait (4:5). Pass the choice to the starter with `--shape`.
 
-    python -I <skill>/tools/new_scan.py --name <scan> --scan <path/to/scan> [--engine remotion|hyperframes|playcanvas] [--shape 16:9|9:16|1:1|4:5] --install
-    python -I <skill>/tools/preflight.py <new project folder>
+### Open the timeline first
+Use the scan or project the user identified. If it is missing or ambiguous, ask for its local path. Never run
+an untrusted project. For setup alone, unattended jobs, render-only requests or a browser opt-out, skip the
+launch (omit `--timeline`). Do the same if the user asks to survey first. Respect installation, network
+and privacy limits. On first setup include
+`tools/setup.py --review` when allowed. Leave the optional `--scan` test render out of setup unless requested.
+
+**Existing project.** Read `STATE.md` and the project README. Keep its engine, shape, work and decisions.
+Reuse the open window. If needed, start it and continue working with the project in place.
+
+    node "<skill>/review/review.mts" timeline "<project>"
+
+**New scan.** Pass the user's choices with `--shape` and `--engine`. For unspecified options open immediately
+with provisional defaults (16:9 widescreen and Remotion). Ask about those options alongside the timeline.
+Other shapes are 9:16 vertical, 1:1 square and 4:5 portrait. Review can save a new shape with **Use this shape**.
+If the user changes engine, preserve the first project and reconcile their edits in the new one.
+
+    python -I "<skill>/tools/new_scan.py" --name "<project-name>" --scan "<path/to/scan>" --brief "<user's walkthrough request>" --install --timeline
+
+Pass the brief as one literal argument. Add only the choices the user supplied. For example, add
+`--duration 15 --shape 16:9 --start "entrance" --end "balcony" --subject "windows"` for those explicit
+choices. Start and end name standing locations. Subject and optional `--reveal` name the first and
+last gaze targets. The assistant translates the words into these fields. Leave unconfirmed positions
+unmarked. The brief is saved locally in `walk-brief.json`. Never use the words as shell commands.
+With Review installed, a plain PLY can start with `--timeline` alone when installation is deferred.
+For an existing project preserve its brief and decisions, adding a missing brief only from the user's
+request. Never add a starter stamp yourself.
+
+Give the user the local URL returned by the launcher. Explain that the starter walk is provisional until survey
+and blocking. They can scrub, pin notes and draft changes now. Continue without waiting for the browser to close.
+Opening Review grants no permission to render, show people in the film or approve a route.
+For several rooms or levels, keep the timeline for notes and block the route by hand after survey.
+For a portal between captures, start with the first place and follow `guide-portals.md` from Stage 0.
+
+If the browser does not open, offer the printed link. Without WebGPU, try the slower WebGL2 preview.
+If launch or preview fails, say why in one line, for example “The preview is unavailable, so I’ll survey
+the scan and plan the walk by hand.” Keep the project, run preflight below and continue to Stage 1.
+Do not wait for Review or recreate the project. Retry later with the existing-project command.
+
+### Check the project
+
+    python -I "<skill>/tools/preflight.py" "<project>"
+
 new_scan copies `<skill>/core` and the engine's adapter (`<skill>/adapters/<engine>`; Remotion unless you say
 otherwise) into a new folder beside the scan (`--parent` to choose another). The starter belongs to no capture. It
 creates `<parent>/<name>`: pass the destination's parent, not the destination itself, and do not pre-create a nested
@@ -21,7 +63,7 @@ project. Once created, `python -I tools/survey_status.py` in that project report
 in one call, without loading the scan or installing anything. It does not replace preflight.
 It carries the camera model, phone simulation, sound, voice and delivery tools, and every shared fix so far. Its
 `blocking.ts`, `brand.json`, `vo.py` script lines and `cues.json` are labeled placeholders, so a new project compiles
-and renders before it is blocked. Ask which engine only if the user has named none: Remotion is the default.
+and renders before it is blocked.
 - `--install` gives the project its engine without a copy of it: the packages are installed once per machine and
   the project's `node_modules` holds links to them `[shared-engine]`. A project whose `node_modules` is missing (an
   old one, or one that `tools/clean.py` cleaned) gets it back with `python -I <skill>/tools/deps.py install
@@ -93,7 +135,7 @@ The original six graphics designs render in a single scan in all three engines. 
 | `projects.local.md` | Your machine only, never published: each project's folder, and optional settings: `venv:` (the tools' Python), `tts-venv:` (the voice venv new projects link) and, only when it is not the one on the PATH, `ffmpeg:` (the ffmpeg the tools use). |
 | `core/` | The capture-free starting code every engine shares: the walker model, the phone camera (Radix scene, per-frame sort, depth of field, sensor and ISP passes), the camera track, and the survey, QA, sound, voice and delivery tools. Its walk, script and branding are labeled placeholders. `core/TOOLS.md` lists every tool. |
 | `adapters/<engine>/` | One thin adapter per video engine, laid over the core: `remotion`, `hyperframes` and `playcanvas`. Each has an `ENGINE.md` with its files and render commands. `adapters/README.md` says what an adapter must do and how one is proved. |
-| `review/` | The review window: a browser preview of a project's walk, timeline, sound and notes (`node <skill>/review/review.mts <project>`). `review/README.md` has its commands, keys and files. |
+| `review/` | The interactive timeline for the project's walk, sound and notes (`node <skill>/review/review.mts timeline <project>`). `review/README.md` has its commands, keys and files. |
 | `tools/new_scan.py` | Makes a new scan project from `core/` plus one adapter (`--engine`), or from another project with `--from`. |
 | `tools/preflight.py` | Lints a project for known pitfalls. |
 | `tools/vidqa.py` | Checks a video before it is sent. |

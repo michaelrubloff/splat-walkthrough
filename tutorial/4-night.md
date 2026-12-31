@@ -6,7 +6,8 @@ Night falls on Queensboro Plaza during the walk. Stars come out, and one green s
 
 ## Before you start
 
-Do [level 3](3-snow.md) first. Your film is `src/blocking.ts` in the `queensboro-tutorial` folder.
+Open the film from [the start page](README.md). In `queensboro-tutorial/src/blocking.ts`, replace the whole
+`EFFECTS` and `BACKGROUND` declarations at each step, including any snow from [level 3](3-snow.md). Save and play.
 
 ## With your agent
 
@@ -17,8 +18,7 @@ Run node scripts/fxcheck.mts in the film's folder after each change.
 
 ## By hand
 
-**1. Give the sky to the night.** A night has its own sky, by day and by night, and a film cannot also have a `BACKGROUND`.
-Replace both lines together. `day` holds the colors the film had:
+**1. Give the sky to the night.** This cue supplies both skies. Set `BACKGROUND` to `null` in the same edit.
 
 ```ts
 export const EFFECTS: FxCue[] = [{ kind: "night", at: { a: ["dep", 0], o: 1 }, fall: 3,
@@ -26,7 +26,7 @@ export const EFFECTS: FxCue[] = [{ kind: "night", at: { a: ["dep", 0], o: 1 }, f
 export const BACKGROUND: Background | null = null;
 ```
 
-**2. Add stars, and choose what stays lit.** Without `pick`, everything goes dark. It lights one color, here the sign's:
+**2. Add stars and light the sign.** The `pick` selects a narrow range of greens around the sign's color.
 
 ```ts
 export const EFFECTS: FxCue[] = [{ kind: "night", at: { a: ["dep", 0], o: 1 }, fall: 3,
@@ -40,14 +40,14 @@ export const BACKGROUND: Background | null = null;
 |---|---|
 | `fall` | seconds from day to night |
 | `stars` | how many, and how far out in meters |
-| `pick` | what stays lit: a color (`rgb`, within `tol`), at least `above` meters up, within `half` meters of `at` |
+| `pick` | selects colors within `tol` of `rgb`, at least `above` meters up. Here `facing` sets an upright plane through `at`. Matching points up to `half` meters on either side light up. |
 
 **3. Change one number.** Try `fall: 8`, then `reach: 20`, which throws the sign's light farther.
 
 ## What to look for
 
 - The sky changes from the day's colors to the night's with no jump.
-- The sign keeps its green while the street around it goes dark.
+- At eight seconds, look for the small green sign near the center. Other greens in the same slice can light up too.
 
 ## If it looks wrong
 
@@ -56,8 +56,10 @@ export const BACKGROUND: Background | null = null;
 
 ## Go further
 
-Keep it as a look: copy `tutorial/looks/blue-night.json` into the film's `src/looks`, and save this there as `looks.json`. A look
-sets the sky by itself, so put `BACKGROUND` and `EFFECTS` back first.
+Restore `EFFECTS` and `BACKGROUND` from [the starter film](film/blocking.ts). Copy [blue-night.json](looks/blue-night.json)
+into the film's `src/looks` folder, creating it if needed. If `looks.json` is already there, keep the existing
+entries inside `"fits"` and add just the `"blue-night"` entry alongside them. Separate entries with a comma.
+Otherwise save the whole block below as `looks.json` beside `blue-night.json`.
 
 ```json
 { "format": "splat-walkthrough-looks", "version": 1, "fits": { "blue-night": {
@@ -65,3 +67,11 @@ sets the sky by itself, so put `BACKGROUND` and `EFFECTS` back first.
   "set": { "effects.0.pick": { "rgb": [0.34, 0.74, 0.63], "tol": 0.3, "at": [1.31, -23.18, 4.64], "above": 4, "facing": [1, 0],
     "half": 0.6, "gain": 3, "reach": 8 }, "effects.0.stars.radius": 400 } } } }
 ```
+
+Check the look in the film's folder.
+
+```sh
+node scripts/export-look.mts blue-night --inspect
+```
+
+[Compare with daylight](README.md#compare-with-daylight) at `/compare?a=film&b=blue-night&t=8`.

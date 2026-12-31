@@ -12,10 +12,25 @@ Gates (as in `SKILL.md`):
 - Lock the motion before any sound work `[motion-first]`.
 
 ## Steps
+- Before replacing starter values, read the project files and check for saved drafts and notes.
+  If Review is installed, run `node "<skill>/review/review.mts" notes "<project>"`. Reuse the Stage 0
+  timeline if available. Carry the user's changes into the surveyed route. Recheck note positions
+  and timing after calibration and flag conflicts before overwriting anything.
 - Confirm `SHAPE` in `src/blocking.ts` before choosing the route. An upright version gets its own walk, gaze targets
   and 1080p motion review. Check the main subject at the start, through turns and at the reveal. For a wider
   upright view, raise `LENS_HFOV` and compare a still at the same pose. See `[shape-lens]`.
 - Read the README's Scene notes first; they hold what the survey found.
+- Without Review, for several rooms or levels, or if planning fails, keep the last working route and
+  block the walk by hand in `src/blocking.ts` from Scene notes. Explain the limit in one line, for example
+  “Plan walk handles one room on one level, so I’ll use the survey to lay out this route by hand.”
+  For two places follow `guide-portals.md` and run the crossing check. Keep all the checks below.
+- With Review, for one surveyed room on one level with known endpoints and a brief, run
+  `python -I "<skill>/tools/walk_progress.py" "<project>" --plan` once, or use **Plan walk**.
+  Check progress without `--plan`. Inspect the result under the brief, including any timing tradeoff,
+  rejections and focus limits. The untouched example may update immediately. Review an existing walk's
+  proposal with the user before switching. Resolve stale inputs against the latest version and recheck
+  early pins. Keep the last working walk if measurements fail. The first draft still needs the checks
+  below. For submitted directions follow `review/mcp/instructions.md` and repeat affected checks.
 - Start from the film's promise and whose eyes these are (`story.md` 1–6). Block for intent `[intent]` and lens
   height `[height]`. Then run:
   `node scripts/export-timeline.mts; python -I tools/afdepth.py; node scripts/export-timeline.mts`

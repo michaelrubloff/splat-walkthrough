@@ -15,10 +15,10 @@ Read this block first, then follow the steps below in order.
 - **Offer the voiceover tools once, default no:** "Do you want voiceovers in your films? Most first films don't
   need one, and you can add it later." On yes, add `--voice` to setup, and offer `ffmpeg-full` (step 2), which
   burned-in subtitles need.
-- **Don't install an engine and don't search the disk for scans.** If the user has already named a scan, pass it to
-  setup with `--scan`; it then renders 2 seconds to prove the machine works (and installs the default engine, about
-  700 MB, once for this machine, in `~/splat-engines`). Otherwise leave it out. A scan that is not a plain PLY also
-  downloads a converter there (about 250 MB, once for this machine). The original PLY is best if the user has it.
+- **Include `--review`** for interactive walkthroughs when installs are allowed. Omit it for headless or no-browser setup.
+- **Don't search the disk for scans.** Use `--scan` during setup only for a requested two-second test render.
+  It installs the default engine (about 700 MB once in `~/splat-engines`). Scans other than plain PLY also need
+  a converter (about 250 MB once). For a walkthrough request use the named scan in Stage 0 after setup.
 - **The user must do two things themselves,** because you can't: click Install in Apple's developer-tools window
   (step 1), and type their password into Terminal for Homebrew's installer (step 2). Tell them how to open Terminal
   (below) and give them the exact line to paste.
@@ -90,7 +90,7 @@ If that folder already exists: `git -C ~/.claude/skills/splat-walkthrough pull`.
 ## 4. Run setup
 
 ```sh
-python3.12 ~/.claude/skills/splat-walkthrough/tools/setup.py
+python3.12 ~/.claude/skills/splat-walkthrough/tools/setup.py --review
 ```
 
 Add `--voice` for the voiceover tools, and `--scan /path/to/scan.ply` to render 2 seconds from a scan. It makes
@@ -98,8 +98,8 @@ Add `--voice` for the voiceover tools, and `--scan /path/to/scan.ply` to render 
 checks ffmpeg, Node and the free disk space, and ends with the verdict. It asks no questions, and it is safe to
 run again.
 
-Run `tools/setup.py --review` (about 100 MB) to also install the interactive review window. Renders started from the
-window use the Python in the `venv:` line that setup wrote; set `PYTHON` to use another one.
+`--review` installs the interactive timeline (about 100 MB). The assistant opens it when you ask for a walkthrough.
+Renders started from the window use the Python in the `venv:` line that setup wrote. Set `PYTHON` to use another one.
 
 ## Voiceover extras
 
