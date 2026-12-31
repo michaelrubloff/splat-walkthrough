@@ -15,6 +15,9 @@ usage: python -I tools/capture.py add <pose folder> --photos <folder> [--accept-
     --hfov   how wide each view is, degrees (default 80); every view is 1600 x 1200, upright
     --unchecked  write them although the capture is not aligned; the file says so
 
+For an aligned set, python -I tools/captureviews.py tracks prepares the matching render cameras. Run the printed
+render commands, then use captureviews.py sheet for private photo comparisons. Those diagnostics never grant approval.
+
 State "ambiguous" means that the capture fits more than one way, as in a room that looks the same after a half turn; the
 checks cannot tell which is right. State "aligned" means that the poses, the lens, the sparse points and the scan agree. It does not mean that anyone has
 looked at a picture, nor that each photo file is the one that was solved: no photo is opened. A small offset is
@@ -27,11 +30,14 @@ in the photo's pixels as they are stored: "rotationTag" is the photo's own tag (
 The file holds only while its "ply", "poses" digest and "poseToPly" equal those in capture/capture.json, and its "scene"
 equals src/scene.json: whatever reads it compares them first. When this tool finds the capture is no longer aligned as it
 was, it sets "alignment" in the old file to "unchecked".
+The scan digest covers every byte. For an older record that sampled the ends of a scan over 8 MiB,
+run check and pairs again. Rechecking keeps the recorded placement, including an accepted refit.
 
 Exit code 0: aligned (add, check) or written (pairs). 1: any other state. 2: the input cannot be read; nothing written.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -48,6 +54,7 @@ from scipy.spatial.transform import Rotation
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import capture_align as align  # noqa: E402
 import capture_poses as poses  # noqa: E402
+import scanin  # noqa: E402
 from capture_poses import CaptureError  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -121,20 +128,35 @@ def load_scene():
 
 
 def scan_key(scene):
+    """The full file, even for hard links. The survey cache's bounded key is not proof of alignment."""
     try:
-        key = scene.capture_key(scene.CFG["ply"])
+        path = Path(scene.CFG["ply"])
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            before = os.fstat(f.fileno())
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(block)
+            after = path.stat()
+            if (not os.path.samestat(before, after) or before.st_size != f.tell()
+                    or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns):
+                raise CaptureError("the scan changed while it was being read; try again")
     except (OSError, KeyError) as exc:
         raise CaptureError(f"the scan that src/scene.json names cannot be read ({type(exc).__name__})") from None
-    return {"size": key["size"], "digest": key["digest"]}
+    return {"size": before.st_size, "digest": digest.hexdigest()}
 
 
 def load_scan(scene):
+    """Read just geometry and opacity directly. A same-size edit can leave scene.raw()'s cache key unchanged."""
     try:
-        raw = scene.raw()
-    except (ValueError, KeyError, IndexError) as exc:
+        path = scene.CFG["ply"]
+        scanin.check_plain(path, check_payload=True)
+        offset, props, count = scene.read_ply_header(path)
+        raw = np.memmap(path, dtype=[(name, "<f4") for name in props], mode="r", offset=offset, shape=(count,))
+        with np.errstate(over="ignore"):
+            solid = 1 / (1 + np.exp(-raw["opacity"])) > 0.5
+        xyz = np.stack([raw[c][solid] for c in "xyz"], 1)
+    except (ValueError, KeyError, IndexError, scanin.ScanError) as exc:
         raise CaptureError(f"the scan that src/scene.json names is not a splat PLY ({type(exc).__name__})") from None
-    solid = np.asarray(raw["op"]) > 0.5
-    xyz = np.stack([np.asarray(raw[c])[solid] for c in "xyz"], 1)
     xyz = xyz[np.isfinite(xyz).all(1)]
     if len(xyz) < 1000:
         raise CaptureError("the scan has almost no solid splats (opacity over 0.5)")
@@ -297,9 +319,12 @@ ENDS = {
 }
 
 
-def run_checks(source, photos, scene, fit=None, origin=None, accept=False, had_refit=False):
+def run_checks(source, photos, scene, fit=None, origin=None, accept=False, had_refit=False, previous=None):
     key = scan_key(scene)
     model = poses.read_model(source)
+    if previous is not None:
+        for what in changed(previous, model, key):
+            print(f"{what} changed since the last check")
     _, counts, notes = match_photos(model, photos)
     for note in model.notes + notes:
         print(note)
@@ -346,10 +371,8 @@ def command_add(args):
 
 def command_check(args):
     record, fit = read_record()
-    scene, source = load_scene(), Path(record["poses"]["path"])
-    for what in changed(record, poses.read_model(source), scan_key(scene)):
-        print(f"{what} changed since the last check")
-    return run_checks(source, Path(record["photos"]), scene, fit, record["poseToPly"]["from"])
+    return run_checks(Path(record["poses"]["path"]), Path(record["photos"]), load_scene(), fit,
+                      record["poseToPly"]["from"], previous=record)
 
 
 # ---- the pairs ----
@@ -394,6 +417,22 @@ def view_rays(hfov, across=64, down=48):
     return np.stack([*(g.ravel() for g in np.meshgrid(x, y)), np.ones(across * down)], 1)
 
 
+def scene_frame(cfg):
+    return {"scale": cfg["scale"], "flipX": bool(cfg.get("flipX", False)),
+            "rot": list(cfg.get("rot", [0, 0, 0])), "floor": cfg["floor"]}
+
+
+def pair_camera(image, fit, scene):
+    at, photo = world_camera(image, fit, scene)
+    view, level = upright(photo)
+    return at, view, level, photo.T @ view @ FLIP
+
+
+def camera_fields(at, view, to_photo):
+    cut, quat = [Rotation.from_matrix(m).as_quat(canonical=True) for m in (to_photo, view)]
+    return tidy({"cutToPhoto": cut, "render": {"pos": at, "quat": quat}})
+
+
 def command_pairs(args):
     if not 10 <= args.hfov <= 130:
         raise CaptureError("--hfov must be between 10 and 130 degrees")
@@ -425,11 +464,9 @@ def command_pairs(args):
 
     def look(k):
         image = model.images[k]
-        at, photo = world_camera(image, fit, scene)
-        view, level = upright(photo)
-        to_photo = photo.T @ view @ FLIP
+        at, view, level, to_photo = pair_camera(image, fit, scene)
         covered = float(poses.project(model.cameras[image.camera], rays @ to_photo.T)[1].mean())
-        return at, photo, view, level, to_photo, covered
+        return at, view, level, to_photo, covered
 
     if args.ids:
         rows = {ids[model.images[k].name]: k for k in found}
@@ -439,7 +476,7 @@ def command_pairs(args):
             raise CaptureError(f"no photo has the id {say(', '.join(unknown[:5]))}")
         chosen = [rows[i] for i in wanted]
     else:
-        good = [k for k in found if nearest[k] >= NEAR and look(k)[5] >= COVERED]
+        good = [k for k in found if nearest[k] >= NEAR and look(k)[4] >= COVERED]
         if not good:
             print(f"no photo stands {NEAR} m clear of the scan and covers its view: try a smaller --hfov, or --ids")
             return 1
@@ -449,11 +486,10 @@ def command_pairs(args):
     pairs = []
     for k in chosen:
         image = model.images[k]
-        at, photo, view, level, to_photo, covered = look(k)
+        at, view, level, to_photo, covered = look(k)
         relative, size, tag = found[k]
-        quats = [Rotation.from_matrix(m).as_quat(canonical=True) for m in (to_photo, view)]
         pairs.append(tidy({"id": ids[image.name], "photo": relative, "photoSize": list(size), "rotationTag": tag, "camera": image.camera,
-                           "cutToPhoto": quats[0], "render": {"pos": at, "quat": quats[1]},
+                           **camera_fields(at, view, to_photo),
                            "covered": covered, "nearest": nearest[k], "postApproved": False}))
         u, v = scene.to_uv(at[0], at[2])
         du, dv = (view[0, 2] * scene.A[0] + view[2, 2] * scene.A[1], view[0, 2] * scene.N[0] + view[2, 2] * scene.N[1])
@@ -463,12 +499,10 @@ def command_pairs(args):
             (not level, "looks almost straight up or down: the photo's own roll is kept")) if bad]
         print(f"  {ids[image.name]}  u {u:.2f}  v {v:.2f}  height {at[1]:.2f} m  heading {math.degrees(math.atan2(-dv, -du)):.0f}"
               f"  covered {covered:.0%}  nearest {nearest[k]:.2f} m" + "".join(f"  WARNING: {w}" for w in warn))
-    cfg = scene.CFG
     write_json(PAIRS, {
         "format": PAIRS_FORMAT, "version": 1, "alignment": state,
         "ply": key, "poses": {"digest": model.digest}, "poseToPly": record["poseToPly"],
-        "scene": {"scale": cfg["scale"], "flipX": bool(cfg.get("flipX", False)), "rot": list(cfg.get("rot", [0, 0, 0])),
-                  "floor": cfg["floor"]},
+        "scene": scene_frame(scene.CFG),
         "lens": {"hFov": args.hfov, "width": WIDTH, "height": HEIGHT}, "pairs": pairs})
     print(f"tools/out/capture/pairs.json: {len(pairs)} pairs. No photo is approved for posting; that is the user's choice, "
           "photo by photo")

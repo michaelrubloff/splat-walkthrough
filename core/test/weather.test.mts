@@ -528,7 +528,7 @@ async function fogPasses(t: TestContext, map: AirMap) {
     gpu: { backend: "webgpu" }, clear: 0, air: map } as unknown as Engine;
   const pass = weather.ensureWeather(e);
   t.after(() => { pass.dispose(); splats.dispose(); e.rtRef.dispose(); void renderer.dispose(); });
-  const scene = { depth: noScan, scan: noScan, scanMips: noScan, local: grayscale(0), wide: grayscale(0), surface: noScan, beyond: noScan };
+  const scene = { noise: .5, depth: noScan, scan: noScan, scanMips: noScan, local: grayscale(0), wide: grayscale(0), surface: noScan, beyond: noScan };
   const sample: Sample = (texture, at, lod) => {
     if (texture === pass.scan.textures[1]) return scene.depth;
     if (texture === pass.scan.textures[0]) return lod > 0 ? scene.scanMips : scene.scan;
@@ -537,7 +537,7 @@ async function fogPasses(t: TestContext, map: AirMap) {
     if (texture === pass.half.textures[0]) return scene.surface;
     if (texture === pass.half.textures[1]) return scene.beyond;
     const { data, width, height, depth } = (texture as { image: { data: Uint16Array; width: number; height: number; depth: number } }).image;
-    if (depth > 1) return [0.5, 0, 0, 1];
+    if (depth > 1) return [scene.noise, 0, 0, 1];
     // Linear, clamped to the edge, like the map's sampler.
     const u = Math.max(0, Math.min(width - 1, at[0] * width - 0.5)), v = Math.max(0, Math.min(height - 1, at[1] * height - 0.5));
     const i = Math.floor(u), j = Math.floor(v), dx = u - i, dz = v - j;
@@ -678,4 +678,24 @@ test("the fog pass draws the surroundings first, and takes a tenth of its color 
   scene.local = scene.wide = grayscale(encoded(0.3));
   const hole = draw(aimed([0, 1.6, 0], 0, -30), { ...fog, halo: 0 });
   for (let i = 0; i < 3; i++) assert.ok(Math.abs(hole[i] - encoded(0.3)) < 1e-6, `hole ${hole}`);
+});
+
+test("experimental precipitation respects surface depth and cover, wet light stays near exposed ground", limits, async t => {
+  const { flatAir } = await import("../src/air.ts");
+  const { scene, draw } = await fogPasses(t, deckMap(flatAir(0)));
+  scene.surface = scene.beyond = [0,0,0,1];
+  scene.scan = scene.scanMips = grayscale(.4);
+  scene.noise = 1;
+  const w = { ...defaults, halo: 0 };
+  const street = aimed([15,1.6,-15],0), shelter = aimed([15,1.6,15],0);
+  scene.depth = wallMoments(1);
+  assert.deepEqual(draw(street, w), draw(street, { ...w, rain: 1 }));
+  scene.depth = wallMoments(12);
+  assert.deepEqual(draw(shelter, w), draw(shelter, { ...w, rain: 1 }));
+  assert.ok(draw(street, { ...w, rain: 1 })[0] > draw(street, w)[0]);
+  assert.deepEqual(draw(street, w), draw(street, { ...w, wet: 1 }));
+  const pavement = aimed([15,1.6,-15],0,-30);
+  scene.depth = wallMoments(3.2);
+  assert.ok(draw(pavement, { ...w, wet: 1 })[0] < draw(pavement, w)[0]);
+  assert.ok(draw(street, { ...w, sun: 1 })[0] > draw(street, w)[0]);
 });

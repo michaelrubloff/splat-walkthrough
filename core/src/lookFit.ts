@@ -243,7 +243,11 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
           }
         }
         const pick = cue.pick as Record<string, unknown> | undefined;
-        if (pick && (!pick.rgb || !pick.at)) {
+        if (Array.isArray(cue.picks)) {
+          // The portable style has already been scaled. Per-lamp overrides are in the film's meters.
+          cue.picks = cue.picks.map(lamp => ({ ...pick, ...lamp }));
+          delete cue.pick;
+        } else if (pick && (!pick.rgb || !pick.at)) {
           delete cue.pick;
           unset.push(`effects.${i}.pick`);
           say("Leave the pick off until the fit supplies pick.rgb and pick.at.");

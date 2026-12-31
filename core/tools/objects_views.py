@@ -36,7 +36,7 @@ def project(p, frame):
     return i, py.clip(0, NY-1)*NX + px.clip(0, NX-1), d[i]
 
 
-def blend(cloud, camera, wanted=None):
+def blend(cloud, camera, wanted=None, *, membership=None):
     """One strongest contributor per cell, plus its depth and the blended RGB of the full stack."""
     frame = camera_frame(cloud.k, camera)
     chunks = []
@@ -49,6 +49,9 @@ def blend(cloud, camera, wanted=None):
     front = np.full(NX*NY, -1, np.int32)
     distance = np.full(NX*NY, np.inf)
     color = np.zeros((NX*NY, 3))
+    if membership is not None:
+        selected = np.zeros_like(color)
+        coverage = np.zeros(NX*NY)
     if chunks:
         idx, cells, depth = (np.concatenate(parts) for parts in zip(*chunks))
         del chunks
@@ -66,9 +69,17 @@ def blend(cloud, camera, wanted=None):
             start = np.r_[0, np.flatnonzero(np.diff(cells)) + 1]
             occupied = cells[start]
             op = cloud.raw["op"][idx].astype(float)
-            cum = np.r_[0., np.cumsum(np.log1p(-op.clip(max=.999)))]
+            # Use the same opacity for color and transmission. An opaque row
+            # blocks every later row in its cell. Count it separately so
+            # log(0) cannot contaminate the prefix sum for subsequent cells.
+            opaque = op == 1.
+            cum = np.r_[0., np.cumsum(np.log1p(-op, where=~opaque, out=np.zeros_like(op)))]
             distance[occupied] = cum[start]
             weight = op * np.exp(cum[:-1] - distance[cells])
+            if opaque.any():
+                blocked = np.r_[0, np.cumsum(opaque)]
+                distance[occupied] = blocked[start]
+                weight[blocked[:-1] != distance[cells]] = 0.
             best = np.maximum.reduceat(weight, start)
             distance[occupied] = best
             winners = np.flatnonzero(weight == distance[cells])
@@ -77,6 +88,14 @@ def blend(cloud, camera, wanted=None):
             distance[occupied] = depth[winners]
             for j, c in enumerate("rgb"):
                 color[occupied, j] = np.add.reduceat(weight * cloud.raw[c][idx], start)
+            if membership is not None:
+                # Keep the full stack's depth ordering and transmittance, including all occluders.
+                visible = weight * membership[idx]
+                coverage[occupied] = np.add.reduceat(visible, start)
+                for j, c in enumerate("rgb"):
+                    selected[occupied, j] = np.add.reduceat(visible * cloud.raw[c][idx], start)
+    if membership is not None:
+        return color.reshape(NY, NX, 3), selected.reshape(NY, NX, 3), coverage.reshape(NY, NX)
     return distance.reshape(NY, NX), front.reshape(NY, NX), color.reshape(NY, NX, 3)
 
 

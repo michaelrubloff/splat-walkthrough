@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { FxItem, FxDef } from "../src/track.ts";
 import type { Engine, PlaceObject } from "../src/phone.ts";
-import type { GpuArrays } from "@sparkjsdev/radix";
+import type { AnySplatGenerator, GpuArrays } from "@sparkjsdev/radix";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const hook = registerHooks({ resolve(name, context, next) {
@@ -173,13 +173,14 @@ test("built snow seeks through growth and thaw on its added file alone", t => {
   t.after(() => fx.dispose());
   fx.install(layers);
   assert.deepEqual(modifiersFor({ ...def, items: [cue, ...items] }, 0, "added"), items);
+  const unchanged: PlaceObject[] = [capture, sky, extra];
   for (const [time, depth] of [[1, 0], [2, .05], [3, .1], [7, 0], [6, .05], [0, 0], [4, .1], [2, .05]]) {
     fx.update(time, lens);
     assert.equal(builtSnowAt(cue, time, .1).rise, Math.fround(depth));
     assert.equal(builtSnowAt(cue, time, .02).rise, Math.fround(depth / 5));
     assert.equal(snow.visible, depth > 0);
     assert.equal(snow.object === stored, depth !== .05);
-    for (const entry of [capture, sky, extra]) {
+    for (const entry of unchanged) {
       assert.equal(entry.object, stored);
       assert.equal(entry.visible, true);
     }
@@ -208,6 +209,7 @@ test("snow still recolors the capture, while built snow rises and fades with haz
   assert.throws(() => snowDepths(["snow_mm 0 1"], 2), /snowbuild/);
   const depths = snowDepths(["snow_mm 0 2 1"], 3);
   t.after(() => depths.dispose());
+  assert.ok(depths.image.data);
   assert.deepEqual(Array.from(depths.image.data.slice(0, 3)), [.001, .001, .002].map(Math.fround));
   const { vec3, vec4, uint, float, Fn, uniform } = TSL;
   const flakes = createFx({ ...def, items: [items[3]] }, def.glowKey);
@@ -259,7 +261,7 @@ for (const timed of [false, true]) {
         undefined, undefined, undefined, { depths, weight: timed ? uniform(.5) : float(1) })],
     });
     for (const lang of ["WGSL", "GLSL"] as const) {
-      const compile = (generator: typeof stored.generator) => shaderBuilder(lang)(Fn(() => {
+      const compile = (generator: AnySplatGenerator) => shaderBuilder(lang)(Fn(() => {
         const s = GpuSplats.splatOf(generator, uint(1));
         return vec4(s.get("center").add(s.get("rgb")), s.get("opacity"));
       })());
@@ -492,7 +494,8 @@ for (const language of ["WGSL", "GLSL"] as const) {
     const compile = shaderBuilder(language);
     const { vec3, vec4, uint, float, Fn, uniform } = TSL;
     const clock = uniform(0), lens = uniform(new THREE.Vector3());
-    const shaderOf = (stack: FxItem[], field: string) => compile(Fn(() => {
+    const fields = ["center", "scales", "quaternion"] as const;
+    const shaderOf = (stack: FxItem[], field: "rgb" | typeof fields[number]) => compile(Fn(() => {
       const s = createWorldModifier(stack, 2, clock, lens, new THREE.Matrix4())(
         GpuSplats.Splat(vec3(1), vec3(0.01), vec4(0, 0, 0, 1), vec3(0.4), float(1), uint(0)));
       return field === "rgb" ? vec4(s.get("rgb"), s.get("opacity")) : vec4(s.get(field), 1);
@@ -505,7 +508,7 @@ for (const language of ["WGSL", "GLSL"] as const) {
     }
     assert.doesNotMatch(shaderOf(items, "rgb"), /-0\.05(8|79999)/);
     // Position, size and turn stay as stored; the unroll shows that the pattern finds a write.
-    const writes = (it: FxItem) => ["center", "scales", "quaternion"].filter(f => new RegExp(`\\.${f}\\s*=[^=]`).test(shaderOf([it], f)));
+    const writes = (it: FxItem) => fields.filter(f => new RegExp(`\\.${f}\\s*=[^=]`).test(shaderOf([it], f)));
     assert.deepEqual(writes(items[4]), ["center", "scales", "quaternion"]);
     assert.deepEqual(writes(grade), []);
   });

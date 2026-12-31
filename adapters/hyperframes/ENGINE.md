@@ -5,6 +5,15 @@ picture is the shared phone camera (`src/phone.ts`, the same file a Remotion pro
 the shared track (`tools/out/track.json`). Radix sorts the splats on WebGPU for each frame. If the browser uses
 WebGL2, it waits for an exact sort before drawing. `TOOLS.md` lists the shared code and tools.
 
+## Loading large scans
+
+Add `--scan-workers 4` to `node scripts/hf-build.mts` to try four parallel PLY readers shared across the film.
+The render launcher rebuilds the composition. Pass the same option to `python -I tools/hf_render.py` on each run.
+Each browser gets its own pool. Leave `--workers` at one when measuring memory or startup.
+The builder accepts 1 through 8 workers and bundles the decoder in `assets/scan-worker.js`. Use a local HTTP
+server with byte ranges. If workers cannot start or the server lacks ranges, the engine falls back to streaming.
+Higher counts can increase peak memory. Omit the flag and rebuild to return to the original single-stream reader.
+
 ## The adapter's files
 
 ```

@@ -3,7 +3,7 @@
 import { Loop, uniformArray } from "three/tsl";
 import { Color, DataTexture, FloatType, Matrix4, Quaternion, RedFormat, Vector3 } from "three/webgpu";
 import { GpuSplats, SplatGenerator, SplatProjector, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
-import { FX_LUMA, FX_NIGHT, FX_ON_SKY, builtSnowAt, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
+import { FX_LUMA, FX_NIGHT, FX_ON_SKY, builtSnowAt, fxDefGlows, fxMovesCapture, fxSkyAt, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
   builtSnowHaze, fxDissolveSplat, fxGradeSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
@@ -15,6 +15,7 @@ import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
 import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
 import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
+import { roofHeights, type AirMap } from "./air.ts";
 import { weatherAt } from "./weatherMath.ts";
 import { withoutSplats, type Formations } from "./formationDraw.ts";
 import { fxWindow, type FxDef, type FxItem } from "./track.ts";
@@ -243,13 +244,8 @@ function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNod
       return fxDissolveSplat(i, t, t0, it.tBack, v3(it.anchor), float(it.speed), it.reach, it.minY, it.edge, key, s);
     case "scan":
       return fxScanSplat(i, t, t0, v3(it.from), v3(it.dir), float(it.speed), it.reach, it.depth, v3(it.low), v3(it.high), key, s);
-    case "night": {
-      const p = it.pick;
-      const zero = [0, 0, 0];
-      return fxNightSplat(t, t0, it.fall, it.tDawn, it.rise, !!p, v3(fxUnitColor(p?.rgb ?? zero)),
-        float(p?.tol ?? 0), p?.minY ?? 0, v3(p?.at ?? zero), !!p?.normal, v3(p?.normal ?? zero), p?.half ?? 0, p?.radius,
-        v3(fxUnitColor(p?.lit ?? zero)), float(p?.gain ?? 0), p?.reach ?? 1, key, s);
-    }
+    case "night":
+      return fxNightSplat(t, it, key, s);
     case "snow":
       if (onSnow) return builtSnowHaze(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
       return fxSnowSettleSplat(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
@@ -368,7 +364,7 @@ function createMorphDraw(it: Extract<FxItem, { kind: "morph" }>, modes = [it.mas
 
 // A stills session can compile extra modes once and select among them with the item's live uniforms.
 export type FxModeSet = { pattern?: number[]; morph?: number[]; easePatternProgress?: (progress: number) => number };
-export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?: Formations): Fx {
+export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?: Formations, air?: AirMap): Fx {
   const clock = uniform(0);
   const lens = uniform(new Vector3());
   const extras: Fx["extras"] = [];
@@ -378,6 +374,19 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
     generators.add(object.generator);
     return object;
   };
+  // Only procedural flakes consult the measured roof. A covered outdoor road may
+  // still carry a full layer of built snow. Restore open air above the roof.
+  let roof: DataTexture | undefined;
+  if (air) {
+    const data = new Float32Array(air.open.length * 4);
+    const top = roofHeights(air);
+    for (let i=0; i<air.open.length; i++) {
+      data[4*i] = air.open[i];
+      data[4*i+1] = top[i];
+    }
+    roof = new DataTexture(data, air.nx, air.nz, undefined, FloatType);
+    roof.needsUpdate = true;
+  }
   let depths: DataTexture[] | undefined;
   let removed = false;
   const patterns = new Map<FxItem, PatternUniforms>();
@@ -414,6 +423,14 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
     } else continue;
     const generator = { generateSplat(i: TslNode) {
       const { pos, scl, rgba } = generate(i);
+      if (it.kind === "snow" && it.shelter && air && roof) {
+        const xy = pos.xz.sub(TSL.vec2(air.x0, air.z0)).div(air.res);
+        const texel = TSL.ivec2(xy.clamp(TSL.vec2(0), TSL.vec2(air.nx-1, air.nz-1)));
+        const cell = TSL.textureLoad(roof, texel, 0);
+        const blocked = cell.r.oneMinus().mul(TSL.smoothstep(0, .4, pos.y.sub(cell.g)).oneMinus());
+        const opacity = rgba.a.mul(blocked.mul(it.shelter).oneMinus());
+        return GpuSplats.Splat(pos, scl, vec4(0, 0, 0, 1), rgba.rgb, opacity, uint(i));
+      }
       return GpuSplats.Splat(pos, scl, vec4(0, 0, 0, 1), rgba.rgb, rgba.a, uint(i));
     } };
     const extra = { kind: "effect" as const, place: it.place, visible: false, object: trackReader({ generator, count }) };
@@ -568,6 +585,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
       // have no dispose method and go away with their draw closures and programs.
       for (const generator of generators) SplatProjector.dispose(generator);
       generators.clear();
+      roof?.dispose();
       depths?.forEach(texture => texture.dispose());
       depths = undefined;
       draws.length = extras.length = 0;

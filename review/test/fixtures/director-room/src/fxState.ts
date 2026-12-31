@@ -26,8 +26,8 @@ import { MORPH_DEFAULTS, MORPH_RANGES, PATTERN_DEFAULTS, PATTERN_RAMP, PATTERN_R
 import { MASK_MODES, PATTERN_MODES, REVEAL_FIELDS } from "./morphlab/modes.ts";
 import { PLACES, PORTALS, placeIndex } from "./places.ts";
 import { gradeShift } from "./fxMath.ts";
-import { atPlace, type Cue, type FxCue, type FxLook } from "./room.ts";
-import { FX_NEVER, fxWindow, type FxDef, type FxItem } from "./track.ts";
+import { atPlace, type Cue, type FxCue, type FxLook, type NightPick } from "./room.ts";
+import { FX_NEVER, MAX_NIGHT_PICKS, fxWindow, type FxDef, type FxItem } from "./track.ts";
 
 export const RESOLVED_GFX = GFX.items.length ? resolveGfx(GFX, filmCamFromMotion(MOTION)) : GFX;
 const COMPANION_CUES = companionCues(RESOLVED_GFX);
@@ -49,7 +49,7 @@ export const resolve = (c: FxCue, i: number): FxItem => {
   if (c.kind === "fog") {
     if (c.place !== undefined && !PLACES.some((p, k) => c.place === k || c.place === p.name)) fail(i, c, "unknown place");
     for (const key of Object.keys(c)) {
-      if (!["kind", "place", "look"].includes(key) && !Object.hasOwn(WEATHER_FIELDS, key)) fail(i, c, "unknown field " + key);
+      if (!["kind", "place", "look", "rain", "wet", "sun"].includes(key) && !Object.hasOwn(WEATHER_FIELDS, key)) fail(i, c, "unknown field " + key);
       if (Reflect.get(c, key) === null) fail(i, c, key + " cannot be null");
     }
     const checkCue = (key: string, cue: Cue) => {
@@ -125,7 +125,30 @@ export const resolve = (c: FxCue, i: number): FxItem => {
         high: rgb("colors[1]", (c.colors ?? c.colours)?.[1], [0.75, 0.35, 1.0]),
       };
     case "night": {
-      const p = c.pick;
+      if (c.picks !== undefined) {
+        if (c.pick !== undefined) fail(i, c, "choose either pick or picks");
+        if (!Array.isArray(c.picks) || !c.picks.length || c.picks.length > MAX_NIGHT_PICKS) {
+          fail(i, c, `expected 1 to ${MAX_NIGHT_PICKS} night picks`);
+        }
+      }
+      const light = (p: NightPick, name: string) => {
+        if (!p || !Array.isArray(p.rgb)) fail(i, c, name + ".rgb must be [r, g, b]");
+        return {
+          rgb: rgb(name + ".rgb", p.rgb, [1, 0, 0]),
+          tol: num(name + ".tol", p.tol ?? 0.35, 0.01),
+          minY: p.above === undefined ? -NEVER : floorY + num(name + ".above", p.above),
+          at: point(name + ".at", p.at),
+          normal: p.facing ? dir(name + ".facing", p.facing) : null,
+          half: num(name + ".half", p.half ?? 3, 0.05),
+          ...(p.radius === undefined ? {} : { radius: num(name + ".radius", p.radius, 0.01) }),
+          lit: rgb(name + ".lit", p.lit ?? p.rgb, p.rgb),
+          gain: num(name + ".gain", p.gain ?? 3.0, 1.2),
+          reach: num(name + ".reach", p.reach ?? 15, 0.1),
+        };
+      };
+      const [pick, ...morePicks] = c.picks
+        ? Array.from(c.picks, (p, k) => light(p, `picks[${k}]`))
+        : c.pick ? [light(c.pick, "pick")] : [];
       return {
         kind: "night",
         place,
@@ -133,20 +156,8 @@ export const resolve = (c: FxCue, i: number): FxItem => {
         fall: num("fall", c.fall, 0.05),
         tDawn: moment("dawn", c.dawn),
         rise: num("rise", c.rise ?? c.fall, 0.05),
-        pick: p
-          ? {
-              rgb: rgb("pick.rgb", p.rgb, [1, 0, 0]),
-              tol: num("pick.tol", p.tol ?? 0.35, 0.01),
-              minY: p.above === undefined ? -NEVER : floorY + num("pick.above", p.above),
-              at: point("pick.at", p.at),
-              normal: p.facing ? dir("pick.facing", p.facing) : null,
-              half: num("pick.half", p.half ?? 3, 0.05),
-              ...(p.radius === undefined ? {} : { radius: num("pick.radius", p.radius, 0.01) }),
-              lit: rgb("pick.lit", p.lit, p.rgb),
-              gain: num("pick.gain", p.gain ?? 3.0, 1.2), // under the key it would darken what it lights; near it, flicker
-              reach: num("pick.reach", p.reach ?? 15, 0.1),
-            }
-          : null,
+        pick: pick ?? null,
+        ...(morePicks.length && { morePicks }),
         stars: c.stars
           ? { count: Math.round(num("stars.count", c.stars.count, 1)), radius: num("stars.radius", c.stars.radius, 10) }
           : null,
@@ -173,6 +184,9 @@ export const resolve = (c: FxCue, i: number): FxItem => {
         kind: "fog", place, t0, grow, tClear, clearS: field("clearS", c.clearS ?? grow),
         amount, low, reach: field("reach", c.reach ?? 60), top: field("top", c.top ?? 1.8),
         drift: field("drift", c.drift ?? 0.25), halo: field("halo", c.halo ?? 0.3),
+        ...(c.rain !== undefined && { rain: num("rain", c.rain, 0, 1) }),
+        ...(c.wet !== undefined && { wet: num("wet", c.wet, 0, 1) }),
+        ...(c.sun !== undefined && { sun: num("sun", c.sun, 0, 1) }),
         ...(c.color && { color: c.color }), ground: floorY, u: [axis[0], axis[2]],
       };
     }
@@ -190,6 +204,7 @@ export const resolve = (c: FxCue, i: number): FxItem => {
         tMelt: moment("melt", c.melt),
         melt: num("meltS", c.meltS ?? c.grow, 0.05),
         fog: num("fog", c.fog ?? 0.012, 0),
+        ...(c.shelter !== undefined && { shelter: num("shelter", c.shelter, 0, 1) }),
         flakes: Math.round(num("flakes", c.flakes ?? 26000, 0)),
         box: ((b) => (b.length === 3 ? b : fail(i, c, "box must be [across, up, across]")))(c.box ?? [26, 12, 26]).map((x, k) => num(`box[${k}]`, x, 1)),
         ground: floorY,

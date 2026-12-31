@@ -18,6 +18,7 @@ function meterKey(look: ResolvedLook) {
   // The metering pass leaves the effects out, except for a night sky's day colors (daySky in src/phone.ts).
   const daySkies = look.fx?.items.map(it => it.kind === "night" && it.sky ? [it.place, it.sky.day, it.sky.dayFlat] : null).filter(Boolean);
   hash.update(readFileSync("src/scene.json"));
+  if (look.repaintKey) hash.update(look.repaintKey);
   hash.update(JSON.stringify([scans, look.background, daySkies, PHONE, motion.FRAME_SIZE, motion.FRAME_HFOV, motion.FPS]));
   for (let i = 0; i < motion.DURATION_IN_FRAMES; i++) {
     hash.update(JSON.stringify(frameInputs(i, motion, PHONE, undefined, FILM_AT)));

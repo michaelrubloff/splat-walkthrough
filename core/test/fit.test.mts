@@ -64,7 +64,9 @@ test("PlayCanvas checks graphic scope even in a film without effects", limit, as
   const classic = { items: [{ kind: "route", design: "ribbon" }, { kind: "sign", design: "classic" }, { kind: "sign" },
     { kind: "label" }, { kind: "label", design: "classic" }, { kind: "ticker" }, { kind: "ticker", design: "classic" }] } as GfxConfig;
   assert.doesNotThrow(() => fxScope(undefined, undefined, classic, options));
-  const added = { places: [{ files: ["scene.ply", "snow.ply"], added: ["snow.ply"] }] };
+  const added = { far: 200, extSplats: false, portals: [], look: null, places: [{
+    name: "street", matrix: new THREE.Matrix4().toArray(), files: ["scene.ply", "snow.ply"], added: ["snow.ply"],
+  }] };
   assert.throws(() => fxScope(undefined, added, classic, options), /added files.*snow\.ply.*builtSnow/);
 });
 
@@ -187,10 +189,14 @@ for (const language of ["WGSL", "GLSL"] as const) test(`pre-lit diffuse uses onl
 const photo: Grade = { tone: [0.03, 0.21, 0.3, 0.42, 0.59, 0.66, 0.81, 0.88, 1], saturation: 0.75,
   shadows: [0.05, -0.01, -0.02], mids: [-0.01, 0.02, -0.07], highlights: [0, 0, 0], amount: 0.7 };
 
+// The frozen project uses its own versions of the engine modules. Exercise
+// its public material contract at runtime without merging the two projects.
+const frozenFit = new URL("../../review/test/fixtures/director-room/src/fitLight.ts", import.meta.url);
 for (const engine of ["core", "director-room"] as const)
 for (const language of ["WGSL", "GLSL"] as const) test(`${engine} fitted surfaces use the scan's grade once, keeping emission separate in ${language}`, limit, async t => {
-  const { fittedMaterial } = engine === "core" ? await import("../src/fitLight.ts")
-    : await import("../../review/test/fixtures/director-room/src/fitLight.ts");
+  const { fittedMaterial }: Pick<typeof import("../src/fitLight.ts"), "fittedMaterial"> =
+    engine === "core" ? await import("../src/fitLight.ts") : await import(frozenFit.href);
+  assert.equal(typeof fittedMaterial, "function");
   const { gradeColor } = await import("../src/fxMath.ts");
   const { shaderHarness } = await import("./shaderBuilder.mts");
   const { build } = shaderHarness(language);

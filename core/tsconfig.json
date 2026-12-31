@@ -1,7 +1,10 @@
 {
   "extends": "../review/tsconfig.json",
   "compilerOptions": {
+    "rootDirs": ["src", "../adapters/hyperframes/src", "../adapters/playcanvas/src"],
     "paths": {
+      "esbuild": ["../review/node_modules/esbuild/lib/main.d.ts"],
+      "typescript": ["../review/node_modules/typescript/lib/typescript.d.ts"],
       "three": ["../review/node_modules/@types/three/index.d.ts"],
       "three/webgpu": ["../review/node_modules/@types/three/build/three.webgpu.d.ts"],
       "three/tsl": ["../review/node_modules/@types/three/build/three.tsl.d.ts"],
@@ -11,5 +14,5 @@
     "typeRoots": ["../review/node_modules/@types"],
     "types": ["node"]
   },
-  "include": ["src/woff2.d.ts", "src/phone.ts", "src/dof.ts", "src/camera-sim.tsl.ts", "src/glow.tsl.ts", "src/track.ts", "src/gfx.ts", "src/gfxTicker.ts", "test/*.test.mts", "../review/src/core-json.d.ts"]
+  "include": ["src/woff2.d.ts", "src/phone.ts", "src/dof.ts", "src/camera-sim.tsl.ts", "src/glow.tsl.ts", "src/track.ts", "src/gfx.ts", "src/gfxTicker.ts", "test/*.test.mts", "../review/src/core-json.d.ts", "../adapters/hyperframes/src/hf/track.d.ts"]
 }

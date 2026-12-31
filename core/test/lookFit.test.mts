@@ -140,7 +140,7 @@ test("a night sky fades from the film's own backdrop, so it cannot show before i
   const l = look({ kind: "night", fall: 2, sky: { day: colors, night: dark } });
   const sky = (background: Background | null, set?: Record<string, unknown>, when: LookOptions["when"] = { at: 5 }) =>
     (fitLook(l, { set }, { ...walk, placeAt: () => 0, background }, { when }).cues[0] as Extract<FxCue, { kind: "night" }>).sky;
-  const own = { sky: { top: [0.9, 0.4, 0.5], low: [1, 0.7, 0.7] } } as Background;
+  const own = { sky: { top: [0.9, 0.4, 0.5], low: [1, 0.7, 0.7] } } satisfies Background;
   assert.deepEqual(sky(own), { day: [[0.9, 0.4, 0.5], [1, 0.7, 0.7]], night: dark });
   assert.deepEqual(sky({ color: [1, 0, 0] })!.day, [[1, 0, 0], [1, 0, 0]]);
   assert.deepEqual(sky(null)!.day, [[0, 0, 0], [0, 0, 0]]);

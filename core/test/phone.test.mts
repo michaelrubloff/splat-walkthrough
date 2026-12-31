@@ -296,8 +296,8 @@ async function stagedRig(t: TestContext) {
     const e = await phone.createEngine({
       host: { appendChild() {} }, cam: { ...PHONE, hFov: 64 }, width: 32, height: 32, plyUrl: "scene.ply",
       stamps: Object.fromEntries(places.flat().map(name => [name, "1"])),
-      scanCache: { formatKey: "key", url: name => files.has(name) ? "cache/" + name : undefined,
-        save: name => { saved.push(name); } },
+      scanCache: { formatKey: "key", url: (name: string) => files.has(name) ? "cache/" + name : undefined,
+        save: (name: string) => { saved.push(name); } },
       film: { portals: [], places: places.map(list => ({ files: list, matrix: new Matrix4().elements })) },
       ...o, ...(on === "webgl2" && { debug: { ...o.debug, backend: "webgl2" } }),
     } as unknown as EngineOptions);
@@ -311,6 +311,11 @@ const finishStage = async (e: Engine) => {
   while (!e.stage!.step());
 };
 const later = () => new Promise(resolve => setTimeout(resolve, 20));
+function firstMatrix(engine: Engine) {
+  const matrix = engine.layers[0][0].object.matrixWorld;
+  assert.ok(matrix && typeof matrix !== "function");
+  return matrix.toArray();
+}
 
 test("an added file follows the sky, shares the matrix and makes exactly one more request", { timeout: 30000 }, async t => {
   const rig = await stagedRig(t);
@@ -318,7 +323,7 @@ test("an added file follows the sky, shares the matrix and makes exactly one mor
   assert.deepEqual(old.layers[0].map(o => o.kind), ["capture", "sky"]);
   assert.deepEqual(rig.requests, ["scene.ply whole", "sky.ply whole"]);
   assert.equal(old.effects, undefined);
-  const matrix = old.layers[0][0].object.matrixWorld!.toArray();
+  const matrix = firstMatrix(old);
   for (const sky of [[], ["sky.ply"]]) {
     const files = ["scene.ply", ...sky, "snow.ply"];
     const e = await rig.open({ film: { places: [{ name: "first", files, matrix, added: ["snow.ply"] }],
@@ -330,7 +335,9 @@ test("an added file follows the sky, shares the matrix and makes exactly one mor
     const off = await rig.open({ film: e.film, debug: { noFx: true } });
     assert.equal(off.effects, undefined);
     assert.equal(off.layers[0].at(-1)!.visible, true);
-    assert.deepEqual(off.splats.collection.objects.map(o => o.count), e.splats.collection.objects.map(o => o.count));
+    const counts = e.splats.collection.objects.map(o => o.object.count);
+    assert.ok(counts.every(n => n > 0));
+    assert.deepEqual(off.splats.collection.objects.map(o => o.object.count), counts);
     assert.equal(off.splats.collection.objects.length, files.length);
   }
 });
@@ -343,11 +350,14 @@ test("meter follows only installed snow through a mid-film arrival and thaw", { 
   const debug = { noFx: true };
   const old = await rig.open({ debug, fx });
   assert.equal(old.effects, undefined);
-  const matrix = old.layers[0][0].object.matrixWorld!.toArray();
+  const matrix = firstMatrix(old);
   const e = await rig.open({ debug, film: { places: [{ name: "street", files: ["scene.ply", "sky.ply", "snow.ply"],
     matrix, added: ["snow.ply"] }], far: 200, extSplats: false, portals: [], look: null },
     fx: { ...fx, items: [...fx.items, { kind: "builtSnow", place: 0, t0: 200 / 30, grow: 2, tMelt: 12, melt: 2 }] } });
   const [capture, sky, snow] = e.layers[0];
+  assert.equal(capture.kind, "capture");
+  assert.equal(sky.kind, "sky");
+  assert.equal(snow.kind, "added");
   assert.equal(e.layers[0].length, 3); // no flakes
   Object.assign(e.renderer, { setRenderTarget() {}, setClearColor() {}, clear() {}, render() {} });
   for (const pass of [e.passA, e.passB]) t.mock.method(pass.quad, "render", () => {});
@@ -384,10 +394,10 @@ test("only a WebGPU open of a saved scan with SH and no fitted graphics is stage
   await same({ baseFirst: true, fit: true });
   assert.deepEqual(rig.requests, requests);
   await same({ baseFirst: true, preloaded: new Map([["scene.ply", { stamp: "1", data: rig.table(5000, 3) }]]) });
-  assert.deepEqual(rig.requests, []);
+  assert.equal(rig.requests.length, 0);
   rig.save("scene.ply", 5000);
   await same({ baseFirst: true });
-  assert.ok(rig.requests.every(r => r.startsWith("cache/")));
+  assert.ok(rig.requests.length > 0 && rig.requests.every(r => r.startsWith("cache/")));
   const miss = await rig.open({ baseFirst: true }, [["next.ply"]]);
   assert.ok(!("stage" in miss));
   assert.deepEqual(rig.saved, ["next.ply"]);
@@ -532,7 +542,7 @@ for (const kind of ["plain", "effects", "portal", "fit"]) {
     const renderer = {
       setRenderTarget: (target: { name: string } | null) => calls.push(target?.name ?? "canvas"),
       getContext: () => ({ finish: mark("finish") }), setClearColor() {}, clear: mark("clear"),
-      getMRT: () => null, setMRT: mark("restore"), render: () => calls.push(e.splats.view === far ? "far" : "draw"),
+      getMRT: () => null, setMRT: mark("restore"), render: () => calls.push(Object.is(e.splats.view, far) ? "far" : "draw"),
     };
     const e = {
       renderer, rtRef: { name: "ref" }, rtA: { name: "sensor", width: 32, height: 32 }, cam: PHONE,

@@ -59,6 +59,7 @@ export type EngineOptions = {
   width: number; height: number; host: HTMLElement; plyUrl: string; scene: SceneFrame; cam: PhoneCam;
   debug?: EngineDebug; background?: Background; film?: FilmDef; fx?: FxDef;
   fileUrl?: (file: string) => string;
+  repaint?: import("./repaint.ts").Repaint;
   preloaded?: Map<string, { name?: string; stamp: string; data: ArrayData }>;
   scanWorkers?: { url: string; count: number };
   scanCache?: {
@@ -82,7 +83,7 @@ export type EngineOptions = {
 type LayerEntry = { place: number; visible: boolean; object: AnySplatObject };
 type StoredEntry = LayerEntry & {
   file: number; data: ArrayData; arrays: GpuArrays; matrix: THREE.Matrix4; leaves?: Uint32Array;
-  source?: { url: string; name: string; stamp: string };
+  source?: { url: string; name: string; stamp: string; painted?: boolean };
   captured?: AnySplatObject; // Original reader even when the film swaps in an active modifier.
 };
 export type PlaceObject =
@@ -291,12 +292,20 @@ async function loadScan(url: string, workers?: PlyWorkerPool, signal?: AbortSign
 
 type LoadedScan = { data: ArrayData; rest?: StagedScan["rest"]; source: NonNullable<StoredEntry["source"]> };
 async function loadScans(places: { files: string[] }[], o: EngineOptions, baseFirst: boolean, controller: AbortController) {
+  const repaint = o.repaint;
+  if (repaint && !/\.ply$/i.test(places[repaint.place]?.files[0] ?? ""))
+    throw Error("Missing inventoried PLY place for repaint.");
   const workers = o.scanWorkers && typeof Worker !== "undefined" ? new PlyWorkerPool(o.scanWorkers) : undefined;
   try {
     return await Promise.all(places.map((def, place) => Promise.all(def.files.map(async (name, file): Promise<LoadedScan> => {
       const url = place === 0 && file === 0 ? o.plyUrl : (o.fileUrl?.(name) ?? name);
       const table = o.preloaded?.get(url);
       const source = { url, name, stamp: table?.stamp ?? o.stamps?.[name] ?? "" };
+      // Never apply source rows to an opaque cache, reduced copy or a different layout.
+      if (repaint && repaint.place === place && file === 0) {
+        const data = await loadPlyStream(url, { signal: controller.signal, repaint });
+        return { data, source: { ...source, painted: true } };
+      }
       if (table) return { data: table.data, source };
       const cache = /\.ply$/i.test(name) ? o.scanCache : undefined;
       const cached = cache?.url(name);
@@ -335,7 +344,7 @@ export function takeTables(e: Engine): ScanTables {
   const tables: ScanTables = new Map();
   for (const entry of e.layers.flat()) {
     // A table still being filled would be kept as if it were whole.
-    if (entry.kind === "effect" || !entry.source || e.stage?.incomplete(entry.data)) continue;
+    if (entry.kind === "effect" || !entry.source || entry.source.painted || e.stage?.incomplete(entry.data)) continue;
     const { url, name, stamp } = entry.source;
     tables.set(url, { name, stamp, data: entry.data });
   }
@@ -390,6 +399,7 @@ const hasFormation = (fx?: FxDef) => !!fx?.items.some(it => it.kind === "formati
 
 /** Call in the view queue after e.pending settles, never during a draw. */
 export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxModes) {
+  if (fx?.items.some(it => it.kind === "snow" && it.shelter)) throw new Error("Roof-aware snow needs a fresh air map. Remount the scene.");
   if (fx?.items.some(it => it.kind === "morph")) throw new Error("replaceEffects cannot take a morph; remount");
   if (e.effects) {
     e.effects.uninstall(e.layers);
@@ -499,7 +509,11 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const ringGlow = glowingRing(film);
     const formations = hasFormation(o.fx) ? own(createFormations(renderer)) : undefined;
     const fxDef = debug?.noFx ? meterEffects(o.fx) : o.fx;
-    const effects = fxDef?.items.length ? createFx(fxDef, ringGlow?.glowKey ?? fxDef.glowKey, o.fxModes, formations) : undefined;
+    const shelter = fxDef?.items.some(it => it.kind === "snow" && it.shelter);
+    const air = shelter ? await loadAir(o.fileUrl, 0) : undefined;
+    if (air && (!air.stamp.bytes || places.length !== 1))
+      throw Error("Roof-aware snow needs a one-place map. Run tools/airmap.py.");
+    const effects = fxDef?.items.length ? createFx(fxDef, ringGlow?.glowKey ?? fxDef.glowKey, o.fxModes, formations, air) : undefined;
     effects?.install(layers);
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
@@ -546,7 +560,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     }
     const passA = createSensorPass(cam, width, height, reference.texture, refTan, outTan);
     own(passA.quad.material);
-    const passB = createIspPass(cam, width, height, rtA.texture);
+    // Restrict the highlight correction to Doorway drafts. Keep earlier films on their existing path.
+    const passB = createIspPass(cam, width, height, rtA.texture, !!film?.aperture);
     own(passB.quad.material);
     const skyQuad = skyDay || bgSky || effects?.sky(0) ? createSkyQuad(renderer) : undefined;
     const engine: Engine = {
@@ -557,6 +572,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       debugProfileGfx: debug?.profileGfx,
       debugNoSpill: debug?.noSpill, fileUrl: o.fileUrl,
     };
+    if (air) engine.air = air;
     if (o.hasGraphics) engine.hasGraphics = true;
     checkWeather(engine, o.fx);
     syncEffectsGlow(engine);

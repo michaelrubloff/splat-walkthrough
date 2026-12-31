@@ -40,7 +40,7 @@ async function project(t: TestContext) {
 
 test("shared look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
   const files = [
-    "src/fxMath.ts", "src/fx.tsl.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
+    "src/fxMath.ts", "src/fx.tsl.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/repaint.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
     "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "tools/render_look.py", "TOOLS.md",
     "scripts/save-splat.mts", "scripts/splatPlan.mts", "scripts/plyRows.mts", "scripts/fxKernel.mts", "scripts/glslCpu.mts", "scripts/shaderText.mts",
@@ -80,6 +80,32 @@ test("the fitted lamp radius stays in meters in held looks and tracks, and is op
     const pick = { at: [1, 2, 3], rgb: [1, 1, 1], radius };
     assert.throws(() => resolve({ kind: "night", at: 0, fall: 1, pick }, 0), /pick.radius/);
   }
+});
+
+test("a held lamp list shares style, scales only portable reach and exports one night", { timeout: 30000 }, async t => {
+  const { pass, file, write, json, load } = await project(t);
+  mkdirSync(file("src/looks"));
+  const style = { reach: 3, gain: 1.5, lit: [1, 0.8, 0.5], tol: 0.2 };
+  write("src/looks/blue.json", { ...blue, view: 0.01, effects: [{ kind: "night", fall: 2, pick: style }] });
+  const lamp = { at: [1, 2, 3], rgb: [1, 1, 1], radius: 0.35 };
+  const picks = [lamp, { ...lamp, at: [5, 2, 3], gain: 2, reach: 3 }];
+  write("src/looks/looks.json", fits({ set: { "effects.0.picks": picks } }));
+  pass("export-look", "blue", "--held", "--out", "lights.json");
+  const result = json("lights.json");
+  assert.deepEqual(result.unset, []);
+  assert.deepEqual(result.cues[0].picks, [{ ...style, ...lamp, reach: 12 }, { ...style, ...picks[1] }]);
+  assert.ok(!("pick" in result.cues[0]));
+  pass("export-track", "--look", "blue", "--held", "--out", "track.json");
+  const lights = json("track.json").fx.items.filter((it: { kind: string }) => it.kind === "night");
+  assert.equal(lights.length, 1);
+  assert.deepEqual(lights, result.fx.items.filter((it: { kind: string }) => it.kind === "night"));
+  const { resolve } = await load("src/fxState.ts");
+  const cue = { kind: "night", at: 0, fall: 1 };
+  assert.deepEqual(resolve({ ...cue, picks: [lamp] }, 0), resolve({ ...cue, pick: lamp }, 0));
+  for (const invalid of [[], null, Array(9).fill(lamp), [lamp, null], [lamp, { ...lamp, gain: 0 }]]) {
+    assert.throws(() => resolve({ ...cue, picks: invalid }, 0), /picks/);
+  }
+  assert.throws(() => resolve({ ...cue, picks, pick: lamp }, 0), /either pick or picks/);
 });
 
 test("named CLI start works without a fit and neither CLI accepts unused or missing moments", { timeout: 45000 }, async t => {
@@ -619,4 +645,31 @@ test("a look written before the grade existed keeps its hash", { timeout: 20000 
   write("blue.json", blue);
   const { resolveLook } = await load("scripts/lookFiles.mts");
   assert.equal(resolveLook(file("blue.json"), { when: "held" }).lookHash, "7dbfae4853202f204aa764cf795c6f6e3ecabb056114be6b1ee8bd3a4b69e580");
+});
+
+test("a verified repaint binds the rendered and metered look to a precise source", { timeout: 30000 }, async t => {
+  const { file, pass, write, run, json } = await project(t);
+  const bytes = readFileSync(file("public/scene.ply"));
+  const chunks = [createHash("sha256").update(bytes).digest("hex")];
+  const identity = [1, "test", "a".repeat(64), 0, 10, bytes.length, chunks, [2, 7]];
+  const repaint = { version: 1, id: "test", mask: "a".repeat(64), place: 0, vertices: 10, bytes: bytes.length,
+    chunks, rows: [2,7], binding: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
+    paint: { color: "#1386ca", strength: 80, brightness: 0, highlights: 90 } };
+  const save = () => write("blue.json", { ...blue, effects: [], repaint: [repaint] });
+  save();
+  const inspect = () => JSON.parse(pass("export-look", "blue.json", "--inspect"));
+  const before = inspect();
+  assert.match(before.key, /^[a-f0-9]{64}$/);
+  assert.deepEqual(before.look.engines, ["remotion", "hyperframes"]);
+  pass("export-track","--look","blue.json","--out","out.json");
+  assert.deepEqual(json("out.json").repaint, repaint);
+  repaint.paint.strength = 60;
+  save();
+  const other = inspect();
+  assert.notEqual(other.key, before.key);
+  assert.notEqual(other.look.lookHash, before.look.lookHash);
+  assert.notEqual(other.look.repaintKey, before.look.repaintKey);
+  repaint.rows[0]++;
+  save();
+  assert.match(run("export-look", "blue.json", "--inspect").stderr, /binding changed/);
 });

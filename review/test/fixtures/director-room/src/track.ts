@@ -96,8 +96,17 @@ export type PortalLook = {
   peel: boolean; // the `from` place's splats seen through the opening disc are pulled onto it and burn away
 };
 
+// Only explicit Doorway drafts may change the contour. Regular films keep their circular portal passes.
+export type Aperture = {
+  shape: "Circle" | "Arch" | "Rectangle" | "Custom";
+  width: number; height: number; corners: number;
+  material: "Fire" | "Energy" | "Seamless" | "Glass" | "Ripple";
+  opacity: number;
+};
+
 // Everything the renderer needs to know about the film's places and portals. Matrices are 4x4, column-major.
 export type FilmDef = {
+  aperture?: Aperture;
   far: number; // the camera's far plane, meters (a sky dome is kilometers out)
   extSplats: boolean; // extended-precision splats, for captures hundreds of meters across
   // files are in public/: the capture first, then any sky, then added files. matrix: capture -> world
@@ -126,6 +135,8 @@ export type FilmState = {
 // Every item is in the world (meters, +Y up) and on the film's clock (seconds): src/blocking.ts EFFECTS says the same
 // things in a place's room frame, keyed to the walk, and src/fxState.ts turns the one into the other. `place` is the
 // place whose capture the effect acts on. A moment of 1e9 is one that does not come.
+export const MAX_NIGHT_PICKS = 8; // Each selection generates another shader comparison.
+export type NightLight = { rgb: number[]; tol: number; minY: number; at: number[]; normal: number[] | null; half: number; radius?: number; lit: number[]; gain: number; reach: number };
 export type FxItem =
   // from `anchor` a front runs out at `speed` m/s to `reach`; what it passes above `minY` becomes motes; from tBack it
   // runs home and the place re-forms. edge: how bright the front's line of motes is
@@ -144,17 +155,18 @@ export type FxItem =
       fall: number;
       tDawn: number;
       rise: number;
-      pick: null | { rgb: number[]; tol: number; minY: number; at: number[]; normal: number[] | null; half: number; radius?: number; lit: number[]; gain: number; reach: number };
+      pick: NightLight | null; // First light also signals glow and save support in existing consumers.
+      morePicks?: NightLight[];
       stars: null | { count: number; radius: number };
       sky: null | { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: true };
     }
   | { kind: "fog"; place: number; t0: number; grow: number; tClear: number; clearS: number; amount: number;
-      reach: number; low: number; top: number; drift: number; halo: number; color?: number[]; ground: number; u: [number, number] }
+      reach: number; low: number; top: number; drift: number; halo: number; rain?: number; wet?: number; sun?: number; color?: number[]; ground: number; u: [number, number] }
   | { kind: "builtSnow"; place: number; t0: number; grow: number; tMelt: number; melt: number }
   // snow: `flakes` points falling in a box (meters: across, up, across) that travels with the lens, and snow settling
   // on what faces up over `grow` seconds, with a haze of `fog` per meter; it goes from tMelt over `melt` seconds.
   // ground: the world height of that place's floor datum
-  | { kind: "snow"; place: number; t0: number; grow: number; tMelt: number; melt: number; fog: number; flakes: number; box: number[]; ground: number }
+  | { kind: "snow"; place: number; t0: number; grow: number; tMelt: number; melt: number; fog: number; flakes: number; shelter?: number; box: number[]; ground: number }
   // colors move toward a grade over `grow` seconds and back from tClear over clearS: `tone` is nine brightnesses out for
   // brightness in at 0, 1/8 ... 1; the three shifts hold no brightness; src/fxMath.ts gradeFormula is the arithmetic
   | { kind: "grade"; place: number; t0: number; grow: number; tClear: number; clearS: number; amount: number; tone: number[]; saturation: number; shadows: number[]; mids: number[]; highlights: number[] }
@@ -302,6 +314,7 @@ export type Track = {
   film?: FilmDef; // only in a film with more than one place, a sky file, added files, or a far plane of its own
   fx?: FxDef; // only in a film with effects
   look?: { id: string; hash: string };
+  repaint?: import("./repaint.ts").Repaint;
   background?: Background; // only when the film sets one
   frames: FrameInputs[];
 };

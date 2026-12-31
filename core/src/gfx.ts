@@ -570,7 +570,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       const { material, setLight } = fittedMaterial({ ...options, trim,
         ...(unlit && { emissionNode: undefined, emissive: undefined }) }, probe);
       if (unlit && options.haloOnly) material.visible = false;
-      applyTreatments(material, treatments, seed, options.wearRivets);
+      const darkWear = cfg.darkWear === true && ["sign", "label", "blade", "pylon", "board"].includes(it.kind);
+      applyTreatments(material, treatments, seed, options.wearRivets, darkWear);
       lights.push(setLight);
       return material;
     };

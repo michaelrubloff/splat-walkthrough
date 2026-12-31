@@ -1,5 +1,7 @@
 /** Version 1. Validate without normalizing: a fit must be able to restore exact authored values. */
+import { checkRepaint, type Repaint } from "./repaint.ts";
 import { WEATHER_FIELDS, type WeatherField } from "./weatherFields.ts";
+import { MAX_NIGHT_PICKS } from "./track.ts";
 import { FIELD_CLASS } from "./lookFields.ts";
 import { PATTERN_RANGES } from "./morphlab/defaults.ts";
 import { PATTERN_MODES, REVEAL_FIELDS } from "./morphlab/modes.ts";
@@ -18,7 +20,7 @@ export type LooksFile = {
 
 type Kind = Exclude<FxCue["kind"], "morph">;
 type Night = Extract<FxCue, { kind: "night" }>;
-type Style<C> = C extends FxCue ? Omit<C, "at" | "back" | "dawn" | "melt" | "clear" | "place" | "look" | "from" | "dir" | "stars" | "pick">
+type Style<C> = C extends FxCue ? Omit<C, "at" | "back" | "dawn" | "melt" | "clear" | "place" | "look" | "from" | "dir" | "stars" | "pick" | "picks">
   & { start?: number }
   & ("from" extends keyof C ? { from: "lens" | "ahead" | "floor" | "route" } : unknown)
   & ("dir" extends keyof C ? { dir: "gaze" | "route" } : unknown)
@@ -27,7 +29,7 @@ type Style<C> = C extends FxCue ? Omit<C, "at" | "back" | "dawn" | "melt" | "cle
 export type LookEffect = Style<Extract<FxCue, { kind: Kind }>>;
 export type Look = {
   format: "splat-walkthrough-look"; version: 1; id: string; name: string; note?: string; view: number;
-  background?: Background | null; glow?: number; effects: LookEffect[]; repaint?: [];
+  background?: Background | null; glow?: number; effects: LookEffect[]; repaint?: Repaint[];
 };
 export type FittedLook = {
   id: string; name: string; cues: FxCue[]; background?: Background | null; glow?: number;
@@ -157,6 +159,7 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
       return;
     }
     case "shadows": case "mids": case "highlights": return vector(value, path, 3, -0.5, 0.5);
+    case "rain": case "wet": case "sun": case "shelter":
     case "amount": return number(value, path, 0, 1);
     case "saturation": return number(value, path, 0, 2);
     case "pick.at": return vector(value, path);
@@ -188,6 +191,13 @@ function group(key: string, value: unknown, path: string, fields: string[], raw:
   if (kind === "fog" && Object.hasOwn(WEATHER_FIELDS, key) && !["at", "clear", "color"].includes(key)) {
     const { min, max } = WEATHER_FIELDS[key as WeatherField];
     return number(value, path, min, max);
+  }
+  if (key === "picks") {
+    if (!Array.isArray(value) || !value.length || value.length > MAX_NIGHT_PICKS) {
+      fail(path, `expected 1 to ${MAX_NIGHT_PICKS} night picks`);
+    }
+    for (const [i, pick] of value.entries()) group("pick", pick, `${path}[${i}]`, fields, true, "night");
+    return;
   }
   if (fields.includes(key)) return field(key, value, path, raw);
   const children = fields.filter(k => k.startsWith(key + ".")).map(k => k.split(".")[1]);
@@ -227,8 +237,11 @@ export function readLook(raw: unknown, name: string): Look {
   if ("glow" in look) number(look.glow, path + ".glow", 0);
   if ("background" in look) background(look.background, path + ".background");
   if ("repaint" in look) {
-    if (!Array.isArray(look.repaint)) fail(path + ".repaint", "expected an empty array");
-    if (look.repaint.length) fail(path + ".repaint", "repaints need a newer engine");
+    if (!Array.isArray(look.repaint) || look.repaint.length > 1) fail(path + ".repaint", "use one verified selection");
+    for (const item of look.repaint) {
+      try { checkRepaint(item); }
+      catch (error) { fail(path + ".repaint", String(error)); }
+    }
   }
   if (!Array.isArray(look.effects)) fail(path + ".effects", "expected an array");
   if (look.effects.length > MAX_LOOK_EFFECTS) fail(path + ".effects", `use at most ${MAX_LOOK_EFFECTS} entries`);
@@ -257,6 +270,9 @@ export function checkSet(value: unknown, path: string, effects?: LookEffect[]) {
     const p = path + "." + keyName(key);
     if (!match) fail(p, "expected effects.<index>.<field>");
     const [, index, k] = match;
+    if ((k === "pick" || k.startsWith("pick.")) && Object.hasOwn(set, `effects.${index}.picks`)) {
+      fail(p, "choose either pick or picks");
+    }
     const entry = effects?.[Number(index)];
     if (effects && !entry) fail(p, `no such entry in a look with ${effects.length} effects`);
     const fields = entry ? rawFields(entry.kind) : allFields;

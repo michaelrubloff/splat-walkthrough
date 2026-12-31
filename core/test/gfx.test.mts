@@ -1583,7 +1583,7 @@ test("the debug white plate is a matte 0.85 fitted plate, 0.4 m square, at its p
 // ---------------------------------------------------------------------------------------------------- sign designs
 const signCanvasDoc = () => {
   const ctx = { font: "", fillStyle: "", textAlign: "left", textBaseline: "alphabetic", setTransform() {}, drawImage() {},
-    fillRect() {}, clearRect() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, fillText() {}, fill() {},
+    fillRect(_x: number, _y: number, _w: number, _h: number) {}, clearRect() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, fillText() {}, fill() {},
     moveTo() {}, lineTo() {}, closePath() {}, stroke() {}, arc() {}, translate() {}, rotate() {}, scale() {},
     createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }),
     strokeRect() {}, roundRect() {}, quadraticCurveTo() {}, bezierCurveTo() {},

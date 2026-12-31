@@ -7,7 +7,7 @@ import {
   fxRippleGlsl,
   fxScanGlsl,
   fxSnowGlsl,
-  fxUnitColor,
+  fxNightCall,
   fxUnrollGlsl,
   type FxItemOf,
 } from "../fxMath.ts";
@@ -41,13 +41,8 @@ const callFor = (it: FxItem, key: number): string => {
       return `fxDissolveSplat(i, t, ${f(it.t0)}, ${f(it.tBack)}, ${v3(it.anchor)}, ${f(it.speed)}, ${f(it.reach)}, ${f(it.minY)}, ${f(it.edge)}, ${f(key)}, pos, scl, rgba);`;
     case "scan":
       return `fxScanSplat(i, t, ${f(it.t0)}, ${v3(it.from)}, ${v3(it.dir)}, ${f(it.speed)}, ${f(it.reach)}, ${f(it.depth)}, ${v3(it.low)}, ${v3(it.high)}, ${f(key)}, pos, scl, rgba);`;
-    case "night": {
-      const p = it.pick;
-      const unitRgb = p ? fxUnitColor(p.rgb) : [0, 0, 0];
-      const unitLit = p ? fxUnitColor(p.lit) : [0, 0, 0];
-      const hasNorm = !!(p && p.normal);
-      return `fxNightSplat(t, ${f(it.t0)}, ${f(it.fall)}, ${f(it.tDawn)}, ${f(it.rise)}, ${p ? "true" : "false"}, ${v3(unitRgb)}, ${f(p?.tol ?? 0)}, ${f(p?.minY ?? 0)}, ${v3(p?.at ?? [0, 0, 0])}, ${hasNorm ? "true" : "false"}, ${v3(p?.normal ?? [0, 0, 0])}, ${f(p?.half ?? 0)}, ${f(p?.radius ?? 0)}, ${v3(unitLit)}, ${f(p?.gain ?? 0)}, ${f(p?.reach ?? 1)}, ${f(key)}, pos, rgba);`;
-    }
+    case "night":
+      return fxNightCall(it, key);
     case "snow":
       return `fxSnowSettleSplat(t, cam, ${f(it.t0)}, ${f(it.grow)}, ${f(it.tMelt)}, ${f(it.melt)}, ${f(it.fog)}, pos, scl, quat, rgba);`;
     case "unroll":

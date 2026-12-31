@@ -7,6 +7,30 @@ registerHooks({ resolve(name, context, next) {
 } });
 const limit = { timeout: 20000 };
 const DEFAULT_SEED = 7;
+test("dark plate option reveals a worn rim and protects the center and light lettering", limit, async () => {
+  const { plateWear, wearField, numberOps, f32Ops } = await load();
+  const dark = [17, 20, 24].map(v => ((v / 255 + .055) / 1.055) ** 2.4);
+  const encoded = (v: number) => 255 * (1.055 * v ** (1 / 2.4) - .055);
+  const gray = [.6, .6, .6];
+  const edge: number[] = [], face: number[] = [];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = (x + .5) / W, v = (y + .5) / H;
+    const { factor, grime, depositRust: rust } = wearField(numberOps, u, v, 0, DEFAULT_SEED, { grime: 1, rust: 1 }, true, true);
+    assert.ok(rust !== undefined);
+    const revised = plateWear(numberOps, dark, factor, grime, rust);
+    const shader = plateWear(f32Ops, dark, factor, grime, rust);
+    assert.ok(revised.every((c, i) => Math.abs(c - shader[i]) < 1e-6));
+    assert.ok(lum(revised) - lum(dark) <= .12);
+    assert.deepEqual(plateWear(numberOps, gray, factor, grime, rust), factor.map(k => k * .6));
+    const change = Math.abs(encoded(lum(revised)) - encoded(lum(dark)));
+    if (Math.min(u, v, 1 - u, 1 - v) < .05) edge.push(change);
+    if (Math.abs(u - .5) < .3 && Math.abs(v - .5) < .2) face.push(change);
+  }
+  const mean = (values: number[]) => values.reduce((s, v) => s + v, 0) / values.length;
+  assert.ok(mean(edge) >= 12, String(mean(edge)));
+  assert.ok(mean(face) < 3, String(mean(face)));
+  assert.deepEqual(plateWear(numberOps, dark, [1, 1, 1], 0, 0), dark);
+});
 const W = 160, H = 80;
 
 const lum = (f: number[]) => 0.299 * f[0] + 0.587 * f[1] + 0.114 * f[2];
@@ -26,6 +50,41 @@ function wideLettering(u: number, v: number): boolean {
 }
 
 async function load() { return await import("../src/gfxWear.ts"); }
+
+test("successive dark plate treatments preserve light ink but can lift dark ink near the edges", limit, async t => {
+  const { plateWear, wearField, numberOps, f32Ops, WEAR_STRENGTH } = await load();
+  const ink = [17, 20, 24].map(v => ((v / 255 + .055) / 1.055) ** 2.4);
+  const display = ([r, g, b]: number[]) =>
+    255 * (1.055 * (.2126 * r + .7152 * g + .0722 * b) ** (1 / 2.4) - .055);
+  // gfxTreat applies one field at a time. Each step sees the albedo left by the preceding treatment.
+  for (const ops of [numberOps, f32Ops]) for (const seed of [DEFAULT_SEED, 26]) {
+    let samples = 0, afterRust = 0, afterNeglected = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const u = (x + .5) / W, v = (y + .5) / H;
+      if (!lettering(u, v) && !wideLettering(u, v)) continue;
+      samples++;
+      let dark = ink, light = [.6, .6, .6], classic = light;
+      for (const treatment of ["grime", "rust", "neglected"] as const) {
+        const w = wearField(ops, u, v, 0, seed, WEAR_STRENGTH[treatment], true, true);
+        const deposit = w.depositRust ?? w.rust;
+        light = plateWear(ops, light, w.factor, w.grime, deposit);
+        classic = classic.map((k, i) => ops.mul(k, w.factor[i]));
+        assert.deepEqual(light, classic);
+        dark = plateWear(ops, dark, w.factor, w.grime, deposit);
+        if (Math.abs(display(dark) - display(ink)) > 5) {
+          if (treatment === "rust") afterRust++;
+          if (treatment === "neglected") afterNeglected++;
+        }
+      }
+    }
+    assert.equal(samples, 3600);
+    t.diagnostic(`seed ${seed} ${ops === f32Ops ? "f32" : "f64"} dark ink over 5 display levels after grime+rust `
+      + `${afterRust}/${samples}, with neglected ${afterNeglected}/${samples}`);
+    // A regression bound on dark ink for these fixtures, separate from classic linear attenuation below.
+    const baseline = seed === DEFAULT_SEED ? .13 : .17;
+    assert.ok(Math.max(afterRust, afterNeglected) / samples <= baseline);
+  }
+});
 
 test("grime and rust together cover at most 15% of a face's lettering at the default seed", limit, async () => {
   const { wearAt, f32Ops } = await load();

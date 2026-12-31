@@ -1,7 +1,7 @@
 import { TSL, type TslNode as N } from "@sparkjsdev/radix";
 import {
   FX_DISSOLVE as Dissolve, FX_FLOW as Flow, FX_HASH as Hash, FX_LUMA, FX_NIGHT as Night, FX_RIPPLE as Ripple,
-  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll, gradeFormula, weatherEnvelope, type Grade, type GradeMath,
+  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll, fxUnitColor, nightLights, type FxItemOf, gradeFormula, weatherEnvelope, type Grade, type GradeMath,
 } from "./fxMath.ts";
 
 const { If, abs, asin, clamp, cos, cross, dot, exp, float, length, max, min, mix, mod,
@@ -146,33 +146,40 @@ export function snowSurfaceWeights(w: N, distance: N, fog: N) {
   return { cold, haze };
 }
 
-// GLSL twin: fxNightSplat.
-export function fxNightSplat(t: N, t0: N, fall: N, tDawn: N, rise: N, hasPick: boolean, pickUnitRgb: N,
-  pickTol: N, pickMinY: N, pickAt: N, hasPickNormal: boolean, pickNormal: N, pickHalf: N, pickRadius: number | undefined, pickUnitLit: N,
-  pickGain: N, pickReach: N, glowKey: N, fields: FxFields) {
+// GLSL twin: fxNightCall, fxNightPick and fxNightSplat.
+export function fxNightSplat(t: N, it: FxItemOf<"night">, glowKey: N, fields: FxFields) {
   const { pos, rgba } = fields;
-  const n = weatherWeight(t, t0, fall, tDawn, rise);
+  const n = weatherWeight(t, float(it.t0), it.fall, it.tDawn, it.rise);
+  const lights = nightLights(it);
   If(n.greaterThan(0), () => {
     const base = rgba.rgb.toVar();
     const lum = min(fxLum(base), 1);
     const dark = nightDark(base, lum).toVar();
-    const match = float(0).toVar();
+    const best = float(0).toVar();
     const lit = vec3(0).toVar();
-    if (hasPick) {
-      const mx = max(base.r, max(base.g, base.b));
-      match.assign(smoothstep(pickTol.mul(Night.pickTolInner), pickTol, length(base.div(max(mx, 0.001)).sub(pickUnitRgb)))
-        .oneMinus().mul(step(Night.pickMinMax, mx)).mul(step(pickMinY, pos.y)));
-      if (hasPickNormal) match.mulAssign(step(abs(dot(pos.sub(pickAt), pickNormal)), pickHalf));
-      const distance = length(pos.sub(pickAt));
-      // Only the emitter is bounded. The light it casts still follows pickReach.
-      if (pickRadius !== undefined) match.mulAssign(step(distance, float(pickRadius)));
-      dark.addAssign(n.mul(Night.pickSpillStrength).div(pow(distance.div(pickReach), 2).add(1))
-        .mul(pickUnitLit).mul(lum.add(Night.pickSpillLumBase)));
-      const flick = sin(t.mul(Night.pickFlickFreq1).add(pos.x.mul(Night.pickFlickPosX))).mul(Night.pickFlickAmp)
-        .mul(sin(t.mul(Night.pickFlickFreq2))).add(Night.pickFlickBase);
-      lit.assign(fxLit(pickUnitLit, pickGain.mul(flick), glowKey));
+    const spill = vec3(0).toVar();
+    const mx = max(base.r, max(base.g, base.b));
+    const flick = sin(t.mul(Night.pickFlickFreq1).add(pos.x.mul(Night.pickFlickPosX))).mul(Night.pickFlickAmp)
+      .mul(sin(t.mul(Night.pickFlickFreq2))).add(Night.pickFlickBase);
+    for (const p of lights) {
+      const tint = vec3(...fxUnitColor(p.lit));
+      const delta = pos.sub(vec3(...p.at));
+      const distance = length(delta);
+      const tol = float(p.tol);
+      const match = smoothstep(tol.mul(Night.pickTolInner), tol, length(base.div(max(mx, 0.001)).sub(vec3(...fxUnitColor(p.rgb)))))
+        .oneMinus().mul(step(Night.pickMinMax, mx)).mul(step(p.minY, pos.y)).toVar();
+      if (p.normal) match.mulAssign(step(abs(dot(delta, vec3(...p.normal))), p.half));
+      if (p.radius !== undefined) match.mulAssign(step(distance, float(p.radius)));
+      // Repeated selections must not stack the same pool or emit twice.
+      const pool = n.mul(Night.pickSpillStrength).div(pow(distance.div(p.reach), 2).add(1)).mul(tint);
+      spill.assign(max(spill, pool));
+      If(match.greaterThan(best), () => {
+        lit.assign(fxLit(tint, float(p.gain).mul(flick), glowKey));
+        best.assign(match);
+      });
     }
-    rgba.rgb.assign(mix(nightColor(base, n, dark), mix(base, lit, n), match));
+    if (lights.length) dark.addAssign(spill.mul(lum.add(Night.pickSpillLumBase)));
+    rgba.rgb.assign(mix(nightColor(base, n, dark), mix(base, lit, n), best));
   });
   return fields;
 }

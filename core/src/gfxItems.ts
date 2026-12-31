@@ -64,6 +64,7 @@ export const GFX: GfxConfig = {
   ],
   project: PKG.name,
   theme: (SCENE as { theme?: string }).theme,
+  darkWear: false,
   place: readPlace(PLACE),
   // the light the objects stand in, set by eye against real surfaces beside them (open shade is about 0.85 and a
   // touch blue; full sun is 1). Compare a still with and without (debug.noGfx) before trusting it.

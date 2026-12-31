@@ -45,7 +45,7 @@ test("bad headers, identity, repaints and competing skies are refused by name", 
   for (const [change, error] of [
     [{ version: 2 }, /version.*2/], [{ format: "other" }, /format/], [{ id: "other" }, /other/],
     [{ id: "Not valid" }, /id/], [{ id: "a".repeat(65) }, /id/], [{ view: NaN }, /view/],
-    [{ glowKey: 3 }, /glowKey/], [{ repaint: [{}] }, /repaints need a newer engine/],
+    [{ glowKey: 3 }, /glowKey/], [{ repaint: [{}] }, /repaint source/],
     [{ background: null }, /background.*sky/], [{ background: { sky: { extra: [] } } }, /extra/],
   ] as const) assert.throws(() => readLook({ ...blue, ...change }, blue.id), error);
 });
@@ -70,6 +70,19 @@ test("a lamp radius belongs to the local fit and must be a positive distance", {
     assert.throws(() => readLooks(fit(bad)), /pick.radius/);
   }
   assert.throws(() => readLook({ ...blue, effects: [{ ...night, pick: { radius: 0.35 } }] }, blue.id), /radius/);
+});
+
+test("a list of lights is local, bounded and checked like individual picks", () => {
+  const lamp = { at: [1, 2, 3], rgb: [1, 1, 1], radius: 0.35 };
+  const fit = (picks: unknown, extra = {}) => fits({ set: { "effects.0.picks": picks, ...extra } });
+  assert.deepEqual(readLooks(fit([lamp])), fit([lamp]));
+  assert.throws(() => readLook({ ...blue, effects: [{ ...night, picks: [lamp] }] }, blue.id), /picks/);
+  for (const bad of [null, [], lamp, Array(9).fill(lamp), [lamp, {}], [null], [{ ...lamp, radius: 0 }], [{ ...lamp, typo: 1 }]]) {
+    assert.throws(() => readLooks(fit(bad)), /picks/);
+  }
+  for (const extra of [{ "effects.0.pick": lamp }, { "effects.0.pick.at": lamp.at }]) {
+    assert.throws(() => readLooks(fit([lamp], extra)), /either pick or picks/);
+  }
 });
 
 test("fit paths, values, snapshots and nested times are strict", { timeout: 1000 }, () => {

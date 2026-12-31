@@ -19,7 +19,7 @@ import {
   type Vec3Mut,
   type Vec3Tuple,
 } from "./portalMath.ts";
-import { fxWindow, type FxDef, type FxItem } from "./track.ts";
+import { fxWindow, MAX_NIGHT_PICKS, type FxDef, type FxItem } from "./track.ts";
 
 export { PORTAL_HASH as FX_HASH, portalHash as fxHash, portalSmooth as fxSmooth, portalSmoothstep as fxSmoothstep };
 export type { Vec3Mut, Vec3Tuple };
@@ -266,6 +266,13 @@ export const fxUnitColor = (c: readonly number[]): [number, number, number] => {
   const m = Math.max(c[0], c[1], c[2], 1e-3);
   return [c[0] / m, c[1] / m, c[2] / m];
 };
+
+/** Shader comparisons read the original color. Higher gains win exact ties, then authored order. */
+export function nightLights(it: FxItemOf<"night">) {
+  if (!it.morePicks?.length) return it.pick ? [it.pick] : [];
+  if (!it.pick || it.morePicks.length >= MAX_NIGHT_PICKS) throw new Error("Invalid night light list in the track");
+  return [it.pick, ...it.morePicks].sort((a, b) => b.gain - a.gain);
+}
 
 const smooth64 = (x: number): number => {
   const c = Math.min(1, Math.max(0, x));
@@ -561,57 +568,53 @@ void fxScanSplat(
 `.trim();
 };
 
-/**
- * GLSL functions for night: capture darkening/color-pick (`fxNightSplat`, does not move `pos`) and procedural star
- * dome (`fxNightStarSplat`, places stars around `cam`). Requires `fxCommonGlsl()`.
- */
+/** One shared fade and color mix per cue. A separate scope keeps consecutive night cues independent. */
+export function fxNightCall(it: FxItemOf<"night">, key: number, time = "t") {
+  const f = glFloat, v = glVec3;
+  const calls = nightLights(it).map(p =>
+    `fxNightPick(${time}, pos, rgba.rgb, ${v(fxUnitColor(p.rgb))}, ${f(p.tol)}, ${f(p.minY)}, ${v(p.at)}, ` +
+    `${!!p.normal}, ${v(p.normal ?? [0, 0, 0])}, ${f(p.half)}, ${f(p.radius ?? 0)}, ${v(fxUnitColor(p.lit))}, ` +
+    `${f(p.gain)}, ${f(p.reach)}, ${f(key)}, nightWeight, nightSpill, nightMatch, nightLit);`);
+  return `{
+    float nightWeight = fxSmooth((${time} - (${f(it.t0)})) / ${f(it.fall)}) * (1.0 - fxSmooth((${time} - (${f(it.tDawn)})) / ${f(it.rise)}));
+    if (nightWeight > 0.0) {
+      vec3 nightSpill = vec3(0.0);
+      float nightMatch = 0.0;
+      vec3 nightLit = vec3(0.0);
+      ${calls.join("\n      ")}
+      fxNightSplat(nightWeight, nightSpill, nightMatch, nightLit, rgba);
+    }
+  }`;
+}
+
 export const fxNightGlsl = (): string => {
   const N = FX_NIGHT;
   return /* glsl */ `
-void fxNightSplat(
-  float t,
-  float t0,
-  float fall,
-  float tDawn,
-  float rise,
-  bool hasPick,
-  vec3 pickUnitRgb,
-  float pickTol,
-  float pickMinY,
-  vec3 pickAt,
-  bool hasPickNormal,
-  vec3 pickNormal,
-  float pickHalf,
-  float pickRadius,
-  vec3 pickUnitLit,
-  float pickGain,
-  float pickReach,
-  float glowKey,
-  vec3 pos,
-  inout vec4 rgba
+void fxNightPick(
+  float t, vec3 pos, vec3 base, vec3 pickUnitRgb, float pickTol, float pickMinY, vec3 pickAt,
+  bool hasPickNormal, vec3 pickNormal, float pickHalf, float pickRadius,
+  vec3 pickUnitLit, float pickGain, float pickReach, float glowKey, float n,
+  inout vec3 spill, inout float best, inout vec3 lit
 ) {
-  float n = fxSmooth((t - t0) / fall) * (1.0 - fxSmooth((t - tDawn) / rise));
-  if (n > 0.0) {
-    vec3 base = rgba.rgb;
-    float lum = min(fxLum(base), 1.0);
-    vec3 dark = vec3(lum) * ${glVec3(N.darkLumTint)} + min(base, vec3(1.0)) * ${glVec3(N.darkBaseTint)};
-    float match = 0.0;
-    vec3 lit = vec3(0.0);
-    if (hasPick) {
-      float mx = max(base.r, max(base.g, base.b));
-      match = (1.0 - smoothstep(${glFloat(N.pickTolInner)} * pickTol, pickTol, length(base / max(mx, 0.001) - pickUnitRgb)))
-        * step(${glFloat(N.pickMinMax)}, mx) * step(pickMinY, pos.y);
-      if (hasPickNormal) {
-        match *= step(abs(dot(pos - pickAt, pickNormal)), pickHalf);
-      }
-      float dS = length(pos - pickAt);
-      if (pickRadius > 0.0) match *= step(dS, pickRadius);
-      dark += n * ${glFloat(N.pickSpillStrength)} / (1.0 + pow(dS / pickReach, 2.0)) * pickUnitLit * (${glFloat(N.pickSpillLumBase)} + lum);
-      float flick = ${glFloat(N.pickFlickBase)} + ${glFloat(N.pickFlickAmp)} * sin(t * ${glFloat(N.pickFlickFreq1)} + pos.x * ${glFloat(N.pickFlickPosX)}) * sin(t * ${glFloat(N.pickFlickFreq2)});
-      lit = fxLit(pickUnitLit, pickGain * flick, glowKey);
-    }
-    rgba.rgb = mix(mix(base, min(dark, vec3(1.0)), n), mix(base, lit, n), match);
+  float mx = max(base.r, max(base.g, base.b));
+  float match = (1.0 - smoothstep(${glFloat(N.pickTolInner)} * pickTol, pickTol, length(base / max(mx, 0.001) - pickUnitRgb)))
+    * step(${glFloat(N.pickMinMax)}, mx) * step(pickMinY, pos.y);
+  if (hasPickNormal) match *= step(abs(dot(pos - pickAt, pickNormal)), pickHalf);
+  float dS = length(pos - pickAt);
+  if (pickRadius > 0.0) match *= step(dS, pickRadius);
+  spill = max(spill, n * ${glFloat(N.pickSpillStrength)} / (1.0 + pow(dS / pickReach, 2.0)) * pickUnitLit);
+  if (match > best) {
+    float flick = ${glFloat(N.pickFlickBase)} + ${glFloat(N.pickFlickAmp)} * sin(t * ${glFloat(N.pickFlickFreq1)} + pos.x * ${glFloat(N.pickFlickPosX)}) * sin(t * ${glFloat(N.pickFlickFreq2)});
+    lit = fxLit(pickUnitLit, pickGain * flick, glowKey);
+    best = match;
   }
+}
+void fxNightSplat(float n, vec3 spill, float match, vec3 lit, inout vec4 rgba) {
+  vec3 base = rgba.rgb;
+  float lum = min(fxLum(base), 1.0);
+  vec3 dark = vec3(lum) * ${glVec3(N.darkLumTint)} + min(base, vec3(1.0)) * ${glVec3(N.darkBaseTint)};
+  dark += spill * (${glFloat(N.pickSpillLumBase)} + lum);
+  rgba.rgb = mix(mix(base, min(dark, vec3(1.0)), n), mix(base, lit, n), match);
 }
 void fxNightStarSplat(
   int i,

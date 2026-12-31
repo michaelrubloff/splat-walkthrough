@@ -49,6 +49,25 @@ for (const language of ["WGSL", "GLSL"] as const) test(`fitted material and ever
   assert.equal(material.version, version);
 });
 
+for (const lang of ["WGSL", "GLSL"] as const) test(`dark plate deposits compile and require explicit opt-in in ${lang}`, limit, async () => {
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const { applyTreatments } = await import("../src/gfxTreat.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
+  const compile = (enabled?: boolean) => {
+    const { material, setLight } = fittedMaterial({ color: [.006,.007,.008], roughness: .5, metalness: .1 }, new THREE.CubeTexture());
+    applyTreatments(material, ["grime", "rust"], 7, true, enabled);
+    setLight({ time: 0, cues: [] });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(), material);
+    return shaderHarness(lang).build(mesh, new THREE.PerspectiveCamera()).fragmentShader;
+  };
+  const original = compile(), candidate = compile(true);
+  assert.equal(compile(false), original);
+  // The graph uses dust + rust * (oxide - dust). Only the dust term is a literal.
+  assert.doesNotMatch(original, /0\.077/);
+  assert.match(candidate, /0\.077/);
+  assert.doesNotMatch(candidate, /NaN|undefined/);
+});
+
 test("rust leaves a rustproof surface (a screen's glass) alone and still rusts the rest", limit, async () => {
   const { fittedMaterial, fitSurfaces } = await import("../src/fitLight.ts");
   const { applyTreatments } = await import("../src/gfxTreat.ts");
