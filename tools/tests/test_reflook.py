@@ -53,8 +53,12 @@ class RefLookTests(unittest.TestCase):
         Image.fromarray(np.round(rgb * 255).astype(np.uint8)).save(path, **options)
         return path
 
-    def run_tool(self, *flags, reference=None, stills=None, look_id="ref-night", ok=True):
-        command = [sys.executable, "-I", "tools/reflook.py", str(reference or self.reference)]
+    def run_tool(self, *flags, reference=None, stills=None, look_id="ref-night", ok=True, setup=None):
+        entry = ["tools/reflook.py"]
+        if setup:
+            entry = ["-B", "-c", "import sys\nfrom pathlib import Path\nsys.path.insert(0, 'tools')\nimport reflook\n"
+                     + setup + "\nreflook.main(sys.argv[1:])"]
+        command = [sys.executable, "-I", *entry, str(reference or self.reference)]
         for still in stills or [self.still]:
             command += ["--still", str(still)]
         option = [] if "--refine" in flags else ["--id", look_id]
@@ -97,7 +101,7 @@ class RefLookTests(unittest.TestCase):
             self.assertGreater(sheet.width, 3 * 360)
         self.assertIn("render_look.py ref-night", said)
         self.assertIn("fitted paint, metal and reflections", said)
-        self.assertIn("Lamps and screens keep their emitted light", said)
+        self.assertIn("Lamps and screens keep their emitted light in fitted graphics", said)
         self.node("export-look.mts", "ref-night", "--held", "--out", "tools/out/a.json")
         self.node("export-track.mts", "--look", "ref-night", "--held", "--out", "tools/out/b.json")
 
@@ -250,6 +254,40 @@ class RefLookTests(unittest.TestCase):
             if flags and not (self.project / "tools/out/reference/ref-night").exists():
                 self.run_tool()  # the last round starts from a look this tool wrote
 
+    def test_an_edit_while_the_look_is_being_copied_survives_rollback(self):
+        self.run_tool()
+        before = self.files()
+        path = self.project / "src/looks/ref-night.json"
+        setup = """
+copy = reflook.shutil.copyfile
+def edit(source, part):
+    copy(source, part)
+    if part.name == 'ref-night.json.part':
+        part.with_suffix('').write_bytes(b'mine')
+reflook.shutil.copyfile = edit
+"""
+        said = self.run_tool("--replace", "--amount", "0.4", setup=setup, ok=False)
+        self.assertIn("changed during the fit", said)
+        before[str(path.relative_to(self.project))] = b"mine"
+        self.assertEqual(self.files(), before)
+
+    def test_a_failed_rollback_names_the_file_left_changed(self):
+        folder = self.project / "tools/out/reference/ref-night"
+        (folder / "report.json").mkdir(parents=True)
+        setup = """
+unlink = Path.unlink
+def refuse(path, **kwargs):
+    if path.name == 'ref-night.json':
+        raise OSError('cannot remove the look')
+    unlink(path, **kwargs)
+Path.unlink = refuse
+"""
+        said = self.run_tool(setup=setup, ok=False)
+        self.assertIn("src/looks/ref-night.json", said)
+        self.assertNotIn("as it was", said)
+        self.assertTrue((self.project / "src/looks/ref-night.json").is_file())
+        self.assertFalse((folder / "sheet.jpg").exists())
+
     def test_a_refused_look_and_a_failed_write_leave_the_project_as_it_was(self):
         rules = self.project / "scripts/fxRules.mts"
         text = rules.read_text(encoding="utf-8")
@@ -264,6 +302,23 @@ class RefLookTests(unittest.TestCase):
         self.assertIn("as it was", self.run_tool(ok=False))
         self.assertEqual(self.files(), before)
         self.assertFalse((self.project / "src/looks").exists())
+
+    def test_a_painted_night_sky_keeps_its_colors_despite_the_sheet(self):
+        folder = self.project / "src/looks"
+        folder.mkdir(exist_ok=True)
+        sky = {"day": [[0.4, 0.6, 1], [1, 1, 1]], "night": [[0, 0, 0.1], [0.1, 0.2, 0.3]]}
+        base = {"format": "splat-walkthrough-look", "version": 1, "name": "Dusk", "id": "dusk",
+                "view": 4, "effects": [{"kind": "night", "fall": 2, "sky": sky}]}
+        (folder / "dusk.json").write_text(json.dumps(base), encoding="utf-8")
+        picture = street()
+        picture[:80] = [0.4, 0.6, 1]
+        said = self.run_tool("--base", "dusk", reference=self.save(picture, "sky.png"))
+        self.assertIn("painted night sky keeps its colors", said)
+        self.assertIn("sheet's prediction grades the sky", said)
+        self.assertNotIn("scan's sky is graded", said)
+        self.assertEqual(self.look()["effects"][:-1], base["effects"])
+        report = self.project / "tools/out/reference/ref-night/report.json"
+        self.assertIn("painted night sky", " ".join(json.loads(report.read_bytes())["cannotMatch"]))
 
     def test_the_films_own_background_is_graded_and_an_absent_one_is_not_invented(self):
         blocking = self.project / "src/blocking.ts"

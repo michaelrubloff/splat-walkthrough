@@ -86,7 +86,7 @@ def backdrop(background, grade):
     return {"sky": {k: color(background["sky"][k]) for k in ("top", "low")}}
 
 
-def limits(reference, stills, has_background, night=False):
+def limits(reference, stills, has_background, night=False, night_sky=False):
     """What the reference shows that a grade cannot make, in fixed sentences."""
     def mean(pick):
         return sum(pick(s) for s in stills) / len(stills)
@@ -104,7 +104,10 @@ def limits(reference, stills, has_background, night=False):
             reference["haze"]["amount"] > mean(lambda s: s["haze"]["amount"]) + 0.1:
         lines.append("Possible haze. A grade cannot make it thicker with distance.")
     sky = reference["sky"]
-    if sky["sure"] and sky["share"] > 0.05 and sky["top"]:
+    if night_sky:
+        lines.append("The painted night sky keeps its colors in the film. The sheet's prediction grades the sky, "
+                     "so it does not show how that sky will look.")
+    elif sky["sure"] and sky["share"] > 0.05 and sky["top"]:
         lines.append(f"Its sky, about {lookstats.hex_color(sky['top'])} at the top and {lookstats.hex_color(sky['low'])} "
                      "lower down. " + ("The film's own background is graded with the place." if has_background
                                        else "The scan's sky is graded with the place, not replaced."))
@@ -159,16 +162,19 @@ def keep_what_is_there(target, report):
     if os.path.lexists(target):
         if report is None:
             ff.fail(f"{target.as_posix()} exists. Choose another --id, or use --replace on a look this tool wrote.")
-        if target.is_symlink() or not written_by_us(target, report):
+        expected = None if target.is_symlink() else written_by_us(target, report)
+        if not expected:
             ff.fail(f"{target.as_posix()} was edited, or this tool did not write it, so it is kept. Choose another --id.")
+        return expected
 
 
 def written_by_us(look, report):
-    """True only when the report beside it says that this tool wrote exactly these bytes."""
+    """Return the hash only when the report says that this tool wrote exactly these bytes."""
     try:
-        return json.loads(report.read_text(encoding="utf-8"))["lookSha256"] == sha(look.read_bytes())
+        digest = sha(look.read_bytes())
+        return digest if json.loads(report.read_text(encoding="utf-8"))["lookSha256"] == digest else None
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 def valid_id(value):
@@ -230,33 +236,41 @@ def correct(stills, renders, original, current):
     return next_grade, warnings, errors, predictions
 
 
-def install(files):
-    """Put every (temporary file, target) in place, or leave all targets as they were."""
+def install(files, look, expected):
+    """Replace the files, checking the look at the last moment. Roll back completed writes on failure."""
     before, made = [], []
     try:
         for source, target in files:
             for folder in reversed([p for p in target.parents if not p.exists()]):
                 folder.mkdir()
                 made.append(folder)
-            old = target.read_bytes() if target.exists() else None
-            before.append((target, old))
             part = target.with_name(target.name + ".part")
             try:
                 shutil.copyfile(source, part)
+                old = target.read_bytes() if target.exists() else None
+                if target == look and (target.is_symlink() or (sha(old) if old is not None else None) != expected):
+                    ff.fail(f"{target.as_posix()} changed during the fit. Any edit is kept.")
                 os.replace(part, target)
+                before.append((target, old))
             finally:
                 part.unlink(missing_ok=True)
     except BaseException:
+        unrestored = []
         for target, old in reversed(before):
-            if old is None:
-                target.unlink(missing_ok=True)
-            elif target.read_bytes() != old:
-                target.write_bytes(old)
+            try:
+                if old is None:
+                    target.unlink(missing_ok=True)
+                elif target.read_bytes() != old:
+                    target.write_bytes(old)
+            except OSError:
+                unrestored.append(target.as_posix())
         for folder in reversed(made):
             try:
                 folder.rmdir()
             except OSError:
                 pass  # something else is in it now
+        if unrestored:
+            ff.fail(f"The write failed and could not be fully undone. Check these files for changes: {', '.join(unrestored)}")
         raise
 
 
@@ -304,7 +318,7 @@ def main(argv=None):
     folder = Path("tools/out/reference") / args.id
     report_file = folder / "report.json"
     ours = report_file if args.replace or args.refine else None
-    keep_what_is_there(target, ours)
+    expected = keep_what_is_there(target, ours)
     previous, history, renders = {}, [], []
     if args.refine:
         saved, previous = previous_fit(target, report_file)
@@ -380,7 +394,8 @@ def main(argv=None):
     look = {"format": "splat-walkthrough-look", "version": 1, "view": VIEW, **base, "id": args.id, "name": name, "note": NOTE,
             **({"background": backdrop(background, grade)} if background else {}), "effects": [*base.get("effects", []), effect]}
     data = (json.dumps(look, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    cannot = limits(ref_stats, still_stats, bool(background), night)
+    night_sky = any(c["kind"] == "night" and c.get("sky") for c in resolved["cues"]) if resolved else False
+    cannot = limits(ref_stats, still_stats, bool(background), night, night_sky)
 
     columns = {"reference": ref_stats}
     tiles = [("Reference", reference, ref_stats)]
@@ -416,11 +431,10 @@ def main(argv=None):
             }, indent=1), encoding="utf-8")
             sheet = Path(tmp) / "sheet.jpg"
             draw_sheet(tiles, sheet)
-            keep_what_is_there(target, ours)  # again: somebody may have saved it while the fit ran
-            if args.refine and (not target.is_file() or sha(target.read_bytes()) != previous["lookSha256"]):
-                ff.fail("The saved fit changed during refinement. Its files are kept.")
+            if keep_what_is_there(target, ours) != expected or (args.refine and expected != previous["lookSha256"]):
+                ff.fail("The saved fit changed while the tool ran. Its files are kept.")
             try:
-                install([(sheet, folder / "sheet.jpg"), (draft, target), (report, report_file)])
+                install([(sheet, folder / "sheet.jpg"), (draft, target), (report, report_file)], target, expected)
             except OSError as error:
                 ff.fail(f"The look could not be written, and the project is as it was: {error.strerror or 'the write failed'}")
 
@@ -434,7 +448,7 @@ def main(argv=None):
     print("\nIn the reference, and out of a grade's reach:" if cannot else "\nA grade changes color only. It adds no light, snow or fog.")
     for line in cannot:
         print(f"- {line}")
-    print("The grade also changes fitted paint, metal and reflections. Lamps and screens keep their emitted light.")
+    print("The grade also changes fitted paint, metal and reflections. Lamps and screens keep their emitted light in fitted graphics.")
     if checked.get("needsMetering"):
         print("The film's background is graded too, so a render of this look meters its exposure first.")
     if args.dry_run:
