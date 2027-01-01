@@ -153,8 +153,10 @@ test("a failed final record warns and cleans up a good "+(meter?"measurement":"m
   png.writeUInt32BE(0x89504e47); png.writeUInt32BE(row.width,16); png.writeUInt32BE(row.height,20);
   await call({op:"frame",id:row.id,writer,frame:0,png:png.toString("base64")});
   const rename=fs.renameSync;
+  // editProjectFile resolves the parent, including a Windows short name in the temp path.
+  const record=join(fs.realpathSync.native(join(root,"review/out")),"deliveries.json");
   t.mock.method(fs,"renameSync",(from:string,to:string)=>{
-    if(to===join(root,"review/out/deliveries.json")) throw Error("Disk full");
+    if(to===record) throw Error("Disk full");
     rename(from,to);
   });
   t.mock.method(console,"warn",()=>{});

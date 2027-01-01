@@ -10,7 +10,7 @@ import type { FilmDoc } from "../src/film-types.ts";
 import { loadRenderHistory } from "../src/renderPlan.mts";
 import { createRenderRunner, GPU_SAMPLE_INTERVAL_MS, guardedRender } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderState } from "../src/render-types.ts";
-import { eventually } from "./helpers.mts";
+import { eventually, missingPython } from "./helpers.mts";
 
 const makeProject = (): { dir: string; film: FilmDoc } => {
   const parent = mkdtempSync(join(tmpdir(), "render-runner-"));
@@ -117,6 +117,8 @@ test("Review refuses another live reservation and starts once released", { timeo
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const lock = join(root, "gpu", "lock.json");
   const python = process.platform === "win32" ? "python" : "python3";
+  const missing = missingPython(python);
+  if (missing) return t.skip(missing);
   const env = { ...process.env, SPLAT_GPU_LOCK: lock, SPLAT_GPU_MIN_FREE_MIB: "0" };
   const [exe, ...args] = guardedRender(python, root, process.execPath,
     ["-e", "console.log(process.argv[1])", "two words"], join(root, "output.mp4"));

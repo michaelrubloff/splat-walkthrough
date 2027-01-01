@@ -17,7 +17,7 @@ import { filmForLaunch, previewPlacement, previewPose } from "../src/page/earlyT
 import { progressLine } from "../src/page/progress.ts";
 import { isStarterScene, previewFloor } from "../src/progress.mts";
 import { renderPython } from "../src/renderPython.mts";
-import { RADIX_FIXTURE, SLOW, WAIT_MS, eventually, removeTempProject, serve, stubPageBuild, tempProject } from "./helpers.mts";
+import { RADIX_FIXTURE, SLOW, WAIT_MS, eventually, missingPython, removeTempProject, serve, stubPageBuild, tempProject } from "./helpers.mts";
 
 const TEST_TIMEOUT = SLOW;
 
@@ -1248,6 +1248,8 @@ test("look plan and POST select the same command and reject unknown looks", TEST
 });
 
 test("a failed estimate is retried and closing Review stops its replacement", TEST_TIMEOUT, async t => {
+  const missing = missingPython(renderPython(import.meta.dirname, process.platform), "numpy");
+  if (missing) return t.skip(missing);
   const { dir } = makeMinimalProject();
   const file = join(dir, "review/out/film.json");
   const film = JSON.parse(readFileSync(file, "utf8"));
@@ -1289,18 +1291,36 @@ for (const kind of ["starter", "starter with sky", "TODO remark", "rounded axes"
     const parent = mkdtempSync(join(tmpdir(), "review-calibration-"));
     const root = join(parent, "room");
     const scene = join(root, "src/scene.json");
+    const scan = join(parent, "scan.ply");
     try {
       if (starter) {
-        const scan = join(parent, "scan.ply");
+        const python = renderPython(parent, process.platform);
+        const missing = missingPython(python);
+        if (missing) {
+          removeTempProject(parent);
+          return t.skip(missing);
+        }
         copyFileSync(join(RADIX_FIXTURE, "public/scene.ply"), scan);
-        execFileSync(renderPython(parent, process.platform), [
+        execFileSync(python, [
           "-I", "-B", "-X", "utf8", resolve(import.meta.dirname, "../../tools/new_scan.py"),
           "--name", "room", "--scan", scan, "--brief", "Walk across the room",
         ], { timeout: 30000, windowsHide: true });
+      } else {
+        tempProject(RADIX_FIXTURE, { into: parent, name: "room" });
+      }
+      // A new project's .forked_from can select a different Python. Every
+      // uncalibrated case runs walk_edit.py, which imports first_walk.py.
+      const python = renderPython(root, process.platform);
+      const missing = !surveyed && missingPython(python, "numpy", "scipy");
+      if (missing) {
+        removeTempProject(parent);
+        return t.skip(missing);
+      }
+      if (starter) {
         if (kind === "starter with sky") {
           const sky = join(parent, "sky.ply");
           copyFileSync(scan, sky);
-          execFileSync(renderPython(root, process.platform), ["-I", "-B", "tools/addplace.py", "--sky", sky],
+          execFileSync(python, ["-I", "-B", "tools/addplace.py", "--sky", sky],
             { cwd: root, windowsHide: true, timeout: 30000 });
         }
         const neutral = JSON.parse(readFileSync(scene, "utf8"));
@@ -1314,7 +1334,6 @@ for (const kind of ["starter", "starter with sky", "TODO remark", "rounded axes"
             .map(fields => ({ room: { ...neutral.room, ...fields } })),
         ]) assert.equal(isStarterScene({ ...neutral, ...change }), false, JSON.stringify(change));
       } else {
-        tempProject(RADIX_FIXTURE, { into: parent, name: "room" });
         const existing = JSON.parse(readFileSync(scene, "utf8"));
         if (kind === "missing floor") delete existing.floor;
         if (kind === "rounded axes") Object.assign(existing.room, { A: [0.71, 0.71], N: [-0.71, 0.71] });
