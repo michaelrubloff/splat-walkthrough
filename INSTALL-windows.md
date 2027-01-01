@@ -10,10 +10,10 @@ Read this block first, then follow the steps below in order.
   **Don't ask** before cloning the skill or running `setup.py`: that is the setup the user asked for.
 - **Offer the voiceover tools once, default no:** "Do you want voiceovers in your films? Most first films don't
   need one, and you can add it later." On yes, add `--voice` to setup.
-- **Don't install an engine and don't search the disk for scans.** If the user has already named a scan, pass it to
-  setup with `--scan`; it then renders 2 seconds to prove the machine works (and installs the default engine, about
-  700 MB, once for this machine, in `~/splat-engines`). Otherwise leave it out. A scan that is not a plain PLY also
-  downloads a converter there (about 250 MB, once for this machine). The original PLY is best if the user has it.
+- **Include `--review`** for interactive walkthroughs when installs are allowed. Omit it for headless or no-browser setup.
+- **Don't search the disk for scans.** Use `--scan` during setup only for a requested two-second test render.
+  It installs the default engine (about 700 MB once in `~/splat-engines`). Scans other than plain PLY also need
+  a converter (about 250 MB once). For a walkthrough request use the named scan in Stage 0 after setup.
 - **The user may have to allow an installer** in a Windows prompt. You can't click it; tell them to expect it.
 - **Restart only if you installed something with winget in this session.** A program that is new on the PATH is not
   seen by a shell that was already open. Until the user restarts you, put this in front of each command:
@@ -63,7 +63,7 @@ If that folder already exists: `git -C "$HOME\.claude\skills\splat-walkthrough" 
 ## 4. Run setup
 
 ```powershell
-py -3.12 "$HOME\.claude\skills\splat-walkthrough\tools\setup.py"
+py -3.12 "$HOME\.claude\skills\splat-walkthrough\tools\setup.py" --review
 ```
 
 If `py` is not found right after installing Python, use its full path instead:
@@ -78,7 +78,7 @@ New Remotion and HyperFrames projects draw with Radix. Windows Chrome and both e
 WebGPU on the tested graphics card without extra flags. In the render log, look for `[splat] gpu: webgpu`
 and `software=false`. A browser without WebGPU uses the slower WebGL2 path.
 
-Run `tools/setup.py --review` (about 100 MB) to also install the interactive review window.
+`--review` installs the interactive timeline (about 100 MB). The assistant opens it when you ask for a walkthrough.
 
 ## Voiceover extras
 

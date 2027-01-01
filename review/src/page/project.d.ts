@@ -49,6 +49,7 @@ declare module "@project/phone.ts" {
     background?: Background;
     film?: FilmDef;
     fx?: FxDef;
+    repaint?: import("../../../core/src/repaint.ts").Repaint;
     fit?: boolean;
     hasGraphics?: boolean;
     fileUrl?: (file: string) => string;

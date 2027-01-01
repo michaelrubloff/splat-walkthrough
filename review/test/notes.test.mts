@@ -451,3 +451,15 @@ test("review.mts notes CLI: prints formatted notes with film length", TEST_TIMEO
     removeTempProject(p);
   }
 });
+
+test("provisional notes keep their frame and text without reporting measured coordinates or speed", TEST_TIMEOUT, t=>{
+  const dir=mkdtempSync(join(tmpdir(),"notes-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const note=addNote(dir,checkNewNote({...n,provisional:true}));
+  assert.equal(note.point,null);
+  const text=formatNotes(loadNotes(dir),null);
+  assert.match(text,/frame 402/);
+  assert.match(text,/look left sooner/);
+  assert.match(text,/Provisional view/);
+  assert.doesNotMatch(text,/m\/s|lens u|point:/);
+});

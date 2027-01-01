@@ -730,6 +730,18 @@ const keysOf = (items: unknown[]) => {
   return { engine: engineKeyOf(track, "k"), compile: compileKeyOf(track, "k") };
 };
 
+test("render and effect keys include a finish even without other effects", () => {
+  const track = { ...fakeTrack([]), fx: undefined };
+  const painted = (color: string) => ({ ...track, repaint: { binding: "same", paint: { color } } }) as unknown as FilmDoc["track"];
+  const a = painted("#86b8ea"), b = painted("#337599");
+  for (const key of [keys.fxKeyOf, keys.sceneKeyOf, compileKeyOf, engineKeyOf]) {
+    assert.notEqual(key(a, "k"), key(track, "k"));
+    assert.notEqual(key(a, "k"), key(b, "k"));
+    assert.match(key(a, "k"), /^[0-9a-f]{64}$/);
+  }
+  assert.equal(keys.viewKeyOf(a), keys.viewKeyOf(track));
+});
+
 test("a draft and the same item applied give the same fxKey", TEST_TIMEOUT, () => {
   const snow = { kind: "snow", t0: 3 };
   const applied = fakeTrack([FAKE_PATTERN, snow]);

@@ -24,7 +24,7 @@ import {
   fxRippleGlsl,
   fxScanGlsl,
   fxSnowGlsl,
-  fxUnitColor,
+  fxNightCall,
   fxUnrollGlsl,
   type FxItemOf,
   type Vec3Mut,
@@ -299,8 +299,7 @@ const ripCall = `fxRippleSplat(t, ${f(RIPPLE_IT.t0)}, ${v3(RIPPLE_IT.anchor)}, $
 const flkCall = `fxSnowFlakeSplat(i, t, cam, ${f(SNOW_IT.t0)}, ${f(SNOW_IT.grow)}, ${f(SNOW_IT.tMelt)}, ${f(SNOW_IT.melt)}, ${v3(SNOW_IT.box)}, ${f(SNOW_IT.ground)}, pos, scl, rgba);`;
 const setCall = `fxSnowSettleSplat(t, cam, ${f(SNOW_IT.t0)}, ${f(SNOW_IT.grow)}, ${f(SNOW_IT.tMelt)}, ${f(SNOW_IT.melt)}, ${f(SNOW_IT.fog)}, pos, scl, quat, rgba);`;
 const strCall = `fxNightStarSplat(i, t, cam, ${f(NIGHT_IT.t0)}, ${f(NIGHT_IT.fall)}, ${f(NIGHT_IT.tDawn)}, ${f(NIGHT_IT.rise)}, ${f(NIGHT_IT.stars!.radius)}, ${f(GLOW_KEY)}, pos, scl, rgba);`;
-const np = NIGHT_IT.pick!;
-const ngtCall = `fxNightSplat(t, ${f(NIGHT_IT.t0)}, ${f(NIGHT_IT.fall)}, ${f(NIGHT_IT.tDawn)}, ${f(NIGHT_IT.rise)}, true, ${v3(fxUnitColor(np.rgb))}, ${f(np.tol)}, ${f(np.minY)}, ${v3(np.at)}, true, ${v3(np.normal!)}, ${f(np.half)}, ${f(np.radius ?? 0)}, ${v3(fxUnitColor(np.lit))}, ${f(np.gain)}, ${f(np.reach)}, ${f(GLOW_KEY)}, pos, rgba);`;
+const ngtCall = fxNightCall(NIGHT_IT, GLOW_KEY);
 const scnCall = `fxScanSplat(i, t, ${f(SCAN_IT.t0)}, ${v3(SCAN_IT.from)}, ${v3(SCAN_IT.dir)}, ${f(SCAN_IT.speed)}, ${f(SCAN_IT.reach)}, ${f(SCAN_IT.depth)}, ${v3(SCAN_IT.low)}, ${v3(SCAN_IT.high)}, ${f(GLOW_KEY)}, pos, scl, rgba);`;
 
 const SHADERS: Record<CaseSpec["kind"], string> = {

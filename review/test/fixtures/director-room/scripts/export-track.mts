@@ -169,6 +169,7 @@ const track: Track = {
   },
   film: film.FILM, // undefined (and so left out) for a film of one capture
   fx: effects, // undefined (and so left out) for a film with no effects
+  ...(look?.repaint && { repaint: look.repaint }),
   ...(look && { look: { id: look.id, hash: look.lookHash } }),
   background: look ? look.background ?? undefined : background,
   frames: Array.from({ length: f1 - f0 + 1 }, (_, i) => frameInputs(f0 + i, motion, cam, expo, film.FILM_AT, !!effects)),

@@ -99,7 +99,7 @@ function rig(t: { after: (fn: () => void) => void }, platform: string, python: R
       return child as unknown as ChildProcess;
     },
   });
-  return { runner, spawned, states };
+  return { dir, runner, spawned, states };
 }
 
 test("every choice, engine and look runs with the resolved Python", bounded, async (t) => {
@@ -127,6 +127,17 @@ test("the render's spawn options gain a PATH on macOS only when it changes, and 
   assert.deepEqual(Object.keys(await start("win32", "C:/x")).sort(), ["cwd", "detached", "stdio", "windowsHide"]);
   assert.equal("env" in await start("darwin", "/opt/homebrew/bin:/usr/local/bin"), false);
   assert.deepEqual((await start("darwin", "/usr/bin")).env, { PATH: "/usr/bin:/opt/homebrew/bin:/usr/local/bin", KEEP: "1" });
+});
+
+test("a missing guard interpreter gives advice even without prio", bounded, async t => {
+  const { dir, runner, spawned, states } = rig(t, "win32", files({}));
+  rmSync(join(dir, "tools/prio.py"));
+  await runner.start(film("remotion"), "preview", true);
+  assert.notEqual(spawned[0].command, "python");
+  spawned[0].child.emit("error", Object.assign(Error("spawn python ENOENT"), { code:"ENOENT", path:"python" }));
+  const last = states.at(-1)!;
+  assert.ok(last.status === "failed");
+  assert.match(last.message, /Could not start Python/);
 });
 
 test("a Python that cannot start says what to do for that system", bounded, async (t) => {

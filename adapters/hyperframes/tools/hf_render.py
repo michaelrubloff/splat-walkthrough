@@ -46,6 +46,8 @@ ff.option(ap, "--mode", choices=["final", "meter"], default="final")
 ff.option(ap, "--frames", default="")
 ff.option(ap, "--crf", type=int, default=12)
 ff.option(ap, "--workers", type=int, default=1)
+ff.option(ap, "--scan-workers", choices=list("12345678"), default=None,
+          help="optional parallel PLY readers per browser, separate from frame workers")
 ff.option(ap, "--track", default="")
 ff.option(ap, "--debug-opts", default="")
 ff.option(ap, "--browser", default="")
@@ -89,6 +91,7 @@ width, height = ff.resolve_size(track_data.get("shape", "16:9"), a.res or None, 
 debug = ",".join(filter(None, (a.debug_opts, "profileFrame=true,profileGfx=true" if a.profile else "")))
 with profile.stage("build"):
     ff.run(["node", "scripts/hf-build.mts", "--track", track, "--width", width, "--height", height, "--mode", a.mode]
+           + (["--scan-workers", a.scan_workers] if a.scan_workers else [])
            + (["--debug", debug] if debug else []), "hf-build")
 
 # 3. render. Everything HyperFrames and the page print goes to the log.

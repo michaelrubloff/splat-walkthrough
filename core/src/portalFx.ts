@@ -3,7 +3,7 @@ import { GpuSplats, TSL, type AnySplatObject, type CovSplatModifier, type SplatG
 import type { PlaceObject } from "./phone.ts";
 import { createPortalShaders } from "./portal.tsl.ts";
 import { PORTAL_TIMING, portalPoseFromDef, portalRingCount, type Vec3Tuple } from "./portalMath.ts";
-import type { FilmDef, FilmState } from "./track.ts";
+import type { Aperture, FilmDef, FilmState } from "./track.ts";
 
 export type PortalPass = { place: number; blendPlace?: number; cut: "none" | "keepThrough" | "dropThrough" };
 
@@ -31,10 +31,10 @@ export function portalPasses(film: FilmDef, fs: FilmState): PortalPass[] {
   return [{ place: fs.place === p.from ? p.to : p.from, cut: "keepThrough" }, { place: fs.place, cut: "dropThrough" }];
 }
 
-export function createPortalFx(film: FilmDef) {
+function circularPortal(film: FilmDef, onRim?: (p: TslNode) => TslNode) {
   const { float, int, uniform, vec3, vec4, mat4, dot, If } = TSL;
   const look = film.look;
-  const shaders = look && createPortalShaders(look);
+  const shaders = look && createPortalShaders(look,onRim);
   const poses = film.portals.map(portalPoseFromDef);
   const t = uniform(0), clk = uniform(new Vector4()), rm = uniform(1);
   const sign = uniform(1), ground = uniform(0), peelPlace = uniform(-1);
@@ -144,4 +144,77 @@ export function createPortalFx(film: FilmDef) {
     };
   }
   return { update, objectFor, clip, get ring() { return ringVisible ? sparks : undefined; } };
+}
+
+type Node = TslNode;
+// Homogeneous distance in portal-plane coordinates. The rim and both sides of the cut use the same contour.
+function distance(x: Node, y: Node, d: Aperture) {
+  const {abs, max, pow, length, vec2, float} = TSL;
+  if (d.shape === "Circle") return length(vec2(x,y));
+  const a = abs(x.div(d.width)), b = abs(y.div(d.height));
+  if (d.shape === "Arch") return y.greaterThan(0).select(length(vec2(a,b)),max(a,b));
+  if (d.shape === "Rectangle") return max(a,b);
+  return pow(pow(a,d.corners).add(pow(b,d.corners)),float(1/d.corners));
+}
+
+/** An optional single doorway. Project capture centers and deform the ring with the same contour in Review and Final. */
+export function createPortalFx(film: FilmDef, d = film.aperture): ReturnType<typeof circularPortal> {
+  if (!d) return circularPortal(film);
+  const {uniform,dot,If,length,max,sin,vec3} = TSL;
+  const base = circularPortal(film,d.shape==="Circle" ? undefined : p => {
+    const scale = length(p.xy).div(max(distance(p.x,p.y,d),0.00001));
+    return vec3(p.xy.mul(scale),p.z);
+  });
+  const axis = () => uniform(new Vector3());
+  const origin = axis(), normal = axis(), right = axis(), up = axis(), radius = uniform(0), time = uniform(0);
+  const m = film.portals[0].matrix;
+  const ripple = d.material === "Ripple", glass = d.material === "Glass";
+  const cut: typeof base.clip = side => {
+    if (d.shape==="Circle" && !glass && !ripple) return base.clip(side);
+    const project: CovSplatModifier = s => {
+      const out = s.toVar();
+      const point = s.get("center"), a = dot(origin,normal), z = dot(point,normal);
+      const through = TSL.bool(false).toVar();
+      If(z.sub(a).mul(a).greaterThan(0), () => {
+        const hit = point.mul(a.div(z)).sub(origin);
+        const x = dot(hit,right), y = dot(hit,up);
+        const rho = distance(x,y,d);
+        through.assign(rho.lessThanEqual(radius));
+        if (side === "keepThrough" && (glass || ripple)) {
+          // Refract destination splats in the open portion. Fade before crossing to keep the view continuous.
+          const u = rho.div(max(radius,0.001)).clamp(0,1);
+          const fade = TSL.smoothstep(0.1,1.3,TSL.abs(a)).mul(u.oneMinus()).mul(d.opacity);
+          const amount = ripple ? sin(u.mul(25).sub(time.mul(6))).mul(0.095) : TSL.float(0.14);
+          const delta = right.mul(x).add(up.mul(y)).mul(fade).mul(amount).mul(z.div(a));
+          out.get("center").addAssign(delta);
+        }
+      });
+      If(side==="keepThrough" ? through.not() : through, () => { out.get("opacity").assign(0); });
+      return out;
+    };
+    return project;
+  };
+  let shaped: typeof base.ring;
+  return {
+    clip:cut, objectFor:base.objectFor,
+    update(fs: FilmState, camera: Camera) {
+      base.update(fs,camera);
+      time.value=fs.t; radius.value=fs.radius;
+      const view=camera.matrixWorldInverse;
+      origin.value.fromArray(m,12).applyMatrix4(view);
+      normal.value.fromArray(m,8).transformDirection(view);
+      right.value.fromArray(m,0).transformDirection(view);
+      up.value.fromArray(m,4).transformDirection(view);
+    },
+    get ring() {
+      const src = base.ring;
+      if (!src || d.material==="Seamless" || !d.opacity) return;
+      if (d.opacity===1 && !glass && !ripple) return src;
+      return shaped ??= {...src,generator:{generateSplat(index: Node) {
+        const splat = GpuSplats.splatOf(src.generator,index).toVar();
+        splat.get("opacity").mulAssign(d.opacity*(glass?0.17:ripple?0.32:1));
+        return splat;
+      }}};
+    },
+  };
 }

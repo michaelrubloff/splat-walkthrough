@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+id = "splat_walkthrough_link"
+version = "0.1.0"
+name = "Splat Walkthrough"
+tagline = "Arrange a walk and its timing from a local film exchange"
+maintainer = "Splat Walkthrough contributors"
+type = "add-on"
+blender_version_min = "5.3.0"
+license = ["SPDX:Apache-2.0"]
+
+[permissions]
+files = "Open a local film and PLY scan and save a new JSON file"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc", "*.zip"]

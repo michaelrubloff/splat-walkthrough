@@ -153,13 +153,20 @@ test("PlayCanvas shows an original ticker at its camera wake on forward and back
     return next(name, context);
   } });
   t.after(() => adapter.deregister());
-  const { buildGfx } = await import("../../adapters/playcanvas/src/pc/gfxPc.ts");
+  // The hooks above supply a stub engine and ticker, not the PlayCanvas SDK.
+  // Specify just the adapter surface exercised by this isolated wake test.
+  const file = new URL("../../adapters/playcanvas/src/pc/gfxPc.ts", import.meta.url);
+  const { buildGfx }: {
+    buildGfx(engine: Record<string, never>, config: GfxConfig, camera: FilmCam):
+      Promise<{ update(t: number): void; objects: { enabled: boolean }[] }>;
+  } = await import(file.href);
+  assert.equal(typeof buildGfx, "function");
   const previous = globalThis.document;
   t.after(() => { globalThis.document = previous; });
   Object.assign(globalThis, { document: { fonts: ["Gfx Head", "Gfx Body"].map(family => ({ family, status: "loaded" })) } });
   const ticker: TickerItem = { kind: "ticker", name: "display", t0: 1, wake: { within: 1 }, from: { u: 9, v: 0 },
     to: { u: 11, v: 0 }, y: 2, message: "EXIT", faceToward: { u: 0, v: 2 } };
-  const gfx = await buildGfx({} as Parameters<typeof buildGfx>[0], baseCfg([ticker]), walkAlongX());
+  const gfx = await buildGfx({}, baseCfg([ticker]), walkAlongX());
   for (const time of [1, 9, 8.9]) {
     gfx.update(time);
     assert.equal(gfx.objects[0].enabled, time >= 9);

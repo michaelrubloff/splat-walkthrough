@@ -100,6 +100,7 @@ export async function saveSplat(args: string[], host: SaveHost = {}): Promise<st
   const { own, look: lookFlags, time } = options(args);
   const source = own.get("--look");
   const look: ResolvedLook | undefined = source === undefined ? undefined : lookFromArgs(source, lookFlags);
+  if (look?.repaint) throw Error("Repaint requires a render-time look. Export a view or render the walk instead.");
   const film = look ?? fxFor(), place = placeOf(own.get("--place"), time);
   const rings = FILM?.portals.some(p => !p.morphOnly) ? FILM.look : null;
   const plan = splatPlan({

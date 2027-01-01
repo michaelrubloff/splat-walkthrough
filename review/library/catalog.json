@@ -46,6 +46,7 @@
       "from": "Sets the starting position in room coordinates, in meters.",
       "to": "Sets the other end in room coordinates, in meters.",
       "GFX.theme": "Supplies the scene's theme words for choosing treatments.",
+      "GFX.darkWear": "Adds visible dust and oxide to worn dark fitted signs, labels, blades, pylons and boards. Check dark lettering near the edges.",
       "GFX.place": "Supplies the place sheet with its setting, materials and measured light.",
       "GFX.fit": "Fits the original designs to the scan on WebGPU. Paint, arrow and alternate route designs always use fitting.",
       "GFX.project": "Supplies the project name for deriving seeds from item names.",
@@ -108,7 +109,8 @@
         "fall": "Sets the fade to night in seconds.",
         "dawn": "Starts the return to daylight. Omit it to keep the scene dark.",
         "rise": "Sets the return to daylight in seconds.",
-        "pick": "Selects splats to light at night. Omit this group to leave the lights off.",
+        "pick": "Selects one light at night. Omit both pick and picks to leave the lights off.",
+        "picks": "Selects up to eight lights in one night cue. Use this list instead of pick. Each entry uses the pick fields. Overlapping selections emit only once.",
         "pick.rgb": "Selects a captured color by its relative RGB channel strengths.",
         "pick.tol": "Widens the range of matching colors as the value increases.",
         "pick.above": "Excludes matching splats below this height above the place's floor.",
@@ -143,6 +145,9 @@
         "top": "Sets the height in meters by which most mist has thinned out, from 0.3 to 6.",
         "drift": "Moves mist along the room's U axis at 0 to 2 meters per second.",
         "halo": "Spreads light from bright areas into the air, from 0 to 1.",
+        "rain": "Adds moving rain in front of visible surfaces, from 0 to 1. Experimental on WebGPU.",
+        "wet": "Darkens the ground and adds grazing highlights, from 0 to 1. Experimental on WebGPU.",
+        "sun": "Warms the light in open air, from 0 to 1. Experimental on WebGPU.",
         "color": "Sets linear RGB channels from 0 to 1. Omit it to use the colors of the place."
       },
       "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"fog\", at: 1, grow: 4, reach: 60 },"
@@ -170,6 +175,7 @@
         "meltS": "Sets the thaw time in seconds.",
         "fog": "Sets the strength of distance haze per meter.",
         "flakes": "Sets the number of falling flakes. Zero leaves the surface treatment and haze.",
+        "shelter": "Thins falling flakes beneath mapped roofs, from 0 to 1. Prepare the air map with tools/airmap.py.",
         "box": "Sets the flake volume in meters as [width, height, depth]. It follows the lens horizontally."
       },
       "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"snow\", at: 1, grow: 4 },"

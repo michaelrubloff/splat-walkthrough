@@ -20,7 +20,7 @@ import trackJson from "splat-track";
 
 // written into the page by scripts/hf-build.mts
 // debug.noGfx: the film without its graphics inside the scan (src/gfxItems.ts)
-type Config = { width: number; height: number; mode: Mode; ply: string; debug?: EngineDebug & { noGfx?: boolean; profileFrame?: boolean }; allowSoftwareGpu?: boolean };
+type Config = { width: number; height: number; mode: Mode; ply: string; scanWorkers?: number; debug?: EngineDebug & { noGfx?: boolean; profileFrame?: boolean }; allowSoftwareGpu?: boolean };
 type HfWindow = Window & {
   __SPLAT__: Config;
   __HF_VIRTUAL_TIME__?: {
@@ -69,6 +69,7 @@ const ready = (async () => {
     height: cfg.height,
     host: document.getElementById("stage")!,
     plyUrl: cfg.ply,
+    ...(cfg.scanWorkers && { scanWorkers: { url: "assets/scan-worker.js", count: cfg.scanWorkers } }),
     scene: track.scene,
     cam: track.camera,
     debug: cfg.debug,
@@ -77,6 +78,7 @@ const ready = (async () => {
     film: track.film,
     // the film's effects, resolved by the track (src/fxState.ts); each frame then carries the film's clock
     fx: track.fx,
+    repaint: track.repaint,
     fit: needsFit(GFX),
     hasGraphics: GFX.items.length > 0,
     fileUrl: (file) => `assets/${file}`,

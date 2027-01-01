@@ -31,6 +31,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ff
+import render_process
 
 
 # Seconds per launch and per distinct PNG, respectively.
@@ -112,18 +113,17 @@ def descendants(pid):
 
 def stop_tree(child):
     """Kill the engine and everything it started (node, the browser), then reap it."""
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
+    if os.name != "nt":
         below = descendants(child.pid)
         with contextlib.suppress(OSError):
             os.killpg(child.pid, signal.SIGKILL)
         for pid in below:
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
-    with contextlib.suppress(OSError):
-        child.kill()
+        with contextlib.suppress(OSError):
+            child.kill()
+    else:
+        child.kill()  # stops and waits for the render's private Windows job
     child.wait()
 
 
@@ -131,11 +131,10 @@ def run(cmd, root, log, timeout=ENGINE_TIMEOUT):
     # Keep the caller's stdout for the estimate, sheet and checks. The engine writes to a log
     # file, not a pipe: node and the browser inherit it, and a wait on a pipe would wait for
     # them too. On POSIX its own session lets a hung render be stopped with all it started. On
-    # Windows it stays in this console's group so Ctrl+C still reaches it; taskkill /T finds the
-    # tree by parent PID.
+    # Windows it stays in this console's group so Ctrl+C still reaches it.
     group = {} if os.name == "nt" else {"start_new_session": True}
     with open(log, "wb") as out:
-        child = subprocess.Popen(cmd, cwd=root, stdout=out, stderr=subprocess.STDOUT, **group)
+        child = render_process.start(cmd, cwd=root, stdout=out, stderr=subprocess.STDOUT, **group)
         try:
             code = child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:

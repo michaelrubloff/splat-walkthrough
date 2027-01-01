@@ -54,3 +54,60 @@ Spark was 1.6 levels out of 255. A film with one capture needs no portal setup.
   against Spark and the PlayCanvas rim looked slightly whiter `[pc-places]`. The high-resolution comparison
   covers seven final-mode poses at 3840, 6144 and 7680 pixels wide. All 1,810 frames of the 4K final walk
   repeated in shuffled order.
+
+## Doorway in Review
+
+Open **Doorway** next to Library for a Radix walk with two places, one forward crossing, a ring look and no
+other effects or graphics. At `/doorway`, the two presets start with a bright straight entrance or a softer
+turned exit. Set the rim independently of the camera. Scrub to Open to compare shapes and to Arrival to
+position the exit. The custom opening uses width, height and an exponent that moves from diamond through
+ellipse to rounded rectangle. Speed changes the distance travelled on either side of the crossing. Reaching
+the end early holds that pose. The clock must leave at least 0.05 seconds fully open on both sides of the crossing.
+
+Save here keeps settings in the browser at this server address. It reads the latest list before saving,
+including presets from other tabs. Unreadable entries stay in storage. Export JSON makes a reusable file containing
+only the named controls. Import it at another address and check the framing against that walk. The exit
+offsets are relative to the loaded film. Review uses the existing focus samples and a 720-pixel long side.
+The preview leaves the original film alone. A separate command can turn the exported preset into a render draft.
+
+## Render a saved doorway
+
+Run from the kit root with Review's installed dependencies. Pass your own trusted local project. The command
+loads its TypeScript just as Review does. Import presets only as JSON. The output parent must already exist
+outside the checkout and the project, on the same volume as the scan files.
+
+```sh
+node review/scripts/doorway.mts <project> <preset.json> <new-draft>
+node review/scripts/doorway.mts <project> --control <new-control>
+```
+
+Use a two-place, forward, 30 fps Radix glide with surveyed floor maps, center autofocus, neutral exposure,
+one ring and distinct PLY files. Start with no graphics, added layers, effects, leans, custom background or
+pupil boosts. The preset is relative to that walk. For a render, keep the opening fully open for at least one
+second **after the measured crossing**. The preview allows more freedom. A retime that clips a moving
+endpoint, an approach that exceeds the glide speed tolerance, or an exit that misses the surveyed floor
+will fail. Glass and Ripple remain preview only because focus rays cannot follow their refraction.
+
+The draft uses Review's sampled poses, room transform, ring and clock. It recomputes rolling-shutter samples,
+checks clearance and turns, and measures focus through the actual aperture. It samples a narrow center
+and a wider zone. The wider zone also gets a 5 × 5 grid. When at least five rays hit a surface, the
+median of those hits contributes an extra depth estimate. The camera balances the nearest and farthest
+estimates in diopters, then smooths the focus pull. In `tools/out/camera-report.json`, `areaOnly` counts
+frames supported only by the denser grid and `noHit` counts frames that still need interpolation.
+The blur check keeps the original nine rays. Inspect the bright rim, foreground, sign and crossing at native size.
+The control keeps the source samples and focus. Normal projects keep their current autofocus and blocking.
+
+Only use completed folders containing `draft.json`. A failed tool can leave diagnostics in an incomplete
+folder. Use a fresh destination on retry. The files in `public/` are read-only hard links. This is a
+render-only snapshot. Its authoritative camera is `tools/out/track.json`. Do not re-export the old blocking
+over it. With the project's existing compatible offline HyperFrames build dependencies linked into the
+draft, run this from the new folder to build the local composition.
+
+```sh
+node scripts/hf-build.mts --track tools/out/track.json --res 1080p --mode final
+```
+
+For a matching isolated Remotion project, pass the generated track as `doorway` in the Walkthrough input
+props with `mode: "final"` and `withAudio: false`. Use one draft per page. Leave debug overrides and looks
+off. The adapter takes the completed track, never a browser preset. The sampled path is separate from
+PlayCanvas, the factory scan list, shot approval and the queue. No command here approves a film.

@@ -213,11 +213,69 @@ class BlenderExchangeTests(unittest.TestCase):
                 with self.assertRaises(ex.ExchangeError, msg=bad[:80]):
                     ex.load(path)
 
+    def test_failed_open_and_scan_remove_only_new_unused_data(self):
+        code = """
+import sys, runpy
+from pathlib import Path
+from unittest.mock import Mock
+for name in ['bpy','bpy.props','bpy_extras.io_utils','mathutils','link']:
+    sys.modules[name] = Mock()
+bpy = sys.modules['bpy']
+bpy.utils.register_classes_factory.return_value = (None, None)
+bpy.types.Operator = bpy.types.Panel = type('Base', (), {})
+helpers = sys.modules['bpy_extras.io_utils']
+helpers.ImportHelper = helpers.ExportHelper = type('Helper', (), {})
+scene = runpy.run_path(sys.argv[1], run_name='link.scene')
+class Scene(dict):
+    objects = []
+class Block:
+    users = 0
+old = Block()
+data = bpy.data
+data.actions, data.cameras, data.pointclouds = [old], [old], [old]
+data.scenes.new.side_effect = lambda name: Scene()
+data.texts.new.return_value.as_string.return_value = '{}'
+def fail_camera(*args):
+    data.cameras.append(Block())
+    data.actions.append(Block())
+    raise RuntimeError('camera')
+def fail_scan(**kwargs):
+    data.pointclouds.append(Block())
+    raise RuntimeError('scan')
+bpy.ops.wm.ply_import.side_effect = fail_scan
+open_film = scene['open_film']
+open_film.__globals__.update(_validate=lambda doc:([],[]), _set_clock=lambda *args:None,
+    _reference_camera=fail_camera, _document=lambda walk:{'scan':{'file':'scan.ply'}})
+scene['ex'].load.return_value = {'film':{}}
+for fn, obj, file, reason in [(open_film,Mock(),'film.json','camera'),(scene['load_scan'],Scene(),'scan.ply','scan')]:
+    try:
+        fn(obj, Path.cwd()/file)
+    except RuntimeError as e:
+        assert str(e) == reason
+    else:
+        raise AssertionError('did not fail')
+    assert data.actions == data.cameras == data.pointclouds == [old]
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", code, MODULE.with_name("scene.py")],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_it_loads_on_its_own_without_blender(self):
         code = "import importlib.util, sys; s = importlib.util.spec_from_file_location('x', sys.argv[1]); m = importlib.util.module_from_spec(s); " \
                "s.loader.exec_module(m); m.load(sys.argv[2]); print('bpy' in sys.modules)"
         done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(MODULE), str(SAMPLE)], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "False"), done.stderr)
+
+    def test_send_back_publishes_a_complete_file_only_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "exchange.returned.json"
+            ex.save(self.doc, path, replace=False)
+            self.assertEqual(ex.load(path), self.doc)
+            modified = self.move("looks", 1, 12, 12)
+            with self.assertRaises(FileExistsError):
+                ex.save(modified, path, replace=False)
+            self.assertEqual(ex.load(path), self.doc)
+            self.assertEqual(list(Path(temp).iterdir()), [path])
 
     @unittest.skipUnless(shutil.which("node") and (ROOT / "review/node_modules/typescript").exists(), "needs node and review's npm ci")
     def test_the_importer_takes_exactly_what_python_changed(self):

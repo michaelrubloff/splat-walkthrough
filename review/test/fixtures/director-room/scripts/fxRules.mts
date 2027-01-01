@@ -152,6 +152,11 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
       }
       return;
     }
+    if (it.kind === "snow" && it.shelter) {
+      if (PLACES.length > 1) say("FAIL", name + ": roof-aware flakes require a single place");
+      const issue = airWarning();
+      if (issue) say("FAIL", name + ": " + issue + " public/air.json, run tools/airmap.py");
+    }
     if (it.kind === "builtSnow") {
       if (!PLACES[it.place].added?.includes("snow.ply")) say("FAIL", `${name}: run tools/snowbuild.py --install to add public/snow.ply`);
       if (FX.items.slice(0, i).some(other => other.kind === "builtSnow" && other.place === it.place)) {

@@ -172,17 +172,30 @@ here is needed, and nothing warns.
 tools/capture.py add <pose folder> --photos <folder>   do the capture's cameras lie on this scan? -> capture/capture.json
 tools/capture.py check                                 the same checks again, after the scan or the poses changed
 tools/capture.py pairs [--views 8] [--ids a,b]         -> tools/out/capture/pairs.json: for each chosen photo, the render
-                                                       camera with the same view. No renders are made yet
+                                                       camera with the same view. This step makes no renders
+tools/captureviews.py tracks [--time <seconds>]         write camera tracks and print local render commands
+tools/captureviews.py sheet <batch>                     compare the numbered PNGs with the capture photos
 ```
 
 `aligned` means that the poses, the lens, the sparse points and the scan agree, within the limits printed beside each
-number. It does not mean that anyone compared a picture, or that each photo file is the one that was solved: photos are
-never opened, only their size and rotation tag are read. `ambiguous` means that the capture fits more than one way, as
+number. It does not establish that each photo is the one used in the solve. The camera checks read only the photo
+size and rotation tag. The separate sheet command compares picture content. `ambiguous` means that the capture fits more than one way, as
 along a corridor, a row of equal columns, or a room that looks the same after a half turn; compare a picture by eye, then
 `pairs --unchecked` writes the views anyway. A small offset is reported and applied only with `--accept-refit`.
 A photo's rotation tag is listed with its pair and never applied. After the scan, the poses or the alignment change, the
 next run of the tool sets the old `pairs.json` to `unchecked`. A photo may be shown outside
 the project only after the user has approved that photo.
+
+For aligned pairs, run `python -I tools/captureviews.py tracks` in a single-place film. The optional `--time`
+adds a film view at the nearest frame beside the plain scan. Run the printed HyperFrames or PlayCanvas commands
+one at a time at 1600 by 1200. Then run the printed `sheet` command. For binary masks, add `--masks <folder>
+--keep white` or `--keep black` to that last command, choosing the color to retain. Use the photo names with
+a .png extension. Keep the pictures and reports in the private batch under `tools/out/capture/`.
+
+Check the labeled sheets and checkerboards by eye. The edge score is provisional. Use at least eight views.
+Exit 1 means the picture check failed or was incomplete. Exit 2 means an input was refused. The tool checks
+the source files and tracks, but cannot establish how the supplied PNGs were rendered. A sheet never approves
+a photo or promotes the capture to checked.
 
 ## Effects (SKILL.md "Effects: a place turned into something else")
 
@@ -412,7 +425,33 @@ tools/roomplan.py <out.png> [tl]    room-aligned plan with the subjects and, opt
 tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned stills + notes), for a question to the user
 ```
 
+### Inspect a selection
+
+Run `python -I tools/objects.py list` in the project. Select a measured ID with current Survey cameras and
+an intact shape. For example, if you have a bench, use the following command.
+
+```
+python -I tools/inspection.py bench --label "Check the bench base" --out out/bench-review
+```
+
+Open `out/bench-review/index.html` locally. Turn the bounds off to inspect edges, then compare close-ups and
+alternate angles. Coordinates and oriented spans describe the selected splat centers in meters. A voxel
+selection can include adjacent material. The sparse CPU survey omits added layers and view-dependent color.
+The JSON record contains camera poses, full scan and image hashes, inventory and selection identities.
+This version audits standard little-endian float Gaussian PLYs and up to 100,000 selected rows. It uses
+a new folder on every export and leaves the inventory and its approval state unchanged.
+
+With one place and private aligned pairs, add `--capture` to list up to three camera indices looking toward
+the center. The pair index is zero-based. These candidates still need an occlusion and alignment check in
+`captureviews.py`. The option reads local photo metadata. No photograph or file path is included in the report.
+
 ## Stage 2: block the walk
+
+With Review open on a trusted single-room project, use
+`python -I "<skill>/tools/walk_progress.py" "<project>"` to check the survey and confirmed landmarks.
+Add `--plan` once to request the first measured draft. Review runs the skill's `tools/first_walk.py`
+against the project's camera model and saves the control and proposed measurements in
+`review/out/first-walk.json`. Inspect the brief panel before continuing. The next commands still apply.
 
 ```
 node scripts/export-timeline.mts    -> tools/out/timeline.json (camera per frame, steps, looks) and tools/subjects.json
@@ -426,7 +465,8 @@ tools/qa.py [min_view]              body clearance, 3D view distance, yaw/pitch 
 tools/turncheck.py [tl] [ref]       turn peaks (<= the film's cap, 30 deg/s unless blocking says otherwise), holds vs the
                                     last approved timeline (versions/<vN>/), and the lens's lurch at stops and between them
 tools/focuscheck.py --band 0.2      how soft the frame center is, every frame
-node scripts/camheight.mts          lens height above the floor underfoot (median 1.62-1.68 m)
+node scripts/camheight.mts          lens height above the floor underfoot (median 1.62-1.68 m by default)
+                                    With WALK_LENS_HEIGHT set, check within 3 cm of that height.
 node scripts/aimcheck.mts           does each look land on its subject
 node scripts/glidecheck.mts         on a glide film: checks speed, height, roll, duration, pass-throughs, and zero steps (preflight runs it)
 tools/budget.py                     the walk + end card within the brief's limits

@@ -82,6 +82,7 @@ export type PortalKey = { ignite: Cue; openS: number; close: Cue; closeS: number
 // Points are [u, v, y]: the room frame of `place` (default: the first place) and height above ITS floor datum.
 // Directions are [du, dv] in that room frame. Lengths are meters, speeds meters per second.
 type FxOn = { place?: number | string; at: Cue; look?: string };
+export type NightPick = { rgb: number[]; tol?: number; above?: number; at: number[]; facing?: number[]; half?: number; radius?: number; lit?: number[]; gain?: number; reach?: number };
 export type FxCue =
   // Dissolve to dust: from `from` a front runs out at `speed` to `reach` meters; what it passes becomes motes that
   // drift off. above: only what is higher than this (a structure overhead, not the floor). back: when it re-forms.
@@ -104,19 +105,20 @@ export type FxCue =
       fall: number;
       dawn?: Cue;
       rise?: number;
-      pick?: { rgb: number[]; tol?: number; above?: number; at: number[]; facing?: number[]; half?: number; radius?: number; lit?: number[]; gain?: number; reach?: number };
+      pick?: NightPick;
+      picks?: NightPick[]; // Alternative to pick. All lamps share one fade and one night treatment.
       stars?: { count: number; radius: number };
       sky?: { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: boolean };
     })
   // Distance fog and low mist share one envelope. Reach and top are meters, drift is along U in m/s.
   | (FxOn & { kind: "fog"; grow?: number; clear?: Cue; clearS?: number; amount?: number; reach?: number;
-      low?: number; top?: number; drift?: number; halo?: number; color?: number[] })
+      low?: number; top?: number; drift?: number; halo?: number; rain?: number; wet?: number; sun?: number; color?: number[] })
   // Built snow rises from the ground in added snow.ply. meltS defaults to grow.
   | (FxOn & { kind: "builtSnow"; grow: number; melt?: Cue; meltS?: number })
   // Snow: flakes fall round the lens and snow settles on what faces up over `grow` seconds; fog: haze per meter;
   // flakes: how many; box: the box of falling snow that travels with the lens [across, up, across]. melt + meltS:
   // when it goes, and over how long.
-  | (FxOn & { kind: "snow"; grow: number; melt?: Cue; meltS?: number; fog?: number; flakes?: number; box?: number[] })
+  | (FxOn & { kind: "snow"; grow: number; melt?: Cue; meltS?: number; fog?: number; flakes?: number; shelter?: number; box?: number[] })
   // Grade: the scan's colors move toward a chosen light over `grow` seconds (default 2.5; clear + clearS: and back).
   // tone: brightness out for brightness in at 0, 1/8 ... 1, never falling. saturation: color strength, 0 to 2. shadows,
   // mids, highlights: an RGB shift for each tone range, -0.5 to 0.5 (its brightness part is dropped). amount: how much

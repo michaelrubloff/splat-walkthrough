@@ -134,7 +134,7 @@ export function fittedMaterial(o: FitMaterialOptions, probe: THREE.CubeTexture) 
         let delta = tint(color, cue).sub(tint(mist(reflected()), cue));
         if (cue.haze !== null) delta = delta.mul(cue.haze.oneMinus());
         weather.push(cue);
-        color = mist(reflected()).add(delta);
+        color = mist(reflected()).add(delta).max(0);
       } else weather.push(cue);
     }
     // Preserve the original shader for ungraded materials. Emission sits outside

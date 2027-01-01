@@ -1,5 +1,6 @@
 /**
- * Weathering for graphics: grime and rust as a multiplicative tint on albedo, never paint over it.
+ * Weathering for graphics uses a multiplicative tint on albedo by default.
+ * Dark fitted plates can also opt into a bounded layer of dry dust and oxide.
  *
  * The field is written once against a small `Ops` interface, so the shader (TSL nodes, gfxTreat.ts) and the tests
  * (plain numbers, here) evaluate the very same formula. Inputs are the face's uv (0..1, v up) and how far the surface
@@ -30,7 +31,27 @@ export const numberOps: Ops<number> = {
   smooth: (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); },
 };
 
-export type WearAmounts<T> = { grime: T; rust: T; factor: [T, T, T] };
+export type WearAmounts<T> = { grime: T; rust: T; factor: [T, T, T]; depositRust?: T };
+
+/**
+ * Optional dry deposits on very dark fitted plates. Use linear albedo, before scene lighting.
+ * Keep the ordinary tint on light lettering and midtones. Both deposit colors are below .12,
+ * so even stacked treatments never push a black surface above the luminance budget.
+ * The caller gates both the amounts and the tint for wrapped or unpainted geometry.
+ */
+export function plateWear<T>(ops: Ops<T>, rgb: readonly T[], tint: readonly T[], grime: T, rust: T): [T, T, T] {
+  const { c, add, sub, mul, max, smooth } = ops;
+  const luma = add(add(mul(rgb[0], c(.2126)), mul(rgb[1], c(.7152))), mul(rgb[2], c(.0722)));
+  const dark = sub(c(1), smooth(.012, .16, luma));
+  const deposit = mul(mul(dark, smooth(.18, .95, max(grime, rust))), c(.36));
+  const dust = [.077, .068, .056], oxide = [.118, .062, .029];
+  const channel = (i: number) => {
+    const base = mul(rgb[i], tint[i]);
+    const target = add(c(dust[i]), mul(rust, c(oxide[i] - dust[i])));
+    return add(base, mul(deposit, sub(target, base)));
+  };
+  return [channel(0), channel(1), channel(2)];
+}
 
 /** Per-seed offsets of the three noise layers (coarse, fine, drips). */
 export function wearOffsets(seed: number): number[] {
@@ -38,7 +59,7 @@ export function wearOffsets(seed: number): number[] {
   return [random() * 64, random() * 64, random() * 64];
 }
 
-export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strength: { grime: number; rust: number }, rivets = true): WearAmounts<T> {
+export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strength: { grime: number; rust: number }, rivets = true, deposit = false): WearAmounts<T> {
   const c = o.c, add = o.add, sub = o.sub, mul = o.mul;
   const [s1, s2, s3] = wearOffsets(seed);
   const clamp01 = (x: T) => o.min(c(1), o.max(c(0), x));
@@ -77,12 +98,17 @@ export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strengt
 
   const grimeRaw = add(add(add(mul(edgeBand, c(0.85)), mul(mul(low, add(c(0.4), mul(coarse, c(0.6)))), c(0.55))), mul(drip, c(0.8))), dust);
   const grime = mul(clamp01(mul(grimeRaw, grain)), c(strength.grime));
-  const rustRaw = add(add(mul(mul(edgeBand, patchy), c(0.8)), mul(mul(patches, rimBand), c(0.9))), mul(mul(drip, low), c(0.7)));
-  const rust = mul(clamp01(mul(rustRaw, add(c(0.6), mul(fine, c(0.8))))), c(strength.rust));
+  const rustAt = (spots: T) => {
+    const raw = add(add(mul(mul(edgeBand, patchy), c(0.8)), mul(mul(spots, rimBand), c(0.9))), mul(mul(drip, low), c(0.7)));
+    return mul(clamp01(mul(raw, add(c(0.6), mul(fine, c(0.8))))), c(strength.rust));
+  };
+  const rust = rustAt(patches);
 
   const dark = sub(c(1), mul(grime, c(GRIME_DARK)));
   const factor = OXIDE.map(k => mul(dark, add(c(1), mul(rust, c(k - 1))))) as [T, T, T];
-  return { grime, rust, factor };
+  // Keep the original rivets for tint and roughness. Dust follows irregular patches,
+  // so lifting the darkest paint never lights up a grid of identical square dots.
+  return deposit && rivets ? { grime, rust, factor, depositRust: rustAt(patchy) } : { grime, rust, factor };
 }
 
 /** The same formula at the GPU's float32 precision (every operation rounded), so tests see the shader's grain, not f64's. */

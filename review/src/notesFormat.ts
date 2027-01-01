@@ -3,6 +3,7 @@ import type { Background, Vec3 } from "./film-types.ts";
 export type Stage = "draft" | "submitted" | "taken";
 
 export type Note = {
+  provisional?: boolean;
   id: number;
   t: number;
   frame: number;
@@ -71,18 +72,19 @@ export const formatNotes = (
     const yaw = Math.round(note.looking.yawDeg) || 0;
     const pitch = Math.round(note.looking.pitchDeg) || 0;
     const lookTarget = note.looking.target ? ` at ${note.looking.target}` : "";
-    lines.push(
+    if (note.provisional) lines.push("    Provisional view · calibration needed when pinned");
+    else lines.push(
       `    lens u ${note.where.u.toFixed(2)} v ${note.where.v.toFixed(2)} y ${note.where.y.toFixed(2)} · ` +
         `looking yaw ${yaw} pitch ${pitch}${lookTarget} · ${note.active.speed.toFixed(2)} m/s`,
     );
     const activeParts: string[] = [];
-    if (note.active.walk) activeParts.push(`walk: ${note.active.walk}`);
+    if (!note.provisional && note.active.walk) activeParts.push(`walk: ${note.active.walk}`);
     if (note.active.effects.length > 0) activeParts.push(`effects: ${note.active.effects.join(", ")}`);
     if (note.active.graphics.length > 0) activeParts.push(`graphics: ${note.active.graphics.join(", ")}`);
     if (activeParts.length > 0) {
       lines.push(`    ${activeParts.join(" · ")}`);
     }
-    if (note.point !== null) {
+    if (!note.provisional && note.point !== null) {
       const distPart =
         typeof note.point.dist === "number" && Number.isFinite(note.point.dist)
           ? ` · ${note.point.dist.toFixed(1)} m from the lens`

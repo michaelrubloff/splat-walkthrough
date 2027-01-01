@@ -252,7 +252,8 @@ PowerShell 5.1 write each `"` inside `--debug-opts` as `\"`) and compare it with
 |---|---|
 | `flicker` | lit parts (tubes, bulbs, lightbox faces, screen backlight) flicker at film time; a piece's light flickers with them in the same phase and by the same factor (a digital pylon's screen too) |
 | `deadBulbs` | 12 % of emissive elements go dark (at least one in any bank of three or more): neon segments, bulbs, LEDs, flip dots stuck on one side, a dead monitor in a stack |
-| `grime`, `rust` | enamel, iron and steel get seeded weathering: a soft multiplicative tint (at most 30 % darker, rust a low-chroma oxide brown) gathered at edges, rivets, bottoms and drip lines, kept off lettering. Wear is decided per mesh: tubes, bulbs and meshes without a plate-spanning uv stay clean, and the plates that share their material keep it (marquees, blades, pylon steel, board cases, neon backings, the `foldedMetal` and `chevronEdge` arrows) |
+| `grime`, `rust` | Enamel, iron and steel get a seeded tint up to 30% darker. Low-chroma brown oxide gathers at edges, rivets, bottoms and drip lines. Tubes, bulbs and meshes without plate-spanning UVs stay clean. Plates that share their material retain wear. |
+| `GFX.darkWear` | Optional project setting for fitted signs, labels, blades, pylons and boards with wear. With `darkWear: true`, dry dust and oxide show up on near-black paint. The extra deposits taper to zero at 0.16 linear luminance. Light lettering keeps the original tint. The shader cannot tell dark ink from dark paint, so inspect lettering near the rim. Omit the setting for the original finish. |
 | `frost`, `snowCap` | upper faces and top edges |
 | `drained` | emissive colors keep 0.4 of their saturation |
 | `festive` | marquee and neon: warmer, richer colors; bulbs alternate two colors |

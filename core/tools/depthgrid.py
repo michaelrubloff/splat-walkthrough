@@ -27,6 +27,26 @@ YMAX = 7.1
 MAX_VOX = 6e8
 
 
+def inside_aperture(portal, offset, radius):
+    """Point on the portal plane, relative to its center. Match the renderer's cut for a Doorway draft."""
+    aperture = portal.get('aperture')
+    if not aperture or aperture['shape'] == 'Circle':
+        return np.linalg.norm(offset) <= radius
+    # The portal matrix in places.json is column-major. The first two columns are right and up.
+    m = portal['matrix']
+    x = abs(offset @ m[:3]) / aperture['width']
+    y = (offset @ m[4:7]) / aperture['height']
+    shape = aperture['shape']
+    if shape == 'Arch' and y > 0:
+        return np.hypot(x, y) <= radius
+    if shape in ('Arch', 'Rectangle'):
+        return max(x, abs(y)) <= radius
+    if shape == 'Custom':
+        n = aperture['corners']
+        return (x ** n + abs(y) ** n) ** (1 / n) <= radius
+    raise ValueError(f'Unknown portal aperture {shape!r}')
+
+
 class _PlaceGrid:
     """One place's occupancy grid, in its own frame."""
 
@@ -121,15 +141,18 @@ class Grid:
         of `portal` open to radius r."""
         d = np.array([np.cos(yaw) * np.cos(pitch), np.sin(pitch), np.sin(yaw) * np.cos(pitch)])
         near = self.grid(place).first(scene.to_place(place, o), scene.dir_to_place(place, d), maxd)
-        if self.film is not None and portal >= 0 and r > 0.02:
+        if self.film is not None and portal >= 0:
             po = self.film['portals'][portal]
+            # Render drafts use PORTAL_TIMING.openRadius. Preserve the legacy threshold for existing films.
+            if not (r >= 0.012 if po.get('aperture') else r > 0.02):
+                return near
             if place in (po['from'], po['to']):
                 C, N = po['center'], po['normal']
                 dn = d @ N
                 if abs(dn) > 1e-6:
                     t = ((C - o) @ N) / dn  # where the ray meets the disc's plane
                     active = dn < 0 if place == po['from'] else dn > 0  # one-sided: only from the lens's own place
-                    if active and 0 < t < near and np.linalg.norm(o + t * d - C) <= r:
+                    if active and 0 < t < near and inside_aperture(po, o + t * d - C, r):
                         other = po['to'] if place == po['from'] else po['from']
                         return self.grid(other).first(scene.to_place(other, o), scene.dir_to_place(other, d), maxd, tmin=t)
         return near

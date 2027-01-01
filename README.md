@@ -48,8 +48,8 @@ Single frames, with the phone camera's focus, exposure and grain:
 
 ## Try it first
 
-The [tutorial](tutorial/README.md) turns a real street scan into a film you can change while you watch it: change the sky,
-let it snow, one number at a time. It needs one install, Node, and a 2.7 GB scan to download. You can use your own AI agent
+The [tutorial](tutorial/README.md) turns a real street scan into a film you can change while you watch it.
+Change the sky, let it snow, or light a green sign at night. It needs one install, Node, and a 2.7 GB scan to download. You can use your own AI agent
 or do it by hand.
 
 ```sh
@@ -83,8 +83,8 @@ Set up the splat walkthrough skill from https://github.com/michaelrubloff/splat-
 
 It checks what is already on your computer and asks before it installs any program. Then it runs one setup command
 and tells you, in three parts, what works, what will cause trouble and how to fix it, and what nobody has tested on
-a computer like yours yet. It will ask whether you want voiceovers (you can say no and add them later). If you
-already have a scan, tell it where: setup then renders two seconds from it to prove your computer can.
+a computer like yours yet. It will ask whether you want voiceovers (you can say no and add them later). You can
+also ask for a two-second test render from a scan during setup.
 
 A few things only you can do:
 
@@ -106,17 +106,22 @@ Installing by hand instead: [`INSTALL-mac.md`](INSTALL-mac.md) or [`INSTALL-wind
    *"Use the splat-walkthrough skill to make a phone walkthrough of my-room.ply. It's my living room, and it's for
    family who haven't visited yet. Keep the first one short."* A first walk of 15 to 20 seconds is a good start:
    it renders quickly, and you can ask for a longer one once you like how it moves.
-3. **Answer its questions.** It will ask what the place is, where a real measurement comes from (a floor plan, a
-   listing, a known dimension) so the scale is right, what to feature, and whether any people caught in the scan
-   may appear.
-4. **Give notes on the preview.** It sends you a short video of the walk with no sound yet. Say in your own words
+3. **Start on the timeline.** The assistant opens it automatically in your browser as soon as the local project
+   is ready. Scrub the walk, pin a note or draft an edit while the assistant surveys the scan. The first route
+   and scale are provisional. Say “survey first” to start with the survey or “no browser” to skip the window.
+   If the tab stays closed, try the local link. Without WebGPU the preview can use slower WebGL2.
+   If the preview fails, the assistant continues the survey and plans the route by hand. It also plans by
+   hand for several rooms, multiple levels or [portals between places](guide-portals.md).
+4. **Answer its questions.** It may need a real measurement for scale, such as a doorway width, and will ask
+   what to feature and whether any people caught in the scan may appear.
+5. **Review the route.** It sends you a short video of the walk with no sound yet. Say in your own words
    what to change ("too fast", "look at the window longer", "it feels robotic"). Expect more than one round. Then it
    does the same for the sound.
-5. **Get the video.** Once you approve it, it makes the final files (1080p, and 4K or higher if you ask) and tells
+6. **Get the video.** Once you approve it, it makes the final files (1080p, and 4K or higher if you ask) and tells
    you where they are on your computer.
 
-**Reviewing in a browser:** You can also ask the assistant to open the review window (`node <skill>/review/review.mts <project>`,
-installed with `tools/setup.py --review`). It plays the walk live on your graphics card with a timeline of stops, looks,
+**Working in Review.** To return to a trusted project, ask the assistant to continue it or run
+`node "<skill>/review/review.mts" timeline "<project>"`. Review plays the walk live with a timeline of stops, looks,
 effects, graphics and sound, updates as the assistant edits the walk, and lets you pause on any frame to pin a note (and
 mark a 3D spot in the scene) that the assistant reads and marks done. You can also edit the film on its timeline: drag
 blocks, change values, or drop Library items onto it as drafts, then press **Submit** and tell your coding agent "do my
@@ -203,7 +208,7 @@ review at the two gates below. `SKILL.md` has the gates and rules; each stage's 
 
 | Stage | What the agent does | What you get or decide |
 |---|---|---|
-| 0. Start | Makes a project from the starter code and one engine (`tools/new_scan.py`), then lints it (`tools/preflight.py`). | Nothing yet. |
+| 0. Start | Makes a project with `tools/new_scan.py`, opens Review, then checks it with `tools/preflight.py`. | An interactive timeline with a provisional walk. |
 | 1. Survey | Sets the scale from real dimensions, levels the floor, fits the room, scouts views, and records the scan's limits: how close each surface holds up, what smears, which text is garbled, glossy surfaces, people frozen in the scan. Writes them as "Scene notes" in the project's README, so later stages do not survey again. | It may send a scouting sheet with questions. |
 | 2. Block the walk | Writes the route, the stops and what the walker looks at, from the film's one promise (`story.md`). Checks turn speed, stops, lens height and focus. Shows you a low-cost draft first, then renders at 1080p with no sound. | **Route check:** a contact sheet and a small draft clip, to confirm the route and what it looks at before the slower render. They are soft on purpose. **Gate: you approve the motion** on the 1080p film. You get a share copy under 30 MiB. Expect more than one round. |
 | 3. Sound | Writes a sourced script for your approval, synthesizes and checks the voice, builds footsteps and room sound from the walk, mixes, and makes subtitles. | **Gate: you approve the sound.** |
@@ -224,7 +229,7 @@ updating. To send a lesson or a fix back, see `CONTRIBUTING.md`.
 
 The install steps are in [`INSTALL-mac.md`](INSTALL-mac.md) and [`INSTALL-windows.md`](INSTALL-windows.md): install
 Git, Python 3.12, Node and ffmpeg, clone this repository into `~/.claude/skills/splat-walkthrough`, and run
-`tools/setup.py` with Python 3.12. Below is what the skill needs, and how to start a film.
+`tools/setup.py --review` with Python 3.12. Omit `--review` for a headless setup.
 
 ### What you need
 
@@ -255,6 +260,9 @@ It is <what the place is>. The film is for <who will watch it>, about 60 seconds
 On a Mac the path looks like `/Users/<you>/scans/my-room.ply`. Add `Engine: hyperframes` or `Engine: playcanvas`
 if you don't want the default (Remotion). Keep the scan on the drive where the project should live: the project is
 created in a new folder beside the `.ply` and hard-links it.
+
+The assistant includes `--install --timeline` when it runs `tools/new_scan.py` for an interactive walkthrough.
+If you're scripting project creation, leave out `--timeline` to keep it headless.
 
 The agent will ask you things it cannot know: which place this is, where a real measurement comes from (a floor plan,
 a listing, a published dimension) so the scale is right, what to feature, and whether people caught in the scan may

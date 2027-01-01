@@ -119,13 +119,16 @@ const toSrgb = (rgb: Triple) => {
 };
 
 // shoulder compresses highlights above 0.88.
-export const shoulder = (x: Scalar) => {
+export const shoulder = (x: Scalar, bounded = false) => {
   const knee = float(0.88);
   const headroom = knee.oneMinus();
-  return x.lessThan(knee).select(x, x.sub(knee).div(headroom).tanh().mul(headroom).add(knee));
+  // Some WebGPU drivers return non-finite tanh values for extreme hot points.
+  // tanh(8) is already within 0.00000023 of white before scaling by headroom.
+  const rise = x.sub(knee).div(headroom);
+  return x.lessThan(knee).select(x, (bounded ? rise.min(8) : rise).tanh().mul(headroom).add(knee));
 };
 
-export function createIspPass(cam: PhoneCam, width: number, height: number, sensor: Texture) {
+export function createIspPass(cam: PhoneCam, width: number, height: number, sensor: Texture, boundedHighlights = false) {
   const u = {
     tA: texture(sensor), texel: uniform(new Vector2(1 / width, 1 / height)), gain: uniform(1),
     wb: uniform(new Vector3(1, 1, 1)), sharpen: uniform(cam.sharpen), shading: uniform(cam.shading),
@@ -144,7 +147,8 @@ export function createIspPass(cam: PhoneCam, width: number, height: number, sens
     const q = screenUV.mul(2).sub(1).mul(u.aspect);
     const r2 = dot(q, q).div(dot(u.aspect, u.aspect));
     const shaded = exposed.mul(u.shading.mul(pow(r2, 1.5)).oneMinus());
-    const s = toSrgb(vec3(shoulder(shaded.r), shoulder(shaded.g), shoulder(shaded.b)));
+    const tone = (x: Scalar) => shoulder(x,boundedHighlights);
+    const s = toSrgb(vec3(tone(shaded.r), tone(shaded.g), tone(shaded.b)));
     const y = luma(s);
     const sigma = u.noiseAmt.mul(y.oneMinus().mul(0.6).add(0.7))
       .mul(smoothstep(0, 0.06, y)).mul(smoothstep(0.92, 1, y).oneMinus());

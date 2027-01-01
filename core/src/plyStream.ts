@@ -1,7 +1,8 @@
 import { ArrayData, ArrayFormats, Sh, SplatMath, Splats, type SplatData, type TransferableArrayData } from "@sparkjsdev/radix/core";
+import { colorTransform, verifiedSource, type Repaint } from "./repaint.ts";
 import type { PlyJob, PlyReply } from "./plyWorker.ts";
 
-type Options = { onProgress?: (fraction: number) => void; sh?: boolean };
+type Options = { repaint?: Repaint; onProgress?: (fraction: number) => void; sh?: boolean };
 type ReadScalar = (view: DataView, offset: number) => number;
 type Scalar = { bytes: number; scale: number; read: ReadScalar };
 type Element = { name: string; count: number; stride: number; fields: Map<string, { type: Scalar; offset: number }> };
@@ -114,7 +115,7 @@ async function readHeader(read: ReturnType<typeof chunkReader>["read"], limited 
 
 // Radix core/ply.ts keeps readPly's field selection and row conversions private.
 // Resolve readers once per file and pass a chunk view and row offset to each.
-function vertexDecoder(vertex: Element, comments: string[], sh: boolean | undefined) {
+function vertexDecoder(vertex: Element, comments: string[], sh: boolean | undefined, repaint?: Repaint) {
   const { fields } = vertex;
   const has = (name: string) => fields.has(name);
   const reader = (name: string, normalized = false): ReadScalar => {
@@ -127,6 +128,10 @@ function vertexDecoder(vertex: Element, comments: string[], sh: boolean | undefi
   };
   const standard = ["scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3",
     "opacity", "f_dc_0", "f_dc_1", "f_dc_2"].every(has);
+  if (repaint && (!standard || vertex.count !== repaint.vertices))
+    throw Error("Repaint requires the inventoried standard PLY rows.");
+  const transform = repaint && colorTransform(repaint.paint);
+  let next = 0;
   const [x, y, z] = ["x", "y", "z"].map(n => reader(n));
   const [red, green, blue] = (standard ? ["f_dc_0", "f_dc_1", "f_dc_2"] : ["red", "green", "blue"])
     .map(n => reader(n, !standard));
@@ -188,6 +193,12 @@ function vertexDecoder(vertex: Element, comments: string[], sh: boolean | undefi
     if (metal) s.metallic = metal(view, base);
     if (rough) s.roughness = rough(view, base);
     readAppearance(view, base);
+    if (repaint && transform && row === repaint.rows[next]) {
+      const c = s.rgb;
+      const [dr,dg,db] = transform(c.r,c.g,c.b);
+      c.r += dr; c.g += dg; c.b += db;
+      next++;
+    }
     encode(row, s);
     if (encodeSh) {
       for (let k = 0; k < rest.length; k++) coeffs[k] = rest[k](view, base);
@@ -198,7 +209,7 @@ function vertexDecoder(vertex: Element, comments: string[], sh: boolean | undefi
 }
 
 async function decodeStream(stream: ReadableStream<Uint8Array>,
-  { totalBytes, onProgress, sh }: Options & { totalBytes?: number }, slice?: { layout: PlyLayout; rows: number }): Promise<SplatData> {
+  { totalBytes, onProgress, sh, repaint }: Options & { totalBytes?: number }, slice?: { layout: PlyLayout; rows: number }): Promise<SplatData> {
   const { reader, read } = chunkReader(stream);
   try {
     const header = slice
@@ -207,7 +218,7 @@ async function decodeStream(stream: ReadableStream<Uint8Array>,
     const { vertex, comments } = header;
     if (slice) vertex.count = slice.rows;
     let { skip, headerBytes: consumed } = header;
-    const { data, write } = vertexDecoder(vertex, comments, sh);
+    const { data, write } = vertexDecoder(vertex, comments, sh, repaint);
     const partial = new Uint8Array(vertex.stride);
     const partialView = new DataView(partial.buffer);
     let used = 0;
@@ -266,7 +277,7 @@ async function decodeStream(stream: ReadableStream<Uint8Array>,
 
 export function decodePlyStream(stream: ReadableStream<Uint8Array>,
   options: Options & { totalBytes?: number } = {}): Promise<SplatData> {
-  return decodeStream(stream, options);
+  return decodeStream(options.repaint ? verifiedSource(stream, options.repaint) : stream, options);
 }
 
 export function decodePlyRows(stream: ReadableStream<Uint8Array>, layout: PlyLayout, rows: number,
@@ -274,12 +285,12 @@ export function decodePlyRows(stream: ReadableStream<Uint8Array>, layout: PlyLay
   return decodeStream(stream, options, { layout, rows });
 }
 
-export async function loadPlyStream(url: string, { signal, onProgress, sh }: Options & { signal?: AbortSignal } = {}): Promise<SplatData> {
+export async function loadPlyStream(url: string, { signal, onProgress, sh, repaint }: Options & { signal?: AbortSignal } = {}): Promise<SplatData> {
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`plyStream: HTTP ${response.status} loading ${url}`);
   if (!response.body) throw new Error("plyStream: response has no body");
   const totalBytes = Number(response.headers.get("Content-Length"));
-  return decodePlyStream(response.body, { totalBytes, onProgress, sh });
+  return decodePlyStream(response.body, { totalBytes, onProgress, sh, repaint });
 }
 
 export async function fetchPlyRange(url: string, start: number, end: number, signal?: AbortSignal) {

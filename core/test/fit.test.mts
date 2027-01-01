@@ -64,7 +64,11 @@ test("PlayCanvas checks graphic scope even in a film without effects", limit, as
   const classic = { items: [{ kind: "route", design: "ribbon" }, { kind: "sign", design: "classic" }, { kind: "sign" },
     { kind: "label" }, { kind: "label", design: "classic" }, { kind: "ticker" }, { kind: "ticker", design: "classic" }] } as GfxConfig;
   assert.doesNotThrow(() => fxScope(undefined, undefined, classic, options));
-  const added = { places: [{ files: ["scene.ply", "snow.ply"], added: ["snow.ply"] }] };
+  const snow = {items: [{kind:"snow", place:0, shelter:1}], glow:0, glowKey:1} as FxDef;
+  assert.throws(() => fxScope(snow, undefined, classic, options), /shelter/);
+  const added = { far: 200, extSplats: false, portals: [], look: null, places: [{
+    name: "street", matrix: new THREE.Matrix4().toArray(), files: ["scene.ply", "snow.ply"], added: ["snow.ply"],
+  }] };
   assert.throws(() => fxScope(undefined, added, classic, options), /added files.*snow\.ply.*builtSnow/);
 });
 
@@ -82,9 +86,9 @@ test("the film's ninth piece light names its piece, even when all lights are off
 // lets the CPU reference check their results without a browser or GPU readback.
 type Expr = { value?: number | { toArray(): number[] }; node?: Expr; nodes?: Expr[]; op?: string; method?: string; isCubeTextureNode?: boolean;
   aNode?: Expr; bNode?: Expr; cNode?: Expr; components?: string; condNode?: Expr; ifNode?: Expr; elseNode?: Expr };
-function channel(e: Expr, i: number, distance = 0): number {
-  const read = (n: Expr, j = i) => channel(n, j, distance);
-  if (e.isCubeTextureNode) return 0; // black probe in the pre-lit surface fixture
+function channel(e: Expr, i: number, distance = 0, probe = 0): number {
+  const read = (n: Expr, j = i) => channel(n, j, distance, probe);
+  if (e.isCubeTextureNode) return probe;
   if (e.method === "length") return distance; // camera-to-surface distance in meters
   if (e.value !== undefined) return typeof e.value === "number" ? e.value : e.value.toArray()[i];
   if (e.condNode) return read(e.condNode, 0) ? read(e.ifNode!) : read(e.elseNode!); // select
@@ -187,10 +191,14 @@ for (const language of ["WGSL", "GLSL"] as const) test(`pre-lit diffuse uses onl
 const photo: Grade = { tone: [0.03, 0.21, 0.3, 0.42, 0.59, 0.66, 0.81, 0.88, 1], saturation: 0.75,
   shadows: [0.05, -0.01, -0.02], mids: [-0.01, 0.02, -0.07], highlights: [0, 0, 0], amount: 0.7 };
 
+// The frozen project uses its own versions of the engine modules. Exercise
+// its public material contract at runtime without merging the two projects.
+const frozenFit = new URL("../../review/test/fixtures/director-room/src/fitLight.ts", import.meta.url);
 for (const engine of ["core", "director-room"] as const)
 for (const language of ["WGSL", "GLSL"] as const) test(`${engine} fitted surfaces use the scan's grade once, keeping emission separate in ${language}`, limit, async t => {
-  const { fittedMaterial } = engine === "core" ? await import("../src/fitLight.ts")
-    : await import("../../review/test/fixtures/director-room/src/fitLight.ts");
+  const { fittedMaterial }: Pick<typeof import("../src/fitLight.ts"), "fittedMaterial"> =
+    engine === "core" ? await import("../src/fitLight.ts") : await import(frozenFit.href);
+  assert.equal(typeof fittedMaterial, "function");
   const { gradeColor } = await import("../src/fxMath.ts");
   const { shaderHarness } = await import("./shaderBuilder.mts");
   const { build } = shaderHarness(language);
@@ -203,6 +211,19 @@ for (const language of ["WGSL", "GLSL"] as const) test(`${engine} fitted surface
     return (shader as unknown as { getNodeProperties(n: unknown): { outputNode: { outputNode: { nodes: Expr[] } } } })
       .getNodeProperties(material.colorNode).outputNode.outputNode.nodes[0];
   };
+  {
+    const paint: typeof color = [0.8, 0.05, 0.05];
+    const { material, setLight } = fittedMaterial({ color: paint, roughness: 1, metalness: 0, prelit: false }, probe);
+    t.after(() => material.dispose());
+    const half: Grade = { tone: [0,.0625,.125,.1875,.25,.3125,.375,.4375,.5], saturation: 1,
+      shadows: [0,0,0], mids: [0,0,0], highlights: [0,0,0], amount: 1 };
+    setLight({ time: 2, cues: [{kind:"grade", grade:half, weight:1}, {kind:"night", weight:1}] });
+    const graph = readSurface(material);
+    const white = night([1,1,1], 1), graded = night(gradeColor(paint, half, 1), 1);
+    const expected = paint.map((v,i) => white[i]*v + graded[i] - night(paint,1)[i]);
+    assert.ok(expected[0] > 0 && expected[1] < 0 && expected[2] < 0);
+    expected.forEach((v,i) => assert.ok(Math.abs(channel(graph,i,0,1) - Math.max(0,v)) < 1e-7));
+  }
   for (const haloOnly of [true, false]) {
     const lamp = [1.45, 1, 0.4];
     const { material, setLight } = fittedMaterial({ color, roughness: 1, metalness: 0, emissive: lamp, haloOnly }, probe);

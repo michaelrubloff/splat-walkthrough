@@ -920,12 +920,21 @@ export const watchProject = (
     retryTimer: null,
   };
 
-  // A draft API write also arrives through fs.watch, sometimes more than once.
-  // Suppress only the exact bytes already scheduled by buildNow.
-  let scheduledDrafts: Buffer | undefined;
-  const draftBytes = () => {
-    try { return readFileSync(join(reviewOutDir, "drafts.json")); } catch { return undefined; }
+  // Only Library items appear in a film. Text, take and close notifications
+  // still go to every tab, but must not re-export a walk for a typed direction.
+  const draftBytes = (): string => {
+    let raw: string;
+    try { raw = readFileSync(join(reviewOutDir, "drafts.json"), "utf8"); }
+    catch { return "[]"; }
+    try {
+      const doc = JSON.parse(raw) as { format: string; version: number; drafts: import("./drafts.mts").Draft[] };
+      if (doc.format === "splat-walkthrough-drafts" && doc.version === 1) {
+        return JSON.stringify(doc.drafts.filter(d => d.status === "open" && d.item !== null));
+      }
+    } catch { /* An unreadable or older store may still need a fresh build. */ }
+    return "raw:" + raw;
   };
+  let scheduledDrafts = draftBytes();
   const reviewSlot: FolderSlot = {
     label: "review",
     dir: reviewOutDir,
@@ -936,9 +945,9 @@ export const watchProject = (
       }
       if (sameName(filename, "drafts.json")) {
         safeEmit({ type: "requests" });
-        const bytes = scheduledDrafts && draftBytes();
-        if (bytes && scheduledDrafts?.equals(bytes)) return;
-        scheduledDrafts = undefined;
+        const bytes = draftBytes();
+        if (bytes === scheduledDrafts) return;
+        scheduledDrafts = bytes;
         scheduleFilm();
       }
     },

@@ -1,5 +1,9 @@
 import { createAgentLink, type AgentLinkOptions } from "./agentLink.mts";
 import { handleApiV1 } from "./apiV1.mts";
+import { firstWalk } from "./firstWalk.mts";
+import { timelineStudio } from "./studio.mts";
+import * as finishing from "./studioFinish.mts";
+import { confirmAnchor, previewFloor, readProgress } from "./progress.mts";
 import { loadDrafts } from "./drafts.mts";
 import { outsideLabel } from "./history.mts";
 import { createPortalCheckStore } from "./portalCheck.mts";
@@ -52,6 +56,8 @@ export type ServerOptions = {
   port?: number;
   res?: "preview" | "720p" | "1080p" | "4k";
   open: boolean;
+  /** A detached timeline has no terminal to close it. Only keep it alive while in use. */
+  background?: { onIdle: () => void; idleMs?: number };
   exportTimeoutMs?: number;
   libraryPicturesDir?: string;
   exportCommand?: (projectDir: string) => ExportCommandSpec;
@@ -105,16 +111,16 @@ const escapeScriptJson = (value: unknown): string =>
   JSON.stringify(value).replaceAll("<", "\\u003c");
 
 export const openBrowser = (url: string): void => {
+  const fallback = () => console.warn(`Open Review in your browser at ${url}`);
   try {
-    if (process.platform === "win32") {
-      spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
-    } else if (process.platform === "darwin") {
-      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
-    } else {
-      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
-    }
+    const [app, ...args] = process.platform === "win32" ? ["cmd", "/d", "/c", "start", "", url] :
+      [process.platform === "darwin" ? "open" : "xdg-open", url];
+    const child = spawn(app, args, { detached: true, stdio: "ignore", windowsHide: true });
+    child.once("error", fallback);
+    child.once("exit", code => { if (code) fallback(); });
+    child.unref();
   } catch {
-    // ignore browser launch failures
+    fallback();
   }
 };
 
@@ -436,19 +442,24 @@ export const startServer = async (
   let bundle: PageBundle | null = null;
   let error: string | null = null;
   let pageBuild = o.pageBuild;
-  let compareBuild = o.compareBuild;
-  let compareBundle: PageBundle | undefined;
-  let comparing: Promise<PageBundle> | undefined;
-  function comparisonBundle() {
-    if (comparing) return comparing;
-    if (compareBundle && !compareBuild?.changed?.()) return Promise.resolve(compareBundle);
-    compareBundle = undefined;
-    comparing = (async () => {
-      compareBuild ??= await createPageBuild(root, "compare");
-      return compareBundle = await compareBuild.rebuild();
-    })().finally(() => { comparing = undefined; });
-    return comparing;
+  function extraPage(entry: "compare" | "doorway" | "repaint", build?: PageBuild) {
+    let cached: PageBundle | undefined;
+    let pending: Promise<PageBundle> | undefined;
+    return {
+      bundle() {
+        if (pending) return pending;
+        if (cached && !build?.changed?.()) return Promise.resolve(cached);
+        cached = undefined;
+        pending = (async () => {
+          build ??= await createPageBuild(root, entry);
+          return cached = await build.rebuild();
+        })().finally(() => { pending = undefined; });
+        return pending;
+      },
+      async close() { await pending?.catch(() => {}); await build?.dispose(); },
+    };
   }
+  const extra = { compare: extraPage("compare", o.compareBuild), doorway: extraPage("doorway"), repaint: extraPage("repaint") };
   let lastReport = "";
   const rebuildPage = async () => {
     pageBuild ??= await createPageBuild(root);
@@ -481,6 +492,12 @@ export const startServer = async (
     error = error ?? msg;
   }
 
+  if (o.background && error) {
+    await pageBuild?.dispose();
+    await scanStore?.close();
+    throw new Error(error);
+  }
+
   const keeperScript = transformSync(readFileSync(resolve(pageDir, "keeper.ts"), "utf8"), {
     loader: "ts", format: "iife", target: "es2022",
   }).code;
@@ -491,6 +508,21 @@ export const startServer = async (
 
   let boundPort = 0;
   let closed = false;
+  // These editors replace the timeline tab and may spend a long time working locally.
+  // Keep their server alive without advertising an editable timeline to the agent.
+  const editorPage = (file: string): Buffer => {
+    const html = readFileSync(file);
+    if (!o.background) return html;
+    const session = `<script id="review-session">
+      (() => {
+        if (!["http://127.0.0.1:${boundPort}", "http://localhost:${boundPort}"].includes(location.origin)) return;
+        let stream;
+        addEventListener("pageshow", () => { stream ??= new EventSource("/api/events"); });
+        addEventListener("pagehide", () => { stream?.close(); stream = undefined; });
+      })();
+    </script>`;
+    return Buffer.from(html.toString("utf8").replace("</body>", session + "</body>"));
+  };
   const sseClients = new Set<ServerResponse>();
   /** The event streams opened by a page (`/api/events?page=1`); other listeners, such as the MCP server, are not a page. */
   const pageClients = new Set<ServerResponse>();
@@ -511,6 +543,8 @@ export const startServer = async (
     }
   };
 
+  const floorWorker = new AbortController();
+  const estimateFloor = previewFloor(root, floorWorker.signal);
   const renderRunner = createRenderRunner(
     root,
     (renderState) => {
@@ -572,6 +606,54 @@ export const startServer = async (
       return;
     }
 
+    const movie = /^\/studio\/movie\/([a-zA-Z0-9_-]+)$/.exec(pathname);
+    if (movie && (method === "GET" || method === "HEAD")) {
+      const path = finishing.movie(root,movie[1]);
+      if (!path) return sendNotFound(res);
+      return streamFile(req,res,path,{allowRange:true,contentType:"video/mp4"});
+    }
+    if (method === "POST" && pathname.startsWith("/api/studio/")) {
+      const action = pathname.slice("/api/studio/".length);
+      const input = await readBody(req, action === "finish" ? 6*1024*1024 : MAX_PATCH_BYTES);
+      if (!input.ok) return sendJson(res,input.status,{error:input.error});
+      let body;
+      try { body = JSON.parse(input.text); }
+      catch { return sendJson(res,400,{error:"Expected JSON."}); }
+      if (!body || typeof body!=="object" || Array.isArray(body)) return sendJson(res,400,{error:"Expected an object."});
+      try {
+        const data = await studio.run(action,body);
+        return sendJson(res,200,{data});
+      } catch (err) {
+        const {status,issue} = err as {status?:number;issue?:unknown};
+        return sendJson(res,status===409?409:422,{error:oneLineError(err),issue});
+      }
+    }
+    if (method === "GET" && pathname === "/api/preview-floor") {
+      return sendJson(res, 200, await estimateFloor(film));
+    }
+    if (method === "GET" && pathname === "/api/progress") {
+      const progress = await readProgress(root);
+      return sendJson(res, 200, { ...progress, route: walk.status(progress) });
+    }
+    if (method === "POST" && (pathname === "/api/anchor" || pathname === "/api/walk")) {
+      const input = await readBody(req, MAX_PATCH_BYTES);
+      if (!input.ok) return sendJson(res, input.status, { error: input.error });
+      let body: unknown;
+      try { body = JSON.parse(input.text); }
+      catch { return sendJson(res, 400, { error: "Expected a JSON object." }); }
+      try {
+        if (pathname === "/api/anchor") {
+          const progress = await confirmAnchor(root, body);
+          return sendJson(res, 200, { ...progress, route: walk.status(progress) });
+        }
+        await walk.start(body);
+        return sendJson(res, 202, { ok: true });
+      } catch (error) {
+        const code = (error as {status?: number}).status;
+        return sendJson(res, code && [400, 409, 422].includes(code) ? code : 500, { error: oneLineError(error) });
+      }
+    }
+
     if (pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
       await handleApiV1(
         {
@@ -598,17 +680,19 @@ export const startServer = async (
       return;
     }
 
-    if ((method === "GET" || method === "HEAD") && ["/compare", "/compare.js", "/compare.css"].includes(pathname)) {
-      const html = pathname === "/compare", css = pathname === "/compare.css";
+    if ((method === "GET" || method === "HEAD") && /^\/(compare|doorway|repaint)(?:\.js|\.css)?$/.test(pathname)) {
+      const section = pathname.startsWith("/doorway") ? "doorway" : pathname.startsWith("/repaint") ? "repaint" : "compare";
+      const html = pathname === "/" + section, css = pathname.endsWith(".css");
       let body: Uint8Array;
       try {
-        if (css) body = readFileSync(resolve(pageDir, "compare/compare.css"));
-        else if (!o.compareBuild && html && (!existsSync(resolve(root, "src/compareDraw.ts")) ||
+        if (css) body = readFileSync(resolve(pageDir, section, section + ".css"));
+        else if (section === "compare" && !o.compareBuild && html && (!existsSync(resolve(root, "src/compareDraw.ts")) ||
           !existsSync(resolve(root, "src/compare.ts")))) {
           body = Buffer.from("<!doctype html><title>Compare</title><p>This project uses an older engine. Run python tools/engine_sync.py and reopen this page.</p>");
         } else {
-          const built = await comparisonBundle();
-          body = html ? readFileSync(resolve(pageDir, "compare/index.html")) : built.js;
+          const built = await extra[section].bundle();
+          body = !html ? built.js : section === "compare" ? readFileSync(resolve(pageDir, section, "index.html")) :
+            editorPage(resolve(pageDir, section, "index.html"));
         }
       } catch (cause) {
         const message = "Fix the build error and reload the page. " + oneLineError(cause);
@@ -650,6 +734,10 @@ export const startServer = async (
         "x-content-type-options": "nosniff",
       });
       res.end(method === "HEAD" ? undefined : html);
+      // Start alongside the page bundle. The page fetches the shared result
+      // independently, so even a stalled Python startup cannot hold up HTML.
+      if (method === "GET" && new URL(req.url!, "http://localhost").searchParams.get("timeline") === "1")
+        void estimateFloor(film);
       return;
     }
 
@@ -730,6 +818,7 @@ export const startServer = async (
 
     if (method === "GET" && pathname === "/api/state") {
       sendJson(res, 200, {
+        pages: pageClients.size,
         engineKey: film ? film.engineKey : "",
         compileKey: film ? (film.compileKey ?? film.engineKey) : "",
         viewKey: film?.viewKey,
@@ -847,6 +936,9 @@ export const startServer = async (
       }
       savingShape = true;
       try {
+        if (shape !== (film?.track.shape ?? "16:9") && studio.locked()) {
+          return sendJson(res, 409, { error: "Release the camera lock under Cuts before changing the frame shape." });
+        }
         // The user's own step, recorded as /api/v1/edit does: no await from the first record to the last.
         watcher.history.record([BLOCKING_FILE], "outside", outsideLabel);
         writeBlockingShape(root, shape);
@@ -1113,6 +1205,10 @@ export const startServer = async (
         sendJson(res, 409, { error: "Wait for the shape to finish saving before rendering." });
         return;
       }
+      const activity = walk.active() ? "measured walk" : studio.active() ? "Studio edit" : finishing.activity(root);
+      if (activity) {
+        return sendJson(res, 409, { error: `Wait for the ${activity} to finish before rendering.` });
+      }
       startingRenders++;
       let result;
       try {
@@ -1167,7 +1263,21 @@ export const startServer = async (
     sendNotFound(res);
   };
 
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const touch = () => {
+    if (!o.background || closed) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (sseClients.size || savingShape || activeRebuild || walk.active() || studio.active() || finishing.busy(root) || startingRenders || renderRunner.state().status === "running") {
+        touch();
+      } else {
+        o.background?.onIdle();
+      }
+    }, o.background.idleMs ?? 10 * 60_000).unref();
+  };
   const server = createServer((req, res) => {
+    touch();
+    res.once("close", touch);
     void handleRequest(req, res).catch((err) => {
       if (!res.headersSent) {
         sendJson(res, 500, { error: oneLineError(err) });
@@ -1219,6 +1329,7 @@ export const startServer = async (
       if (closed) {
         throw new Error("server is closing");
       }
+      touch();
       const task = (async () => {
         const built = await rebuildPage();
         stagedBundle = built;
@@ -1232,6 +1343,7 @@ export const startServer = async (
       } finally {
         if (activeRebuild === task) {
           activeRebuild = null;
+          touch();
         }
       }
     },
@@ -1291,6 +1403,16 @@ export const startServer = async (
       initialBundleHash: bundle ? bundle.hash : null,
     },
   );
+  const walk = firstWalk(root, {
+    film: () => film,
+    history: watcher.history,
+    refresh: () => watcher.refresh(true),
+    busy: () => Boolean(closed || studio.active() || savingShape || pendingShape !== null || startingRenders || renderRunner.state().status === "running"),
+  });
+  const studio = timelineStudio(root, {
+    film: () => film, history: watcher.history, refresh: () => watcher.refresh(true),
+    busy: () => Boolean(closed || walk.active() || savingShape || pendingShape !== null || startingRenders || renderRunner.state().status === "running"),
+  });
   // Undoing an agent's step puts its request back to draft (spec 6.5). This is the watcher's history: the only one.
   watcher.history.onUndoAgent((requestId) => {
     // A request the user has since deleted has nothing to reopen; the undo still restores the film files.
@@ -1313,6 +1435,7 @@ export const startServer = async (
   keepaliveTimer.unref();
 
   writeState(root, windowState);
+  touch();
 
   if (o.open) {
     openBrowser(url);
@@ -1321,12 +1444,16 @@ export const startServer = async (
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    clearTimeout(idleTimer);
     clearInterval(keepaliveTimer);
     try {
       removeState(root, { pid: windowState.pid, port: windowState.port });
     } catch {
       // A state file that cannot be removed reads as stale to clients (its pid is gone); close still finishes.
     }
+    floorWorker.abort();
+    walk.close();
+    await finishing.close(root).catch(err => console.warn("Could not close Finish.", err));
     watcher.close();
     agentLink.close();
     await renderRunner.close();
@@ -1345,8 +1472,9 @@ export const startServer = async (
     if (activeRebuild) {
       await activeRebuild.catch(() => {});
     }
-    await comparing?.catch(() => {});
-    await compareBuild?.dispose();
+    await extra.compare.close();
+    await extra.doorway.close();
+    await extra.repaint.close();
     if (pageBuild) {
       await pageBuild.dispose();
     }

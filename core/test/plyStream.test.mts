@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { rowIdentity, CHUNK_BYTES, type Repaint } from "../src/repaint.ts";
 import { registerHooks } from "node:module";
 import { after, test, type TestContext } from "node:test";
 import type { TransferableArrayData } from "@sparkjsdev/radix/core";
@@ -726,4 +728,42 @@ test("engine starts scans together, shares one worker and uploads in film order"
       sub.mock.restoreAll();
     }
   });
+});
+
+test("repaint validates every source chunk before decode, maps exact rows and preserves reset", async () => {
+  const hash = (v: Uint8Array | string) => createHash("sha256").update(v).digest("hex");
+  const bytes = ply(standard, 80000);
+  const r: Repaint = {
+    version: 1, id: "bench", mask: "a".repeat(64), binding: "", place: 0, bytes: bytes.length,
+    chunks: [hash(bytes.subarray(0, CHUNK_BYTES)), hash(bytes.subarray(CHUNK_BYTES))], vertices: 80000,
+    rows: [2, 79999], paint: { color: "#1180de", strength: 95, highlights: 70, brightness: 0 },
+  };
+  r.binding = hash(rowIdentity(r));
+  const read = async (repaint?: Repaint, input = bytes) =>
+    (await decodePlyStream(chunks(input, 31007), { repaint })).toTransferable();
+  const original = await read();
+  const painted = await read(r);
+  assert.notDeepEqual(painted, original);
+  assert.deepEqual(await read({ ...r, paint: { ...r.paint, strength: 0 } }), original);
+  assert.deepEqual(await read(), original);
+  const { Splats } = await import("@sparkjsdev/radix/core");
+  const before = Splats.decoder(Splats.get(await decodePlyStream(chunks(bytes,1223))).bundle);
+  const after = Splats.decoder(Splats.get(await decodePlyStream(chunks(bytes,4823),{repaint:r})).bundle);
+  const a = Splats.makeExtSplat(), b = Splats.makeExtSplat();
+  const changed = [];
+  for (let i=0;i<r.vertices;i++) {
+    before(i,a); after(i,b);
+    if (a.rgb.r !== b.rgb.r || a.rgb.g !== b.rgb.g || a.rgb.b !== b.rgb.b) changed.push(i);
+    assert.equal(a.opacity,b.opacity);
+    assert.equal(a.center.x,b.center.x);
+  }
+  assert.deepEqual(changed,r.rows);
+  const stale = bytes.slice();
+  stale[30000] ^= 1;
+  await assert.rejects(read(r, stale), /source changed/);
+  await assert.rejects(read(r, bytes.subarray(0, bytes.length-1)), /source changed/);
+  await assert.rejects(read(r, new Uint8Array(bytes.length+1)), /source changed/);
+  await assert.rejects(read({ ...r, rows: [2, 3] }), /source changed/);
+  await assert.rejects(read({ ...r, rows: [2, 2] }), /row order/);
+  await assert.rejects(read({ ...r, rows: [79999, 80000] }), /row order/);
 });

@@ -16,7 +16,10 @@ sys.stdout.reconfigure(encoding=encoding, errors="strict")
 sys.path.insert(0, tools)
 import ff, prio
 ff.ROOT = str(Path.cwd())
-ff.run = lambda *args, **kwargs: None
+def log_stage(cmd, stage, **kwargs):
+    if stage == "hf-build":
+        Path("builder.txt").write_text("\\n".join(map(str, cmd)), encoding="utf8")
+ff.run = log_stage
 ff.node_cli = lambda *args: ["fake"]
 
 def failed(cmd, *, stdout, **kwargs):
@@ -33,7 +36,7 @@ runpy.run_path(script, run_name="__main__")
 
 
 class RenderOutputTest(unittest.TestCase):
-    def launch(self, script, data, *args, encoding="cp1252", status=37):
+    def launch(self, script, data, *args, encoding="cp1252", status=37, refused=False):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "child.log").write_bytes(data)
             Path(folder, "track.json").write_text('{"frameCount": 1}', encoding="utf-8")
@@ -41,8 +44,39 @@ class RenderOutputTest(unittest.TestCase):
                                      ROOT / "adapters" / script, *args], cwd=folder, capture_output=True, timeout=10)
             self.assertNotIn(b"Traceback", result.stderr, result.stderr)
             if script.endswith("hf_render.py"):
+                if refused:
+                    self.assertFalse(Path(folder, "builder.txt").exists())
+                    return result
+                result.builder = Path(folder, "builder.txt").read_text(encoding="utf8").splitlines()
                 self.assertEqual(Path(folder, "tools/out/hf_render.log").read_bytes(), data)
             return result
+
+    def test_slow_job_cleanup_after_success(self):
+        code = """
+import sys
+from unittest.mock import Mock
+sys.path.insert(0, sys.argv[1])
+import render_process as r
+r.kernel = Mock()
+r.kernel.WaitForSingleObject.return_value = 258
+job = Mock(returncode=0)
+job._members.return_value = [1]
+r._WindowsRender._drain(job)
+job._close_job.assert_called_once()
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", code, ROOT / "core/tools"],
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Warning", result.stderr)
+
+    def test_hyperframes_scan_workers(self):
+        args = ("hyperframes/tools/hf_render.py", b"dummy", "--track", "track.json", "--out", "movie.mp4")
+        self.assertNotIn("--scan-workers", self.launch(*args).builder)
+        for count in ("1", "4", "8"):
+            stage = self.launch(*args, "--scan-workers", count).builder
+            self.assertEqual(stage[stage.index("--scan-workers") + 1], count)
+        for count in ("0", "9", "1.5"):
+            self.assertIn(b"--scan-workers", self.launch(*args, "--scan-workers", count, refused=True).stderr)
 
     def test_hyperframes_failure(self):
         for encoding in ("cp1252", "ascii", "utf-8"):

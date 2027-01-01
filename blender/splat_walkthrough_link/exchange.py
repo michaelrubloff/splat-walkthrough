@@ -1,7 +1,7 @@
 """The exchange file in plain Python: reading, axes, strips, and the numbers a person changed.
 
-Standard library only, Python 3.11, and no `bpy`, so it is tested without Blender. There is no add-on yet: this folder
-has no manifest and nothing to install. `node review/review.mts exchange export` writes the file, and `exchange import`
+Standard library only, Python 3.11, and no `bpy`, so it is tested without Blender.
+`node review/review.mts exchange export` writes the file, and `exchange import`
 takes back what `apply_moves` returns.
 
 The film's world is right-handed with +Y up; Blender's has +Z up. Both cameras look down their own -Z with +Y up, so
@@ -140,7 +140,7 @@ def _check_field(i, f):
         _need(f.get(key) is None or _is_number(f[key]), f"Field {i} has a {key} that is not a number.")
 
 
-def save(doc, path):
+def save(doc, path, *, replace=True):
     """Check and write the file through a temporary file beside it."""
     check(doc)
     path = os.path.abspath(path)
@@ -149,7 +149,12 @@ def save(doc, path):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(temp, path)
+        if replace:
+            os.replace(temp, path)
+        else:
+            # Publish the complete file only if its name is still free.
+            os.link(temp, path)
+            os.unlink(temp)
     except BaseException:
         os.unlink(temp)
         raise

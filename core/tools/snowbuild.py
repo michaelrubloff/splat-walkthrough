@@ -879,11 +879,16 @@ def _sides(g, grid, res, keep, top, tone, op, zone=None):
                      alpha[row], np.clip(y - base[row], 0, .6))
 
 
-def floor_splats(g, sf, light, seed=2):
+def floor_splats(g, sf, light, seed=2, relief=0):
     rng = np.random.default_rng(seed)
     top = sf.ground + sf.depth
     normal = _normals(top, RES, .7)
     shade = light * _slope(normal) * _hollow(top, RES, 5, .4)
+    if relief:
+        # Occlusion beside a step, strongest on the low side and fading across 15 cm.
+        # Work on light alone, keeping the approved depth, thresholds and coverage.
+        step = ndimage.maximum_filter(top, 7, mode="nearest") - top
+        shade *= 1 - .32 * relief * smooth((step - .035) / .11)
 
     def lay(x0, z0, res, mask, heights, normals, tone, op, wide, thin):
         jitter = rng.uniform(-.3 * res, .3 * res, (2, *mask.shape))
@@ -936,6 +941,9 @@ def floor_splats(g, sf, light, seed=2):
     rut = blur(f.tire, .035, FINE)
     change += (1 - change) * .38 * smooth(rut * 3)
     tone = sample(g, shade, X, Z) * change * (1 - .24 * f.tire)
+    if relief:
+        compressed = np.clip((f.flat - (f.top - f.ground)) / .09, 0, 1)
+        tone *= 1 - relief * f.tire * (.20 + .32 * compressed)
     op = sample(g, op, X, Z)
     keep = f.keep & (op > .05)
     fine = lay(f.x0, f.z0, FINE, keep, f.top, normal, tone, op, .013, .004)
@@ -1420,7 +1428,7 @@ def build(args):
         print(f"warning: snow under cover is only {args.depth * under * 100:.0f} cm deep. The scan shows through snow "
               f"thinner than {HIDES * 100:.0f} cm.", file=sys.stderr)
     light = daylight(g)
-    floor = floor_splats(g, sf, light)
+    floor = floor_splats(g, sf, light, relief=args.relief)
     top = caps(s, g, c, light, args.depth, args.under, sf.fragments)
     snow = merge(floor, top)
     snow.rgb = np.minimum(snow.rgb, white_of(ROOT))
@@ -1458,7 +1466,7 @@ def build(args):
         blockedM2=area(blocked & (g.dist < args.range)), filledM2=area(g.filled), prints=sf.pressed,
         scan=dict(size=key["size"], digest=key["digest"]),
         options=dict(depth=args.depth, under=args.under, automatic=args.under is None, range=args.range,
-                     prints=args.prints, tires=args.tires, full=args.full, dry=args.dry),
+                     prints=args.prints, tires=args.tires, full=args.full, dry=args.dry, relief=args.relief),
         seconds=round(time.monotonic() - began, 1), peakBytes=peak_memory())
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as f:
@@ -1481,6 +1489,7 @@ def main():
     parser.add_argument("--range", type=number(3, 60), default=25., help="meters to each side of the walk")
     parser.add_argument("--install", action="store_true", help="link public/snow.ply and add it to src/scene.json")
     parser.add_argument("--prints", choices=("side", "none"), default="side")
+    parser.add_argument("--relief", type=number(0, 1), default=0, help="experimental curb and tire shading, 0 to 1")
     parser.add_argument("--tires", type=track, action="append", default=[], metavar="U0,V0:U1,V1")
     parser.add_argument("--out", type=Path, default=ROOT / "tools/out/snow")
     parser.add_argument("--limit", type=number(1, 10_000_000, int), default=1_500_000, help="most splats to write")

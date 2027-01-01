@@ -19,7 +19,7 @@ import {
   type Vec3Mut,
   type Vec3Tuple,
 } from "./portalMath.ts";
-import { fxWindow, type FxDef, type FxItem } from "./track.ts";
+import { fxWindow, MAX_NIGHT_PICKS, type FxDef, type FxItem } from "./track.ts";
 
 export { PORTAL_HASH as FX_HASH, portalHash as fxHash, portalSmooth as fxSmooth, portalSmoothstep as fxSmoothstep };
 export type { Vec3Mut, Vec3Tuple };
@@ -266,6 +266,13 @@ export const fxUnitColor = (c: readonly number[]): [number, number, number] => {
   const m = Math.max(c[0], c[1], c[2], 1e-3);
   return [c[0] / m, c[1] / m, c[2] / m];
 };
+
+/** Shader comparisons read the original color. Higher gains win exact ties, then authored order. */
+export function nightLights(it: FxItemOf<"night">) {
+  if (!it.morePicks?.length) return it.pick ? [it.pick] : [];
+  if (!it.pick || it.morePicks.length >= MAX_NIGHT_PICKS) throw new Error("Invalid night light list in the track");
+  return [it.pick, ...it.morePicks].sort((a, b) => b.gain - a.gain);
+}
 
 const smooth64 = (x: number): number => {
   const c = Math.min(1, Math.max(0, x));
@@ -561,13 +568,40 @@ void fxScanSplat(
 `.trim();
 };
 
-/**
- * GLSL functions for night: capture darkening/color-pick (`fxNightSplat`, does not move `pos`) and procedural star
- * dome (`fxNightStarSplat`, places stars around `cam`). Requires `fxCommonGlsl()`.
- */
-export const fxNightGlsl = (): string => {
+/** Preserve the original call and literal precision for films with at most one light. */
+export function fxNightCall(it: FxItemOf<"night">, key: number, time = "t") {
+  if (!it.morePicks?.length) {
+    const f = (x: number) => (Number.isInteger(x) ? x.toFixed(1) : x.toPrecision(9));
+    const v3 = (p: readonly number[]) => `vec3(${f(p[0])}, ${f(p[1])}, ${f(p[2])})`;
+    const p = it.pick;
+    const unitRgb = p ? fxUnitColor(p.rgb) : [0, 0, 0];
+    const unitLit = p ? fxUnitColor(p.lit) : [0, 0, 0];
+    const hasNorm = !!(p && p.normal);
+    return `fxNightSplat(${time}, ${f(it.t0)}, ${f(it.fall)}, ${f(it.tDawn)}, ${f(it.rise)}, ${p ? "true" : "false"}, ${v3(unitRgb)}, ${f(p?.tol ?? 0)}, ${f(p?.minY ?? 0)}, ${v3(p?.at ?? [0, 0, 0])}, ${hasNorm ? "true" : "false"}, ${v3(p?.normal ?? [0, 0, 0])}, ${f(p?.half ?? 0)}, ${f(p?.radius ?? 0)}, ${v3(unitLit)}, ${f(p?.gain ?? 0)}, ${f(p?.reach ?? 1)}, ${f(key)}, pos, rgba);`;
+  }
+  // A separate scope keeps consecutive lists independent.
+  const f = glFloat, v = glVec3;
+  const calls = nightLights(it).map(p =>
+    `fxNightPick(${time}, pos, rgba.rgb, ${v(fxUnitColor(p.rgb))}, ${f(p.tol)}, ${f(p.minY)}, ${v(p.at)}, ` +
+    `${!!p.normal}, ${v(p.normal ?? [0, 0, 0])}, ${f(p.half)}, ${f(p.radius ?? 0)}, ${v(fxUnitColor(p.lit))}, ` +
+    `${f(p.gain)}, ${f(p.reach)}, ${f(key)}, nightWeight, nightSpill, nightMatch, nightLit);`);
+  return `{
+    float nightWeight = fxSmooth((${time} - (${f(it.t0)})) / ${f(it.fall)}) * (1.0 - fxSmooth((${time} - (${f(it.tDawn)})) / ${f(it.rise)}));
+    if (nightWeight > 0.0) {
+      vec3 nightSpill = vec3(0.0);
+      float nightMatch = 0.0;
+      vec3 nightLit = vec3(0.0);
+      ${calls.join("\n      ")}
+      fxNightSplat(nightWeight, nightSpill, nightMatch, nightLit, rgba);
+    }
+  }`;
+}
+
+/** Emit only the overloads used by the film. The standalone math library includes both. */
+export const fxNightGlsl = (items?: readonly FxItem[]): string => {
   const N = FX_NIGHT;
-  return /* glsl */ `
+  const nights = items?.filter(it => it.kind === "night");
+  const single = /* glsl */ `
 void fxNightSplat(
   float t,
   float t0,
@@ -613,6 +647,36 @@ void fxNightSplat(
     rgba.rgb = mix(mix(base, min(dark, vec3(1.0)), n), mix(base, lit, n), match);
   }
 }
+`.trim();
+  const multiple = /* glsl */ `
+void fxNightPick(
+  float t, vec3 pos, vec3 base, vec3 pickUnitRgb, float pickTol, float pickMinY, vec3 pickAt,
+  bool hasPickNormal, vec3 pickNormal, float pickHalf, float pickRadius,
+  vec3 pickUnitLit, float pickGain, float pickReach, float glowKey, float n,
+  inout vec3 spill, inout float best, inout vec3 lit
+) {
+  float mx = max(base.r, max(base.g, base.b));
+  float match = (1.0 - smoothstep(${glFloat(N.pickTolInner)} * pickTol, pickTol, length(base / max(mx, 0.001) - pickUnitRgb)))
+    * step(${glFloat(N.pickMinMax)}, mx) * step(pickMinY, pos.y);
+  if (hasPickNormal) match *= step(abs(dot(pos - pickAt, pickNormal)), pickHalf);
+  float dS = length(pos - pickAt);
+  if (pickRadius > 0.0) match *= step(dS, pickRadius);
+  spill = max(spill, n * ${glFloat(N.pickSpillStrength)} / (1.0 + pow(dS / pickReach, 2.0)) * pickUnitLit);
+  if (match > best) {
+    float flick = ${glFloat(N.pickFlickBase)} + ${glFloat(N.pickFlickAmp)} * sin(t * ${glFloat(N.pickFlickFreq1)} + pos.x * ${glFloat(N.pickFlickPosX)}) * sin(t * ${glFloat(N.pickFlickFreq2)});
+    lit = fxLit(pickUnitLit, pickGain * flick, glowKey);
+    best = match;
+  }
+}
+void fxNightSplat(float n, vec3 spill, float match, vec3 lit, inout vec4 rgba) {
+  vec3 base = rgba.rgb;
+  float lum = min(fxLum(base), 1.0);
+  vec3 dark = vec3(lum) * ${glVec3(N.darkLumTint)} + min(base, vec3(1.0)) * ${glVec3(N.darkBaseTint)};
+  dark += spill * (${glFloat(N.pickSpillLumBase)} + lum);
+  rgba.rgb = mix(mix(base, min(dark, vec3(1.0)), n), mix(base, lit, n), match);
+}
+`.trim();
+  const stars = /* glsl */ `
 void fxNightStarSplat(
   int i,
   float t,
@@ -639,6 +703,11 @@ void fxNightStarSplat(
   outRgba = vec4(mix(col, fxLit(col, ${glFloat(N.starsBigGain)}, glowKey), big) * tw, n);
 }
 `.trim();
+  return [
+    (!nights || nights.some(it => !it.morePicks?.length)) && single,
+    (!nights || nights.some(it => it.morePicks?.length)) && multiple,
+    stars,
+  ].filter(Boolean).join("\n");
 };
 
 const STAR_FALL_DELAY = f32(FX_NIGHT.starsFallDelay);

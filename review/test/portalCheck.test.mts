@@ -52,6 +52,15 @@ test("a check that never ends is stopped at the bound; it and a crash could not 
   }
 });
 
+test("an offline starter can run its portal check with Review's Three", T, async () => {
+  const dir = project('import { Vector3 } from "three"; if (new Vector3().length() !== 0) process.exit(1);');
+  try {
+    assert.deepEqual(await runPortalCheck(dir, WAIT_MS), { ok: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("only an edit of a portal clock starts the check", () => {
   const portal = { list: "PORTAL_KEYS", index: 0 } as const;
   const effect = { list: "EFFECTS", index: 0 } as const;

@@ -10,15 +10,122 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
-- Fit a look to a reference picture with `python -I tools/reflook.py <picture> --still <png> --id <id>`.
-  Use `--base` to keep an existing night or snow look. Use `--refine` with matched renders to correct the grade
-  up to twice. Photos stay local and out of the film `[ref-look]`.
-- The new `grade` effect adjusts brightness, color strength and tint in shadows, midtones and highlights.
-  Fitted paint, metal and reflections follow the grade. Lamps and screens in fitted graphics keep their emitted light.
+**After updating.** Existing films keep their own code. To update a project, run
+`python -I tools/engine_sync.py <project>` and then `python -I tools/deps.py install <project>` from the
+skill folder. Use `--dry-run` on the first command to check which files it would replace. Save a copy
+of `src/Brand.tsx` first if you customized it. If the project has earlier capture records for a PLY
+over 8 MiB, run `python -I tools/capture.py check` and then
+`python -I tools/capture.py pairs` in the project. The check now reads the whole file and keeps the
+recorded placement.
+
+**Not tested on macOS or Linux.** This work has run only on Windows.
+
+**Start on the timeline**
+
+- On the first walkthrough prompt the assistant now opens [Review](review/README.md#start-on-the-timeline)
+  before the survey. You can scrub the example route and pin notes while the assistant checks the scan.
+  Say “survey first” for the earlier order or “no browser” to skip the window. For scripts, omit
+  `--timeline` from `tools/new_scan.py`.
+- For projects created with `--timeline` that still have the starter scene, the timeline tab tries to find the floor and
+  turn the preview upright. It checks all six axis directions and can use one of several levels
+  or a nearby patch of sloping ground. Editing the walk or linking a sky keeps the provisional notice, with the
+  picture badge and speeds hidden. You can scrub and pin frame notes while you wait for the survey.
+  Reloading retries a failed estimate. The estimate leaves the project's calibration alone.
+  Old notes still jump to their frames, with spot markers hidden in the provisional view.
+  The assistant receives the image with a provisional label on stills from this view.
+  Once the survey changes the scene, the usual controls return. Older projects and projects
+  created without `--timeline` keep the picture badge, speeds, glide figures and spot picking
+  even when reopened on the timeline with the original scene and walk.
+- Render shows a neutral memory estimate while calibration is unconfirmed. Preview failures
+  use the warning color even on a measured walk. A ready walk shows in green again.
+- If the device stops while opening at 4K, Review retries at 1080p. If the device stops on the
+  final attempt or while viewing, Review hides the last picture and tells you to reload the page.
+- You can reopen an existing walk with `node review/review.mts timeline <project>`. If the browser stays
+  closed, open the printed link. The assistant can continue the survey without the window.
+- In the Review brief you can check which views have been inspected, mark where to stand and confirm
+  what to look at. After the survey, **Plan walk** measures a route through one room on one level.
+  Plan walk respects your chosen lens height and gives the range for an out-of-bounds height.
+  If the floor steps up or down, it explains that the assistant can lay out the route by hand.
+  When no draft passes, Review lists the three most common reasons and counts the others.
+  The details show why each candidate failed.
+- In Review you can attach a direction to a frame, loop or point in the scan, save it as a draft and
+  send it to a connected assistant. You can compare the result with the original frame in the same tab.
+
+**Timeline Studio**
+
+- On a measured walk through one room on one level, open [Studio](review/README.md#timeline-studio)
+  to move a stop on the map, aim the camera and change the pace. Check the measured path before accepting it.
+- Short map drags keep the current frame. When moving a stop leaves too little time for the
+  camera to settle, Studio can offer a checked hold adjustment just as it does for a change of aim.
+- In **Cuts** you can save versions, protect the camera over a frame range and compare two endings.
+  **Direct** understands a limited set of requests for changes to timing, gaze and warmth.
+- In **Finish** you can rebuild focus, meter exposure and save framing for each shape. Render a range
+  or a full draft and check the decoded file. Keep the drawing tab open until it finishes.
+- Studio keeps typed Route values and unsaved framing through refreshes. If another tab changes the
+  same framing, Finish shows the saved values after a conflict. Unlock the camera before saving a new
+  project shape. A lost graphics device stops a draft even on the last frame. Finish keeps the
+  failure message visible. If Finish cannot save the record of a completed draft or exposure
+  measurement, it explains why and gives the file location for a finished movie. The list
+  shows the finished result with “record unsaved” for the rest of the Review session.
+  Repeating the same draft in that session reuses the verified movie.
+
+**Looks and objects**
+
+- You can match a reference picture with `python -I tools/reflook.py <picture> --still <png> --id <id>`.
+  Use `--base` to keep an existing look and `--refine` with matched frames to correct the grade up to twice.
+- In `src/blocking.ts` you can use the `grade` effect to adjust shadows, midtones and highlights separately.
+  The two Radix adapters draw the grade and `tools/save_splat.py` can save it into a scan. Fitted paint,
+  metal and reflections follow the grade. Lamps and screens in fitted graphics keep their emitted light.
   A grade after a night effect can dim lamps picked by that effect.
-  Remotion and HyperFrames draw it, and `save_splat.py` can save it into a scan. PlayCanvas cannot draw it.
-- A night pick can limit the glowing surface to a sphere around `pick.at`. Set `pick.radius` in meters
-  to isolate one lamp from matching lights and nearby tiles. Existing picks keep their original selection.
+- In a night cue in `src/blocking.ts` you can limit one lamp with `pick.radius` in meters or fade up to
+  eight lights together with `picks`. Where selections overlap, the strongest light wins.
+  A single pick still defaults to red. A grade followed by night keeps fitted paint channels at or above zero.
+- Run [`review/scripts/look-sheet.mts`](review/README.md#one-window-for-several-looks) to compare saved
+  looks at the same frames and check that switching back gives the same pictures. The [tutorial](tutorial/README.md)
+  now shows how to compare snow and night on one walk.
+- On a single-place Radix walk you can try [sheltered snow and deeper tire tracks](review/WEATHER.md)
+  in Review. Comparing sheltered snow requires a loaded air map. Rain, wet surfaces and directional warmth require WebGPU depth.
+- In [Repaint](review/REPAINT.md) you can test a color from several survey angles, protect details such
+  as signs and rails, and save a moving-camera look for one measured object without changing the scan.
+- In `GFX` in `src/gfxItems.ts` you can set `darkWear: true` to make grime and rust more visible on dark
+  fitted signs, labels, blades, pylons and boards.
+
+**Survey and camera work**
+
+- The [survey guide](stages/1-survey.md) covers Z-up scans, wall seeds and when to record
+  inspections. Leveling a Z-up scan keeps the plan stable across repeated fits.
+- You can export a [private inspection](core/TOOLS.md#inspect-a-selection) with `tools/inspection.py`
+  to check an object's dimensions and bounds from several views. The report omits capture photographs.
+- In an aligned single-place project, `tools/captureviews.py tracks` and `tools/captureviews.py sheet`
+  let you compare camera views with local photos. Check alignment and permissions before using a photo.
+- In [Doorway](guide-portals.md#doorway-in-review) you can preview a ring and landing on a two-place
+  Radix walk and export a preset. For a compatible surveyed glide, `review/scripts/doorway.mts` can build
+  a separate draft with fresh focus. Glass and Ripple are preview only. Saving a preset keeps entries
+  from other tabs and skips unreadable entries without deleting them.
+- With the [3D companion](blender/README.md) you can open a camera path from
+  `node review/review.mts exchange export <project>` and return edits for a dry run. Load the scan separately.
+
+**Rendering and checks**
+
+- Only when `src/scene.json` still has a TODO does **Render** warn that the calibration is unconfirmed and
+  sizes and speeds in the film may be wrong. You can still start the render.
+- Review's **Render** and Studio's **Finish** now show the free graphics memory and the estimated need
+  when memory looks low. The job starts with a warning. A busy reservation or an unmet
+  `SPLAT_GPU_MIN_FREE_MIB` limit still stops the job. An empty limit uses the automatic estimate.
+  A required minimum above the card's capacity stops the wait immediately.
+- Walk planning ignores invalid point coordinates and accepts requested durations up to 120 seconds.
+  Preflight and the camera check use the chosen walking lens height. Without a chosen height,
+  the `--no-node` check still accepts a nominal walking lens height of 1.60 m or higher.
+- You can try parallel scan loading with `node scripts/hf-build.mts --scan-workers 4`. The readers are
+  shared across places. Omit the option to keep the existing loader.
+- You can check for a reduced preview scan with `tools/preflight.py` before rendering. Both preflight
+  and Review refuse a marked preview copy for a film render.
+- In Review you can preview arrows whose `"kind"` key is quoted in `src/gfxItems.ts`. Review now
+  includes the camera motion those arrows need.
+- On Windows you can use `node review/review.mts pack` from a drive alias that points to the same
+  project directory. You can also interrupt `tools/gfxstills.py` and have it stop its child processes.
+- You can run `tools/parity.py run --offline` with matching local packages and a local browser.
+  An incomplete comparison now reports the missing frames and exits with status 2.
 
 ## 1.4.0 (weather and snow built into the scan, objects, a clip factory, and a first tutorial)
 

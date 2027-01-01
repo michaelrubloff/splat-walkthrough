@@ -252,6 +252,7 @@ function makeWeather(e: Engine) {
   const eye = uniform(new THREE.Vector3()), wind = uniform(new THREE.Vector3());
   const roadWeight = uniform(0), amount = uniform(0), reach = uniform(1), low = uniform(0), scale = uniform(1), halo = uniform(0);
   const open = uniform(new THREE.Vector3()), covered = uniform(new THREE.Vector3());
+  const rain = uniform(0), wet = uniform(0), sun = uniform(0), time = uniform(0);
   const rayAtPixel = () => rotation.mul(vec4(inverse.mul(clipPoint()).xyz, 0)).xyz.normalize().toVar();
   const depthAt = (uv: Pair) => {
     const m = texture(depth, uv).level(float(0)).toVar();
@@ -388,7 +389,36 @@ function makeWeather(e: Engine) {
     const lod = blurLodNode(fog(distance).negate().exp().oneMinus(), softest);
     const soft = picture(lod);
     const scanColor = mix(c.rgb, soft.rgb.mul(c.a.div(soft.a.max(1e-5))), edge.select(0, place));
-    return vec4(composeNode(scanColor, c.a, bg, local.rgb, below, roadWeight, airLight.a, airLight.rgb, halo.mul(local.a)), 1);
+    const rgb = composeNode(scanColor, c.a, bg, local.rgb, below, roadWeight, airLight.a, airLight.rgb, halo.mul(local.a)).toVar();
+    // Optional depth treatments. Keep rain fragments in front of the measured
+    // surface, wet only the floor band and attenuate low sunlight under cover.
+    If(wet.add(sun).greaterThan(0), () => {
+      const p = eye.add(ray.mul(distance.min(200))).toVar();
+      const terrain = field(p);
+      const skyShare = openNode(terrain.g, terrain.a, p.y);
+      const floor = smoothstep(.06, .32, p.y.sub(terrain.r).abs()).oneMinus().mul(below).mul(place);
+      const sheen = ray.y.abs().oneMinus().clamp().pow(4);
+      const ripple = noise(vec3(p.x.mul(7), p.z.mul(16), time.mul(1.8))).mul(.18).add(.82);
+      const glazed = rgb.mul(.72).add(encode(local.rgb).mul(sheen).mul(ripple).mul(.48));
+      rgb.assign(mix(rgb, glazed, floor.mul(wet).mul(skyShare)));
+      const facing = ray.x.mul(.8685).add(ray.y.mul(.1597)).sub(ray.z.mul(.4692)).max(0);
+      const shaft = facing.pow(10).mul(.32).add(.06).mul(distance.div(20).clamp().mul(place).add(place.oneMinus()));
+      rgb.addAssign(vec3(1, .58, .24).mul(shaft).mul(sun).mul(skyShare));
+    });
+    If(rain.greaterThan(0), () => {
+      // Three projected curtains at distinct distances. Only a traversed, open
+      // portion contributes. Animate vertical streaks in world space for exact seeks.
+      for (const d of [1.7, 4.6, 9.2]) {
+        const drop = eye.add(ray.mul(d)).toVar();
+        const sky = field(drop);
+        const above = openNode(sky.g, sky.a, drop.y);
+        const through = smoothstep(d-.2, d+.2, distance).mul(place).add(place.oneMinus());
+        const streak = noise(drop.add(vec3(0, time.mul(8), 0)).mul(vec3(125, 6, 125)));
+        const mask = smoothstep(.68, .96, streak).mul(through).mul(above).mul(rain);
+        rgb.addAssign(vec3(.22, .25, .28).mul(mask));
+      }
+    });
+    return vec4(rgb, 1);
   })());
   const quads = [volume, composite];
   return {
@@ -407,6 +437,10 @@ function makeWeather(e: Engine) {
       low.value = w.low * w.weight;
       scale.value = scaleHeight(w);
       halo.value = w.halo;
+      rain.value = (w.rain ?? 0)*w.weight;
+      wet.value = (w.wet ?? 0)*w.weight;
+      sun.value = (w.sun ?? 0)*w.weight;
+      time.value = w.t;
       open.value.fromArray(w.color ?? map.airOpen);
       covered.value.fromArray(w.color ?? map.airCovered);
       inverse.value.copy(e.refCam.projectionMatrixInverse);

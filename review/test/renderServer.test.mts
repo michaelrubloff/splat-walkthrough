@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { promisify } from "node:util";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,7 +13,14 @@ import type { FilmDoc } from "../src/film-types.ts";
 import { loadRenderHistory } from "../src/renderPlan.mts";
 import { killProcessTree, spawnRevealCommand } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderPlan, RenderState } from "../src/render-types.ts";
-import { SLOW, WAIT_MS, eventually, serve, stubPageBuild } from "./helpers.mts";
+import { createRenderView } from "../src/page/renderView.ts";
+import { starter as example } from "./exampleRoute.mts";
+import { pageFunctions } from "./pageFunctions.mts";
+import { filmForLaunch, previewPlacement, previewPose } from "../src/page/earlyTimeline.ts";
+import { progressLine } from "../src/page/progress.ts";
+import { isStarterScene, previewFloor } from "../src/progress.mts";
+import { renderPython } from "../src/renderPython.mts";
+import { RADIX_FIXTURE, SLOW, WAIT_MS, eventually, missingPython, removeTempProject, serve, stubPageBuild, tempProject } from "./helpers.mts";
 
 const TEST_TIMEOUT = SLOW;
 
@@ -1241,3 +1249,298 @@ test("look plan and POST select the same command and reject unknown looks", TEST
   assert.equal((await post("blue")).status, 202);
   assert.deepEqual(args, plan.choices[1].command!.args);
 });
+
+test("a failed estimate is retried and closing Review stops its replacement", TEST_TIMEOUT, async t => {
+  const missing = missingPython(renderPython(import.meta.dirname, process.platform), "numpy");
+  if (missing) return t.skip(missing);
+  const { dir } = makeMinimalProject();
+  const file = join(dir, "review/out/film.json");
+  const film = JSON.parse(readFileSync(file, "utf8"));
+  Object.assign(film, example);
+  film.scanStamps = { "scene.ply": "invalid" };
+  film.sourceVersions = { "src/scene.json": "version" };
+  writeFileSync(file, JSON.stringify(film));
+  const server = await serve(t, { projectDir: dir, open: false, pageBuild: stubPageBuild(),
+    exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
+  }, () => removeTempProject(resolve(dir, "..")));
+  const children: ChildProcess[] = [];
+  const started = (message: unknown) => {
+    const child = (message as { process: ChildProcess }).process;
+    child.once("spawn", () => {
+      if (!child.spawnargs.some(arg => arg.endsWith("preview_floor.py"))) return;
+      children.push(child);
+      if (children.length === 2) void server.close();
+    });
+  };
+  subscribe("child_process", started);
+  t.after(() => { unsubscribe("child_process", started); });
+  await fetchT(server.url + "/app");
+  assert.equal(children.length, 0);
+  // The fixture has an incomplete PLY. A decline must be diagnosable and retryable.
+  assert.deepEqual(await (await fetchT(server.url + "/api/preview-floor")).json(), { reason: "invalid_scan" });
+  assert.equal(children.length, 1);
+  await fetchT(server.url + "/app?timeline=1");
+  await server.close();
+  assert.equal(children.length, 2);
+  assert.equal(children[1].killed, true);
+});
+
+// Exercise the real panel and HTTP routes. Only the drawing process, machine
+// readings, browser elements and clock are stand-ins.
+for (const kind of ["starter", "starter with sky", "legacy", "survey-first", "TODO remark", "rounded axes", "missing floor", "surveyed"]) {
+  test(`Render plans and starts with a ${kind} scene`, TEST_TIMEOUT, async t => {
+    const starter = kind.startsWith("starter"), surveyed = kind === "surveyed";
+    const generated = starter || kind === "legacy" || kind === "survey-first";
+    const todo = generated || kind === "TODO remark";
+    const parent = mkdtempSync(join(tmpdir(), "review-calibration-"));
+    const root = join(parent, "room");
+    const scene = join(root, "src/scene.json");
+    const blocking = join(root, "src/blocking.ts");
+    const origin = join(root, ".forked_from");
+    const marked = () => readFileSync(origin, "utf8").split(/\r?\n/).includes("timeline: 1");
+    const scan = join(parent, "scan.ply");
+    try {
+      if (generated) {
+        const python = renderPython(parent, process.platform);
+        const missing = missingPython(python);
+        if (missing) {
+          removeTempProject(parent);
+          return t.skip(missing);
+        }
+        copyFileSync(join(RADIX_FIXTURE, "public/scene.ply"), scan);
+        // Run the real setup, replacing just the browser handoff.
+        execFileSync(python, [
+          "-I", "-B", "-X", "utf8", "-c",
+          "import sys; sys.path.insert(0, sys.argv.pop(1)); import new_scan; new_scan.open_timeline = lambda *_: None; new_scan.main()",
+          resolve(import.meta.dirname, "../../tools"), ...(kind === "survey-first" ? [] : ["--timeline"]),
+          "--name", "room", "--scan", scan, "--brief", "Walk across the room",
+        ], { timeout: 30000, windowsHide: true });
+        assert.equal(marked(), kind !== "survey-first");
+      } else {
+        tempProject(RADIX_FIXTURE, { into: parent, name: "room" });
+      }
+      // A new project's .forked_from can select a different Python. Every
+      // uncalibrated case runs walk_edit.py, which imports first_walk.py.
+      const python = renderPython(root, process.platform);
+      const missing = !surveyed && missingPython(python, "numpy", "scipy");
+      if (missing) {
+        removeTempProject(parent);
+        return t.skip(missing);
+      }
+      if (generated) {
+        if (kind === "legacy") {
+          writeFileSync(origin, readFileSync(origin, "utf8").replace("timeline: 1\n", ""));
+          writeFileSync(blocking, readFileSync(blocking, "utf8").replace("EFFECTS: FxCue[] = []",
+            'EFFECTS: FxCue[] = [{ kind: "fog", at: 1, grow: 4, reach: 25 }]'));
+          const gfx = join(root, "src/gfxItems.ts");
+          writeFileSync(gfx, readFileSync(gfx, "utf8").replace("// gfx-add:",
+            '{ kind: "title", name: "hall", t0: 0, at: {u:2,v:0}, faceToward:{u:0,v:0}, cap:1, base:1, lines:["Hall"] },\n    // gfx-add:'));
+          assert.equal(marked(), false);
+        }
+        if (kind === "survey-first") {
+          execFileSync(python, ["-I", "-B", resolve(import.meta.dirname, "../../tools/engine_sync.py"), root],
+            { windowsHide: true, timeout: 30000 });
+          assert.equal(marked(), false);
+        }
+        if (kind === "starter with sky" || kind === "survey-first") {
+          const sky = join(parent, "sky.ply");
+          copyFileSync(scan, sky);
+          execFileSync(python, ["-I", "-B", "tools/addplace.py", "--sky", sky],
+            { cwd: root, windowsHide: true, timeout: 30000 });
+          assert.equal(marked(), starter);
+        }
+        const neutral = JSON.parse(readFileSync(scene, "utf8"));
+        assert.equal(isStarterScene(neutral), true);
+        for (const change of [
+          { TODO: "Confirm scale" }, { scale: 1.01 }, { floor: 0.001 }, { flipX: true }, { rot: [0, 0.01, 0] },
+          ...[{ C: [1, 0] }, { A: [0, 1] }, { N: [-1, 0] }, { note: "Measured room" }]
+            .map(fields => ({ room: { ...neutral.room, ...fields } })),
+        ]) assert.equal(isStarterScene({ ...neutral, ...change }), false, JSON.stringify(change));
+      } else {
+        const existing = JSON.parse(readFileSync(scene, "utf8"));
+        if (kind === "missing floor") delete existing.floor;
+        if (kind === "rounded axes") Object.assign(existing.room, { A: [0.71, 0.71], N: [-0.71, 0.71] });
+        if (!surveyed) writeFileSync(scene, JSON.stringify(todo ? {
+          ...existing, TODO: "Confirm the scale", scale: 1.2, floor: 5.2,
+          flipX: true, rot: [0.01, 0, 0],
+        } : existing));
+      }
+    } catch (error) {
+      removeTempProject(parent);
+      throw error;
+    }
+    const before = readFileSync(scene, "utf8");
+    let starts = 0;
+    const server = await serve(t, {
+      projectDir: root, res: "preview", open: false, pageBuild: stubPageBuild(),
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE, sampleGpuUsedMiB: async () => 1,
+        spawn: () => { starts++; return createFakeChild() as unknown as ChildProcess; },
+        killProcessTree: async child => { child.emit("close", 1); },
+      },
+    }, () => removeTempProject(parent));
+    const get = (path: string) => fetchT(server.url + "/" + path);
+    if (kind === "legacy") {
+      const { stdout } = await promisify(execFile)(process.execPath,
+        [resolve(import.meta.dirname, "../review.mts"), "timeline", root, "--no-open"], { timeout: 30000, windowsHide: true });
+      assert.equal(stdout.trim(), server.url + "/?timeline=1");
+      assert.equal(marked(), false);
+    }
+    const app = await get("app?timeline=1");
+    assert.equal(app.status, 200);
+    const tip = (await app.text()).match(/<strong>Example route<\/strong>(.*?)<\/span>/)?.[1] ?? "";
+    assert.match(tip, /Scrub the timeline.*<kbd>N<\/kbd>.*pin a note/);
+    assert.doesNotMatch(tip, /drag|effect/i);
+    const readFilm = async () => (await (await get("api/film")).json()) as FilmDoc;
+    const exported = await readFilm();
+    const film = filmForLaunch(exported, "?timeline=1");
+    const requests: string[] = [];
+    const page = { film, AbortSignal, showError: assert.fail, previewPose,
+      fetch: async (url: string) => { requests.push(url); return { ok: false }; } };
+    const { requestPreviewFloor } = pageFunctions(["requestPreviewFloor"], page);
+    function checkRequests(doc: FilmDoc, expected: boolean) {
+      page.film = doc;
+      requestPreviewFloor();
+      assert.deepEqual(requests.splice(0), expected ? ["api/preview-floor"] : []);
+    }
+    checkRequests(film, starter);
+    checkRequests(filmForLaunch(exported, ""), false);
+    assert.equal(film.calibrated, surveyed);
+    assert.equal(film.calibrationTodo, todo);
+    assert.equal(film.starterScene, starter);
+    assert.equal(film.timeline.rows.some(row => row.id === "speed" && row.kind === "graph"), !starter);
+    assert.equal(/\d\.\d\d m\/s/.test(JSON.stringify(film.timeline.rows)), !starter);
+    const estimate = await (await get("api/preview-floor")).json();
+    if (starter) {
+      const ordinary = filmForLaunch(exported, "");
+      assert.equal(ordinary.route.waypoints[1].u, 2);
+      assert.equal(ordinary.starterScene, false);
+      assert.ok(ordinary.timeline.rows.some(row => row.id === "speed"));
+      assert.match(JSON.stringify(ordinary.timeline.rows), /walk \d\.\d\d m\/s/);
+      assert.ok(Math.abs(estimate.pose.floor) < .02);
+      assert.equal(estimate.pose.flipX, false);
+      assert.equal(estimate.version, film.sourceVersions!["src/scene.json"]);
+      assert.deepEqual(previewPose(film, estimate), estimate.pose);
+      if (kind === "starter with sky") {
+        const original = structuredClone(film.track.film);
+        const mounted = previewPlacement(film.track, { ...estimate.pose, floor: 2, flipX: true });
+        assert.deepEqual(mounted.film!.places[0].files, ["scene.ply", "scene_sky.ply"]);
+        assert.equal(mounted.film!.places[0].matrix[13], -2);
+        assert.equal(mounted.film!.places[0].matrix[5], -1);
+        assert.deepEqual(film.track.film, original);
+      }
+    } else {
+      assert.equal(estimate, null);
+      assert.equal(previewFloor(root)(film), null, "no worker promise");
+      assert.deepEqual(film, filmForLaunch(exported, ""));
+      if (kind === "legacy") {
+        assert.equal(film.route.waypoints[1].u, 2);
+        assert.equal(film.values!.effects[0].kind, "fog");
+        assert.equal(film.values!.graphics[0].kind, "title");
+      } else if (kind === "TODO remark") {
+        assert.equal(film.track.scene.floor, 5.2);
+        assert.equal(film.track.scene.flipX, true);
+      }
+    }
+    const progress = await (await get("api/progress")).json();
+    assert.equal(progress.calibrated, surveyed);
+    const studio = (action: string, body = {}) => fetchT(server.url + "/api/studio/" + action, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const state = await studio("state");
+    assert.equal(state.status, 200);
+    const { base } = (await state.json()).data;
+    assert.equal((await studio("save", { base, name: "Cut" })).status, 200);
+    if (!surveyed) {
+      assert.equal(progress.canPlan, false);
+      assert.equal(progressLine(progress, "ready"), "Calibration needed");
+      const map = await studio("map", { base });
+      assert.equal(map.status, 422);
+      assert.match((await map.json()).error, kind === "rounded axes" ? /perpendicular unit room axes/ : /Calibrate scale and floor/);
+    }
+
+    class Element {
+      dataset: Record<string, string> = {};
+      style = {};
+      disabled = false;
+      classList = { toggle() {} };
+      children: Element[] = [];
+      text = "";
+      set textContent(text: string) { this.text = text; this.children = []; }
+      append(...items: Element[]) { this.children.push(...items); }
+      appendChild(item: Element) { this.append(item); }
+      setAttribute() {}
+      addEventListener() {}
+      all(): Element[] { return [this, ...this.children.flatMap(child => child.all())]; }
+    }
+    const panel = new Element(), button = new Element();
+    for (const [key, value] of Object.entries({
+      document: { createElement: () => new Element() }, window: { setInterval: () => 1, clearInterval() {} },
+    })) {
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+      t.after(() => { Reflect.deleteProperty(globalThis, key); });
+    }
+    const request = globalThis.fetch;
+    const statuses: number[] = [];
+    t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+      const response = await request(server.url + "/" + path, { ...init, signal: t.signal });
+      if (path === "api/render/plan" || (path === "api/render" && init.method === "POST")) statuses.push(response.status);
+      return response;
+    });
+    const view = createRenderView({ panel: panel as never, button: button as never,
+      onReleaseScan: async () => {}, onReloadScan: async () => {} });
+    view.setFilm(film);
+    view.setReady(true);
+    assert.equal(button.disabled, false);
+    await view.api.open();
+    assert.equal(view.state().plan?.disabledReason, null);
+    assert.equal(panel.all().find(el => el.dataset.startChoice === "final")?.disabled, false);
+    const badges = panel.all().filter(el => el.dataset.kind && el.text);
+    assert.equal(badges.length, 3);
+    for (const badge of badges) {
+      assert.equal(badge.dataset.kind, todo ? "neutral" : "ready");
+      assert.equal(badge.text, todo ? "Estimate" : "Ready");
+    }
+    if (todo) assert.ok(!panel.all().some(el => /^Ready/.test(el.text)));
+    function checkWarning() {
+      const lines = panel.all().map(el => el.text).filter(text => /calibration/i.test(text));
+      assert.equal(lines.length, todo ? 1 : 0);
+      if (todo) assert.match(lines[0], /unconfirmed.*src\/scene\.json.*TODO.*sizes and speeds in the film may be wrong/);
+    }
+    checkWarning();
+    await view.api.start("final");
+    assert.deepEqual(statuses, [200, 202]);
+    assert.equal(view.state().render.status, "running");
+    assert.equal(starts, 1);
+    checkWarning();
+    assert.equal(readFileSync(scene, "utf8"), before);
+    if (kind === "starter" || kind === "legacy") {
+      t.mock.restoreAll();
+      await fetchT(server.url + "/api/render", { method: "DELETE" });
+      writeFileSync(blocking, readFileSync(blocking, "utf8").replace("u: 2.0,", "u: 3.0,"));
+      await eventually("edited walk", async () => (await readFilm()).route.waypoints[1].u === 3);
+      const afterEdit = await readFilm();
+      const edited = filmForLaunch(afterEdit, "?timeline=1");
+      checkRequests(edited, starter);
+      assert.equal(edited.timeline.rows.some(row => row.id === "speed"), !starter);
+      assert.deepEqual(await (await get("api/preview-floor")).json(), estimate);
+      if (!starter) {
+        assert.deepEqual(edited, filmForLaunch(afterEdit, ""));
+        return;
+      }
+      assert.deepEqual(previewPose(edited, estimate), estimate.pose);
+      const measured = JSON.parse(before);
+      delete measured.TODO;
+      measured.room.note = "Measured room";
+      measured.floor = 0.2;
+      writeFileSync(scene, JSON.stringify(measured));
+      await eventually("surveyed scene", async () => (await readFilm()).calibrated === true);
+      const updated = await readFilm();
+      assert.equal(marked(), true);
+      assert.equal(updated.starterScene, false);
+      assert.deepEqual(filmForLaunch(updated, "?timeline=1"), filmForLaunch(updated, ""));
+      checkRequests(updated, false);
+      assert.equal(await (await get("api/preview-floor")).json(), null);
+    }
+  });
+}

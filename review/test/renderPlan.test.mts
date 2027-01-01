@@ -364,6 +364,8 @@ test("output file naming picks next free version number and never overwrites exi
     assert.equal(nextOutputFile(proj, "preview"), "review/out/preview_v2.mp4");
     assert.equal(nextOutputFile(proj, "final"), "out/my-walk_master_v3.mp4");
     assert.equal(nextOutputFile(proj, "4k"), "out/my-walk_v5_master_4k.mp4");
+    writeFileSync(join(proj, "out", "my-walk_master_v3.raw.mp4"), "partial");
+    assert.equal(nextOutputFile(proj, "final"), "out/my-walk_master_v4.mp4");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -727,6 +729,43 @@ test("parsePlyHeader reads vertex count and SH degree accurately", () => {
   assert.deepEqual(parsePlyHeader(sh3Lines), { splatCount: 10_900_000, shDegree: 3 });
 
   assert.equal(parsePlyHeader("not a ply file"), null);
+});
+
+test("a marked preview copy disables every Review render, including a renamed sky and a look", t => {
+  const root = mkdtempSync(join(tmpdir(), "review-copy-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "public"));
+  const mark = "comment splat-walkthrough preview copy, not for final renders";
+  const header = (comment: string, newline = "\n") =>
+    ["ply", "format binary_little_endian 1.0", comment, "element vertex 20", "end_header", ""].join(newline);
+  const scene = join(root, "public/scene.ply");
+  const sky = join(root, "public/renamed.ply");
+  const film = makeFilm({ project: { name: "demo", engine: "hyperframes" } });
+  film.looks = [{ id: "blue", name: "Blue", background: null, fxKey: "blue", cues: [],
+    report: [], problem: null, repaintKey: null }];
+  const plan = (look?: string) => computeProjectRenderPlan(root, film, makeMachine(), { look });
+  writeFileSync(scene, header(mark));
+  assert.match(plan().disabledReason ?? "", /scene\.ply.*reduced preview copy.*whole scan/i);
+  assert.deepEqual(plan().choices.map(c => c.command), [null, null, null]);
+
+  // A longer comment and a copy of the literal in the binary payload are both harmless.
+  writeFileSync(scene, header(mark + " (example)") + "\0\n" + mark + "\n");
+  writeFileSync(sky, header(mark, "\r\n"));
+  assert.equal(plan().disabledReason, null, "an unreferenced preview file does not matter");
+  const matrix = film.track.scene.matrix;
+  film.track.film = { far: 200, extSplats: false, portals: [], look: null, places: [
+    { name: "first", files: ["scene.ply"], matrix },
+    { name: "second", files: ["scene.ply", "renamed.ply"], matrix },
+  ] };
+  for (const engine of ["hyperframes", "remotion", "playcanvas"] as const) {
+    film.project.engine = engine;
+    const blocked = plan("blue");
+    assert.match(blocked.disabledReason ?? "", /renamed\.ply/);
+    assert.deepEqual(blocked.choices.map(c => c.command), [null, null, null]);
+  }
+  writeFileSync(sky, header("comment original sky"));
+  assert.equal(plan().disabledReason, null);
+  assert.ok(plan("blue").choices.every(c => c.command));
 });
 
 test("Radix texture layout and GPU bytes match the ext source, EWA projection and WebGPU sorter", () => {

@@ -1,6 +1,7 @@
 import type { Draft } from "../drafts.mts";
 import type { HistoryStep } from "../history.mts";
 import type { Request } from "../requests.mts";
+import { attachDirections, type DirectionOptions } from "./directionBar.ts";
 
 export type AtLineEntry = {
   group: string;
@@ -32,7 +33,7 @@ export type UndoOutcome = {
 };
 
 /** What the window knows of the agent: whether one checked in lately, and whether its live push is on. */
-export type AgentConnection = { connected: boolean; push: boolean };
+export type AgentConnection = { connected: boolean; push: boolean; offline?: boolean };
 
 /** A submitted request not taken for this long shows "not picked up". */
 export const NOT_PICKED_UP_MS = 60_000;
@@ -41,12 +42,15 @@ export const NOT_PICKED_UP_MS = 60_000;
  * The connection line under the agent bar. `drafts` counts the drafts not yet submitted;
  * `notPickedUp` adds the nudge for a submitted request nobody has taken.
  */
-export const connectionLine = (c: AgentConnection, drafts: number, notPickedUp: boolean): string => {
+export const connectionLine = (c: AgentConnection, drafts: number, notPickedUp: boolean, timeline = false): string => {
+  const ready = `${drafts} ${drafts === 1 ? "draft" : "drafts"} ready`;
   const base = c.connected
     ? c.push
       ? "● Agent connected · live push on — Submit sends straight to it"
-      : `○ Agent connected — ${drafts} drafts ready; Submit, then say "do my notes"`
-    : `○ No agent connected — ${drafts} drafts ready`;
+      : `○ Agent connected — ${ready}; Submit, then say "do my notes"`
+    : timeline
+      ? `○ Notes stay local · Use “Copy notes for assistant” · No agent connected${drafts ? " · " + ready : ""}`
+      : `○ No agent connected — ${ready}`;
   return notPickedUp ? `${base} · not picked up: say "do my notes"` : base;
 };
 
@@ -72,6 +76,7 @@ export const anyNotPickedUp = (
 };
 
 export type AgentBarOptions = {
+  direction?: DirectionOptions;
   onAtLine: (raw: string) => Promise<void | "picking">;
   onSubmit: () => Promise<void>;
   onUndo: (stepId: number) => Promise<UndoOutcome>;
@@ -199,6 +204,7 @@ const oneLine = (err: unknown): string => {
 
 export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar => {
   host.textContent = "";
+  const timeline = new URLSearchParams(window.location.search).get("timeline") === "1";
 
   const root = document.createElement("div");
   root.className = "agent-bar-inner";
@@ -266,6 +272,7 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
       return;
     }
     statusEl.textContent = msg;
+    statusEl.title = msg;
     statusEl.dataset.kind = kind;
     statusEl.hidden = false;
     if (kind === "ok") {
@@ -278,23 +285,31 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
 
   const syncConnection = (now = Date.now()): void => {
     const late = anyNotPickedUp(requests, firstSeen, now);
-    const line = connectionLine(connection, submitButtonState(requests).count, late);
-    connectionSlot.textContent = line;
+    const line = connectionLine(connection, submitButtonState(requests).count, late, timeline);
+    const short = connection.offline ? "Review offline · copy your direction"
+      : !connection.connected ? "No agent connected · local only"
+      : connection.push ? "Agent connected · push enabled"
+      : "Agent connected · say “do my notes”";
+    connectionSlot.textContent = o.direction ? short + (late ? " · not picked up" : "") : line;
+    connectionSlot.title = line;
     connectionSlot.dataset.state = connection.connected ? "connected" : "none";
     connectionSlot.dataset.late = late ? "true" : "false";
   };
 
+  const directions = o.direction && attachDirections(o.direction, root, atInput, connectionSlot, statusEl, btnSubmit, setStatus);
   const syncUi = (): void => {
     syncConnection();
     atInput.disabled = !ready || atBusy;
     const sub = submitButtonState(requests);
-    btnSubmit.textContent = sub.label;
+    btnSubmit.textContent = directions && sub.count ? "Submit all (" + sub.count + ")" : sub.label;
+    btnSubmit.hidden = !!directions && sub.disabled;
     btnSubmit.disabled = !ready || submitBusy || sub.disabled;
 
     const und = undoButtonState(newestStep, undoBusy);
     btnUndo.textContent = und.label;
     btnUndo.title = und.label;
     btnUndo.disabled = !ready || und.disabled;
+    directions?.sync(ready && !atBusy && !submitBusy && !undoBusy, connection);
   };
 
   atInput.addEventListener("keydown", (e) => {
@@ -304,10 +319,11 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
       atInput.blur();
       return;
     }
-    if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key !== "Enter" || e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
     e.stopPropagation();
     if (!ready || atBusy) return;
+    if (directions?.enter()) return;
     const value = atInput.value;
     if (!value.trim() || value.trim() === "@") return;
     atBusy = true;
@@ -318,6 +334,7 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
       .then((mode) => {
         atBusy = false;
         atInput.value = "";
+        directions?.clear();
         if (mode !== "picking") {
           setStatus("Draft added", "ok");
         }
@@ -381,15 +398,21 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
   return {
     connectionSlot,
     setReady: (isReady: boolean): void => {
+      if (ready === isReady) {
+        directions?.sync(ready && !atBusy && !submitBusy && !undoBusy, connection);
+        return;
+      }
       ready = isReady;
       syncUi();
     },
     setConnection: (c: AgentConnection, now?: number): void => {
       connection = c;
       syncConnection(now);
+      directions?.sync(ready && !atBusy && !submitBusy && !undoBusy, connection);
     },
     setRequests: (nextRequests: Request[]): void => {
       requests = nextRequests.slice();
+      directions?.requests(requests);
       syncUi();
     },
     setNewestStep: (step: HistoryStep | null): void => {

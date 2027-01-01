@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { build, context, type Metafile, type Plugin } from "esbuild";
 import ts from "typescript";
 
@@ -20,8 +20,21 @@ type ResolvedPkg = { entry: string; root: string };
 
 const reviewDir = resolve(import.meta.dirname, "..");
 const page = (file: string) => resolve(import.meta.dirname, "page", file);
-const ENTRIES = { main: page("main.ts"), compare: page("compare/main.ts"), stand: page("stand/main.ts") };
+const ENTRIES = { main: page("main.ts"), compare: page("compare/main.ts"), doorway: page("doorway/main.ts"),
+  repaint: page("repaint/main.ts"), stand: page("stand/main.ts") };
 const coreSrcDir = resolve(reviewDir, "..", "core", "src");
+
+// A Windows drive alias can keep a pack below a parent that the bundler cannot list.
+// Resolve linked source directories first. Use the alias only for the same physical directory.
+function packSource(src: string): string {
+  if (process.platform !== "win32" || !existsSync(src)) return src;
+  const drive = resolve(reviewDir, sep), base = realpathSync.native(drive);
+  if (drive === base) return src;
+  const physical = realpathSync.native(src), rel = relative(base, physical);
+  if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep)) return src;
+  const alias = resolve(drive, rel);
+  return realpathSync.native(alias) === physical ? alias : src;
+}
 
 const safeRealpath = (p: string): string => {
   try {
@@ -244,7 +257,19 @@ export const blankMorphLabValues = (source: string): string => {
   return out;
 };
 
-export const hasArrowGraphic = (js: string): boolean => /kind:\s*["']arrow["']/.test(js);
+/** esbuild keeps quoted keys in graphics written by the editor. Sign text can also contain code. */
+export const hasArrowGraphic = (js: string): boolean => {
+  if (!js.includes("arrow")) return false;
+  const file = ts.createSourceFile("gfx.js", js, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  const containsArrow = (node: ts.Node): boolean => {
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+        node.name.text === "kind" && ts.isStringLiteralLike(node.initializer) && node.initializer.text === "arrow") {
+      return true;
+    }
+    return ts.forEachChild(node, containsArrow) ?? false;
+  };
+  return containsArrow(file);
+};
 export const motionStub = 'throw new Error("arrow graphics need the walk, which this page bundle leaves out");';
 
 /** The data files a pack's page reads as they are: measured heights, and the engine's own table of designs. */
@@ -345,6 +370,18 @@ const createReviewPlugin = (
       return { loader: "ts", contents: blankMorphLabValues(readFileSync(args.path, "utf8")) };
     });
 
+    // Recording a completed calibration can change the placeholder and survey notes alone.
+    // Keep file locations and prose out of the live room module so those updates leave the
+    // timeline mounted. Numeric calibration and every additional place still reach the engine.
+    if (!forPack) build.onLoad({ filter: /[\\/]scene\.json$/ }, args => {
+      if (resolve(args.path) !== resolve(projectSrc, "scene.json")) return;
+      const scene = JSON.parse(readFileSync(args.path, "utf8").replace(/^\uFEFF/, ""));
+      delete scene.TODO;
+      delete scene.ply;
+      if (scene.room) delete scene.room.note;
+      return { loader: "json", contents: JSON.stringify(scene) };
+    });
+
     // scene.json also holds where the scan is on this computer, and names and notes. A pack's page gets the numbers.
     // Every scene.json is cut down, wherever it is: a project behind a link has another path here. Any other data
     // file of the project stops the pack until it is known to hold nothing private.
@@ -408,7 +445,7 @@ export const pagePackage = (name: string, projectDir: string): string => resolve
 /** `stand` is the viewer page of a pack. Its bytes leave this machine, so esbuild's path comments are taken out. */
 export const createPageBuild = async (projectDir: string, entry: keyof typeof ENTRIES = "main"): Promise<PageBuild> => {
   const root = resolve(projectDir);
-  const projectSrc = resolve(root, "src");
+  const src = resolve(root, "src"), projectSrc = entry === "stand" ? packSource(src) : src;
   const threePkg = resolvePreferredPackage("three", root);
   const sparkPkg = resolvePreferredPackage("@sparkjsdev/spark", root);
   const radixPkg = resolvePreferredPackage("@sparkjsdev/radix", root);
@@ -445,9 +482,10 @@ export const createPageBuild = async (projectDir: string, entry: keyof typeof EN
   // The comparison has no watcher of its own. Check its actual input files
   // on request, including page modules that the project watcher cannot see.
   const inputs = new Map<string, number | undefined>();
+  const companion = entry === "compare" || entry === "doorway" || entry === "repaint";
   const stamp = (path: string) => statSync(path, { throwIfNoEntry: false })?.mtimeMs;
   return {
-    ...(entry === "compare" && { changed: () => {
+    ...(companion && { changed: () => {
       for (const [path, time] of inputs) if (stamp(path) !== time) return true;
       return false;
     } }),
@@ -464,13 +502,13 @@ export const createPageBuild = async (projectDir: string, entry: keyof typeof EN
       if (!out) {
         throw new Error("esbuild produced no output for page bundle");
       }
-      if (entry === "compare") {
+      if (companion) {
         inputs.clear();
         for (const path of Object.keys(res.metafile.inputs)) {
           if (!path.startsWith("splat-review-") && !path.includes("node_modules/")) inputs.set(path, stamp(path));
         }
       }
-      const worker = entry === "compare" ? undefined : await buildWorker();
+      const worker = companion ? undefined : await buildWorker();
       return { ...script(out.contents), worker, ...describeBundle(root, res.metafile.inputs, arrow) };
     },
     dispose: async (): Promise<void> => {

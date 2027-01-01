@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { createSwitches } from "../src/page/switches.ts";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { FilmDoc } from "../src/film-types.ts";
 import type { View, ViewOptions } from "../src/page/view.ts";
 import { createScanCache, wantsBaseFirst } from "../src/page/scanCache.ts";
 import { exactStatus } from "../src/page/sharpen.ts";
+import { starter } from "./exampleRoute.mts";
+import { filmForLaunch, floorNotice } from "../src/page/earlyTimeline.ts";
 import { pageFunctions } from "./pageFunctions.mts";
 
 const bounded = { timeout: 20_000 };
@@ -61,8 +65,21 @@ function rig(t: TestContext, fit = false) {
     views.push(view);
     return view;
   };
-  return { open, asked, close, finish: () => finish(), setAir: (air: string) => { globals.rig.air = air; } };
+  return { open, asked, close, engine: globals.rig, finish: () => finish(), setAir: (air: string) => { globals.rig.air = air; } };
 }
+
+test("a failed view creation detaches both graphics listeners", bounded, async t => {
+  const r = rig(t);
+  const canvas = new EventTarget();
+  Object.defineProperty(canvas, "style", { get() {
+    assert.equal(getEventListeners(canvas, "contextlost").length, 1);
+    throw Error("creation failed");
+  } });
+  t.mock.method(r.engine, "engine", () => ({ renderer: { domElement: canvas, getContext: () => ({}) } }));
+  const { createView } = await import("../src/page/view.ts");
+  await assert.rejects(createView({} as never, {track:{}} as FilmDoc, [640,360], () => false, {onLoss: noop}), /creation failed/);
+  for (const event of ["webglcontextlost", "contextlost"]) assert.equal(getEventListeners(canvas, event).length, 0);
+});
 
 const readers: Record<string, (view: View) => Promise<unknown>> = {
   canvasPng: view => view.canvasPng(), canvasJpeg: view => view.canvasJpeg(), canvasThumbJpeg: view => view.canvasThumbJpeg(),
@@ -127,7 +144,7 @@ test("fog keeps its live value and its new air map through sharpening, and a new
 });
 
 test("a still and a note wait for the full picture before they move the playhead", bounded, async () => {
-  const film = { timeline: { fps: 30 }, track: { frames: Array(90) } };
+  const film = { starterScene: false, timeline: { fps: 30 }, track: { frames: Array(90) } };
   const log: string[] = [];
   const answer = (name: string, value?: unknown) => async (...args: unknown[]) => {
     log.push([name, ...args].join(" "));
@@ -145,21 +162,54 @@ test("a still and a note wait for the full picture before they move the playhead
   });
   await answerStillEvent({ type: "still", id: "s1", t: 2 });
   assert.deepEqual(log.splice(0), ["complete", "complete done", "seek 60", "seek done", "jpeg", "jpeg done", "s1 jpeg,t", "seek 5", "seek done"]);
+  film.starterScene = true;
+  await answerStillEvent({ type: "still", id: "s2", t: null });
+  assert.equal(log.splice(0).at(-1), "s2 jpeg,t,provisional");
   await saveNoteAtFrame(5, "text", null);
   assert.deepEqual(log, ["complete", "complete done", "exact 5", "exact done", "thumb 320", "thumb done"]);
+});
+
+const untouched = { ...starter, calibrated: false, timeline: { rows: [] } } as unknown as FilmDoc;
+const unmarked = { ...untouched, starterScene: false };
+const [start, end] = untouched.route.waypoints;
+const authored = { ...untouched, route: { ...untouched.route, waypoints: [start, { ...end, u: 3 }] } };
+
+test("provisional notes and spot picking depend on the launch and scene, even after walk edits", bounded, async () => {
+  const point = { u: 1, v: 2, y: 0 };
+  for (const source of [authored, untouched, unmarked]) for (const search of ["?timeline=1", "", "?timeline=0"]) {
+    const starterScene = source !== unmarked && search === "?timeline=1";
+    const film = filmForLaunch(source, search);
+    const view = { pick: () => point, canvasThumbJpeg: async () => "data:image/jpeg;base64,AAAA" };
+    const { pickSpotAt, saveNoteAtFrame, formatTitleLine } = pageFunctions(["pickSpotAt", "saveNoteAtFrame", "formatTitleLine"], {
+      pickingSpot: false, syncSwitches: noop,
+      state: { frame: 5 }, notes: [], requireReady: () => ({ film, view }), ensureExactFrame: noop,
+      noteAt: () => ({ frame: 5 }), cloneBackground: noop, syncNotes: noop, createNote: (note: object) => note,
+    });
+    if (starterScene) await assert.rejects(pickSpotAt(5, 10, 20), /Calibrate/);
+    else assert.equal(await pickSpotAt(5, 10, 20), point);
+    const glide = filmForLaunch({ ...source, move: "glide", glide: { speed: 1, height: 2, ease: 1 } }, search);
+    assert.equal(/1\.00 m\/s at 2\.00 m/.test(String(formatTitleLine(glide))), !starterScene);
+    const note = await saveNoteAtFrame(5, "Here", point) as { provisional?: boolean; point: unknown };
+    assert.equal(note.provisional, starterScene ? true : undefined);
+    assert.equal(note.point, starterScene ? null : point);
+  }
 });
 
 test("the badge says sharpening while the light 4K picture plays from base color", bounded, async () => {
   const view = { enginePath: "radix", liveLight: true, sharpening: true };
   const state = { playing: true, ready: true, frame: 0, exact: "live" };
-  const badge = { textContent: "", title: "", dataset: { status: "" } };
-  const { updateHud } = pageFunctions(["resolvedExactStatus", "exactLabel", "SHARPENING_TITLE", "updateHud"], {
+  const badge = { hidden: false, textContent: "", title: "", dataset: { status: "" } };
+  const picking: boolean[] = [];
+  const context = {
+    syncDirectionPick: (ready: boolean) => picking.push(ready),
     view, state, exactStatus, softwareRenderer: false, getFpsLive: () => 30, film: null, fatalError: null, drawingExact: false, transportButtons: [],
+    floorLine: { hidden: true, textContent: "" }, floorNotice, mountedPose: null, deviceStopped:false,
     elExact: badge, btnPlay: null, btnLoopClear: null, switches: null,
     ...Object.fromEntries(["elName", "elMove", "elRes", "elTime", "elFrame", "elFps", "elSorts", "elLoop"].map(name => [name, null])),
     ...Object.fromEntries(["timeline", "notesView", "agentBar", "bgView", "renderView", "dropView"].map(name => [name, silent])),
     ...Object.fromEntries(["syncSwitches", "projectMarker", "updateSoundUi", "currentSize"].map(name => [name, noop])),
-  });
+  };
+  const { updateHud } = pageFunctions(["resolvedExactStatus", "exactLabel", "SHARPENING_TITLE", "updateHud"], context);
   const shown = () => {
     updateHud();
     return badge.dataset.status;
@@ -171,6 +221,43 @@ test("the badge says sharpening while the light 4K picture plays from base color
   assert.equal(badge.title, "");
   view.liveLight = false;
   assert.equal(shown(), "exact");
+  state.ready = false;
+  updateHud();
+  assert.deepEqual(picking, [true, true, true, false]);
+  state.ready=true;
+  Object.assign(context,{film:filmForLaunch(untouched, "")});
+  assert.equal(shown(), "exact");
+  assert.equal(badge.hidden, false);
+  assert.equal(context.floorLine.hidden, true);
+  Object.assign(context,{film:filmForLaunch(unmarked, "?timeline=1")});
+  assert.equal(shown(), "exact");
+  assert.equal(badge.hidden, false);
+  assert.equal(context.floorLine.hidden, true);
+  Object.assign(context,{film:filmForLaunch(authored, "?timeline=1")});
+  assert.equal(shown(),"provisional");
+  assert.equal(badge.hidden, true);
+  assert.equal(badge.textContent,"");
+  assert.equal(context.floorLine.hidden, false);
+  assert.match(context.floorLine.textContent, /upright/);
+  Object.assign(context, {film: filmForLaunch({...untouched, track: { film: { places: [
+    { files: ["scene.ply", "scene_sky.ply"] },
+  ] } }} as FilmDoc, "?timeline=1")});
+  assert.equal(shown(), "provisional");
+  assert.equal(badge.hidden, true);
+  assert.equal(context.floorLine.hidden, false);
+  Object.assign(context, {mountedPose: {floor: 0}});
+  assert.equal(shown(), "provisional");
+  assert.match(context.floorLine.textContent, /Provisional view/);
+  for (const calibrated of [false, true]) {
+    Object.assign(context, {film: {calibrated, starterScene: false}, mountedPose: null});
+    assert.equal(shown(), "exact");
+    assert.equal(badge.hidden, false);
+    assert.equal(badge.textContent, "exact");
+    assert.equal(context.floorLine.hidden, true);
+  }
+  Object.assign(context,{deviceStopped:true,film:null});
+  assert.equal(shown(),"lost");
+  assert.equal(badge.textContent,"");
 });
 
 // The page's own mount, with a stand-in view: `outcome` is how reading the rest of the saved copy ends.
@@ -185,6 +272,7 @@ function mountRig(t: TestContext, outcome: () => Promise<void>, measuring?: { ho
     return Response.json({ id: "abc" });
   });
   const context: Record<string, unknown> = {
+    previewPose:noop, estimate:null, deviceStopped:false, graphicsStopped, isGraphicsLoss,
     require: () => project, film, elStage: {}, window: { location: { search: "" } }, createScanCache, wantsBaseFirst, measuring,
     scanCacheKey: formatKey, scanCache: undefined, savedCopyBroken: false, view: null, scanWorkers: undefined, switches: null, timing: undefined,
     state: { ready: false, frame: 0, playing: false, background: null }, library: { active: false }, reloading: false, renderVersion: 0,
@@ -202,11 +290,50 @@ function mountRig(t: TestContext, outcome: () => Promise<void>, measuring?: { ho
       views.push({ options, view: view as unknown as Partial<View> });
       return view;
     },
-    remountPreview: (next: unknown) => page.mountAtCurrentSize(next, null, false),
+    remountPreview: (next: unknown) => page.mountScanView(next, null, false),
   };
-  const page = pageFunctions(["reportFirstFrame", "mountAtCurrentSize", "finishScan", "remountWithoutCopy"], context);
-  return { context, views, sent, name, formatKey, mount: () => page.mountAtCurrentSize(film, null, false) };
+  const page = pageFunctions(["reportFirstFrame", "mountScanView", "mountAtCurrentSize", "finishScan", "remountWithoutCopy"], context);
+  return { context, views, sent, name, formatKey, mount: () => page.mountScanView(film, null, false) };
 }
+
+test("a lost 4K device falls back to a working 1080p view and only the current view can stop it", bounded, async t => {
+  const { context, views, mount } = mountRig(t, async () => {}, {holdRest:true});
+  const controls = createSwitches("radix", context.film as FilmDoc, {
+    startSize:"4K", storage:null, view:()=>null, remount:async()=>{}, unavailable:()=>false,
+    save:async()=>assert.fail(), saved:noop, changed:noop,
+  })!;
+  const create = context.createView as (...args: unknown[]) => Promise<View>;
+  const notices: string[] = [];
+  const elStage = {hidden:false}, elError = {hidden:true, textContent:"", classList:silent};
+  Object.assign(context, { switches:controls, elStage, elError, elWatchError:{}, watchError:null, console:silent,
+    cancelRaf:noop, stopAudio:noop, failPendingExact:noop,
+    renderEngineNotices:(lines:string[])=>notices.push(...lines),
+    createView:async (...args: unknown[])=>{
+      const next = await create(...args);
+      if (controls.size === "4K") next.drawExact = async () => { views[0].options.onLoss!(); return "exact"; };
+      return next;
+    },
+  });
+  const page = pageFunctions(["oneLineError", "showError", "clearError"], context);
+  Object.assign(context, page);
+  await mount();
+  assert.equal(views.length, 2);
+  assert.equal(controls.size, "1080p");
+  assert.equal(context.view, views[1].view);
+  assert.deepEqual(notices, ["The window could not draw at 4K. It opened at 1080p."]);
+  views[0].options.onLoss!();
+  assert.equal((context.state as any).ready, true);
+  assert.equal(elStage.hidden, false);
+  assert.equal(context.deviceStopped, false);
+  views[1].options.onLoss!();
+  assert.equal(elStage.hidden, true);
+  assert.equal(elError.textContent, graphicsStopped);
+  await mount();
+  assert.equal(context.deviceStopped, false);
+  assert.equal(elStage.hidden, false);
+  assert.equal(elError.hidden, true);
+  assert.equal((context.state as any).ready, true);
+});
 
 test("opening a saved scan finishes it behind the first picture and draws again", bounded, async t => {
   const r = mountRig(t, async () => {});
@@ -237,4 +364,54 @@ test("a saved copy that cannot be read to the end is replaced, not read again", 
   await turn();
   assert.equal(r.views.length, 3);
   assert.equal(r.views[2].options.scanCache?.url(r.name), undefined);
+});
+
+import { projectPoint } from "../src/page/noteData.ts";
+import { graphicsStopped, isGraphicsLoss } from "../src/page/graphicsLoss.ts";
+
+test("pending landmark projects onto the picture only at the picked frame", bounded, () => {
+  const elSpotMarker={hidden:true, style:{left:"", top:""}};
+  const state={frame:0};
+  const context = { landmark:undefined, marker:null, switches:null, state, projectPoint, elSpotMarker, currentSize:()=>[640,360],
+    film:{track:{frames:[{pos:[0,0,0],quat:[0,0,0,1]}],camera:{hFov:90}}} };
+  const { markLandmark, projectMarker } = pageFunctions(["placeMarker","markLandmark","projectMarker"],context);
+  markLandmark({world:[1,0,-2]});
+  assert.equal(elSpotMarker.hidden,false);
+  assert.equal(elSpotMarker.style.left,"75%");
+  assert.equal(elSpotMarker.style.top,"50%");
+  state.frame=1;
+  projectMarker();
+  assert.equal(elSpotMarker.hidden,true);
+  state.frame=0;
+  projectMarker();
+  assert.equal(elSpotMarker.hidden,false);
+  markLandmark(null);
+  assert.equal(elSpotMarker.hidden,true);
+});
+
+test("an old note marker stays hidden on the provisional view", bounded, () => {
+  const elSpotMarker = {hidden:true, style:{}};
+  const film = {track:{frames:[{pos:[0,0,0],quat:[0,0,0,1]}],camera:{hFov:90}}};
+  const context = { landmark:null, marker:{frame:0,point:{world:[1,0,-2]}}, switches:{film}, state:{frame:0},
+    projectPoint, elSpotMarker, currentSize:()=>[640,360], film:filmForLaunch(unmarked, "?timeline=1") };
+  const { projectMarker } = pageFunctions(["placeMarker","projectMarker"], context);
+  projectMarker();
+  assert.equal(elSpotMarker.hidden, false);
+  context.film = filmForLaunch(untouched, "?timeline=1");
+  projectMarker();
+  assert.equal(elSpotMarker.hidden, true);
+});
+
+test("graphics loss replaces the stage and masks later engine errors", bounded, () => {
+  const elStage={hidden:false},elError={hidden:true,textContent:"",classList:{add:noop}};
+  const context={deviceStopped:false,graphicsStopped,isGraphicsLoss,elStage,elError,elWatchError:{},state:{},
+    console:silent,stopAudio:noop,cancelRaf:noop,failPendingExact:noop,updateHud:noop};
+  const {showError,clearError}=pageFunctions(["showError","oneLineError","clearError"],context);
+  showError(Error("A valid external Instance reference no longer exists."));
+  assert.equal(elStage.hidden,true);
+  assert.equal(elError.textContent,graphicsStopped);
+  clearError();
+  showError(Error("backend reference error"));
+  assert.equal(elError.textContent,graphicsStopped);
+  assert.equal(elError.hidden,false);
 });

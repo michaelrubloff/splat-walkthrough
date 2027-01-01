@@ -1,3 +1,5 @@
+import { watchGraphics } from "./graphicsLoss.ts";
+import { previewPlacement } from "./earlyTimeline.ts";
 import * as THREE from "three";
 import type { Comparison, ComparisonModule, Cut, VersionDef } from "@project/compare.ts";
 import * as projectFxlib from "@project/fxlib.ts";
@@ -69,6 +71,8 @@ const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhon
   typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
 >>;
 export type ViewOptions = {
+  onLoss?: () => void;
+  previewPose?: Pick<FilmDoc["track"]["scene"], "floor" | "rot" | "flipX">;
   onNotices?: (notices: string[]) => void;
   compare?: ComparisonModule;
   exactOnly?: boolean;
@@ -229,6 +233,7 @@ const createRadixView = async (
   film: FilmDoc,
   size: [number, number],
   wantsLiveLight: (size: [number, number]) => boolean,
+  watch: (engine: RadixEngine) => (() => void) | undefined,
   opts?: ViewOptions,
 ): Promise<View> => {
   const [width, height] = size;
@@ -239,6 +244,7 @@ const createRadixView = async (
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
   let liveFx = opts?.compare ? undefined : structuredClone(currentFilm.track.fx);
   timing?.open("mount-start");
+  const placement = previewPlacement(currentFilm.track, opts?.previewPose);
   const engine = (await makeEngine({
     width,
     height,
@@ -247,10 +253,11 @@ const createRadixView = async (
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     ...(opts?.scanCache && { scanCache: opts.scanCache }),
     fileUrl: (file) => scanUrl(file),
-    scene: currentFilm.track.scene,
+    scene: placement.scene,
     cam: currentFilm.track.camera,
-    film: currentFilm.track.film,
+    film: placement.film,
     fx: liveFx,
+    ...(currentFilm.track.repaint && { repaint: currentFilm.track.repaint }),
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: !opts?.compare && needsFit(GFX),
     hasGraphics: !opts?.compare && GFX.items.length > 0,
@@ -264,6 +271,7 @@ const createRadixView = async (
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
   })) as RadixEngine;
+  const stopWatching = watch(engine);
   timing?.open("engine-ready");
   if (opts?.measure) (engine.renderer.inspector as { active?: boolean }).active = false; // until measure asks for GPU times
 
@@ -580,6 +588,7 @@ const createRadixView = async (
     },
 
     dispose: async (): Promise<void> => {
+      stopWatching?.();
       opts?.scanCache?.dispose();
       sharpener.stop();
       runner.cancelPending();
@@ -616,6 +625,7 @@ const createSparkView = async (
   host: HTMLElement,
   film: FilmDoc,
   size: [number, number],
+  watch: (engine: SparkEngine) => (() => void) | undefined,
   opts?: ViewOptions,
 ): Promise<View> => {
   const [width, height] = size;
@@ -626,6 +636,7 @@ const createSparkView = async (
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
   const liveFx = structuredClone(currentFilm.track.fx);
   timing?.open("mount-start");
+  const placement = previewPlacement(currentFilm.track, opts?.previewPose);
   const engine = (await makeEngine({
     width,
     height,
@@ -633,11 +644,12 @@ const createSparkView = async (
     plyUrl: scanUrl("scene.ply"),
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     fileUrl: (file) => scanUrl(file),
-    scene: currentFilm.track.scene,
+    scene: placement.scene,
     cam: currentFilm.track.camera,
-    film: currentFilm.track.film,
+    film: placement.film,
     fx: liveFx,
   })) as SparkEngine;
+  const stopWatching = watch(engine);
   timing?.open("engine-ready");
 
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
@@ -735,7 +747,7 @@ const createSparkView = async (
         }
       }),
 
-    drawExact: (frame: number, mode: Mode): Promise<"exact" | "unsettled"> =>
+    drawExact: (frame: number, mode: Mode, checkSize = false): Promise<"exact" | "unsettled"> =>
       enqueue(async () => {
         if (useBackgroundSort) {
           await sortLoop.idle();
@@ -756,6 +768,7 @@ const createSparkView = async (
           return "exact";
         } finally {
           engine.sortTries = prevSortTries;
+          if (checkSize && engine.renderer.getContext().isContextLost()) throw Error("The graphics device was lost. Retry the draft.");
         }
       }),
 
@@ -861,6 +874,7 @@ const createSparkView = async (
     },
 
     dispose: async (): Promise<void> => {
+      stopWatching?.();
       await enqueue(async () => {
         if (useBackgroundSort) {
           await sortLoop.idle();
@@ -925,7 +939,17 @@ export const createView = async (
   opts?: ViewOptions,
 ): Promise<View> => {
   const path = enginePathFor(projectPhone);
-  return path === "radix"
-    ? createRadixView(host, film, size, px => !opts?.exactOnly && !opts?.compare && useLiveLight(path, px, isPlaying()), opts)
-    : createSparkView(host, film, size, opts);
+  let stopWatching: (() => void) | undefined;
+  const watch = ({ renderer }: RadixEngine | SparkEngine) => {
+    if (opts?.onLoss) stopWatching = watchGraphics(renderer.domElement, renderer.getContext(), opts.onLoss);
+    return stopWatching;
+  };
+  try {
+    return path === "radix"
+      ? await createRadixView(host, film, size, px => !opts?.exactOnly && !opts?.compare && useLiveLight(path, px, isPlaying()), watch, opts)
+      : await createSparkView(host, film, size, watch, opts);
+  } catch (error) {
+    stopWatching?.();
+    throw error;
+  }
 };

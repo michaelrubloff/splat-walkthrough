@@ -43,6 +43,10 @@ jobs:
         working-directory: review
         run: npx tsc --noEmit
 
+      # Review starts Python tools that need numpy (the first-picture floor estimate), so they come first.
+      - name: Install Python tool requirements
+        run: python -m pip install -r requirements.txt
+
       - name: Run review tests
         working-directory: review
         run: node --test "test/**/*.test.*"
@@ -61,9 +65,6 @@ jobs:
         run: npm ci
         env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
-
-      - name: Install Python tool requirements
-        run: python -m pip install -r requirements.txt
 
       # The runner images have no ffmpeg; without it test_vidqa_ref.py is skipped. One leg is enough.
       - name: Install ffmpeg (vidqa --ref test)

@@ -61,8 +61,17 @@ def _inventory(root, reviewed=(), people=None, notes=""):
     signature = digest.hexdigest()
     ledger = root / "tools/out/survey-review.json"
     previous = read_json(ledger, {})
+    if not isinstance(previous, dict):
+        raise ValueError("Repair tools/out/survey-review.json and recheck the survey views")
     stale = bool(previous and previous.get("signature") != signature)
     records = previous.get("views", {}) if not stale else {}
+    if not isinstance(records, dict):
+        raise ValueError("Expected an inspection record per view in tools/out/survey-review.json")
+    for index, item in records.items():
+        if (not isinstance(item, dict) or item.get("people") not in ("clear", "found", "uncertain")
+                or not isinstance(item.get("notes", ""), str)
+                or (item["people"] != "clear" and not item.get("notes", "").strip())):
+            raise ValueError(f"Invalid inspection for view {index} in tools/out/survey-review.json. Repair it and recheck.")
     if reviewed:
         if people not in ("clear", "found", "uncertain"):
             raise ValueError("--reviewed requires --people clear, found or uncertain")
@@ -82,6 +91,7 @@ def _inventory(root, reviewed=(), people=None, notes=""):
     uncertain = [i for i in range(len(views)) if records.get(str(i), {}).get("people") == "uncertain"]
     found = {i: records[str(i)]["notes"] for i in range(len(views)) if records.get(str(i), {}).get("people") == "found"}
     return {
+        "signature": signature,
         "project": str(root), "engine": [e for e in ("remotion", "hyperframes", "playcanvas") if e in deps],
         "tools": {"python": sys.executable, **{name: shutil.which(name) for name in ("node", "ffmpeg", "ffprobe")}},
         "python_packages": {name: importlib.util.find_spec(name) is not None for name in ("numpy", "scipy", "PIL", "matplotlib")},

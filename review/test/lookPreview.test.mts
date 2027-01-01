@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shownFilm, shownIndex, switchLook, latestLook } from "../src/page/lookPreview.ts";
+import { lookPreview, shownFilm, shownIndex, switchLook, latestLook } from "../src/page/lookPreview.ts";
 import { applyItemValues, filmChangeFor, isLiveValue } from "../src/page/liveValues.ts";
 import { createResizeQueue } from "../src/page/resizeQueue.ts";
 import type { FilmDoc } from "../src/film-types.ts";
@@ -96,11 +96,13 @@ test("page event, refused write, drag and saved session read the correct side of
   const api: Record<string, (...args: unknown[]) => unknown> = {};
   const noop = () => {};
   const player = { state: () => ({}), setFrames() { throw Error("end of engine update"); } };
+  const markers: unknown[] = [];
   runInNewContext(js, { ...live, shownIndex, api, film, state, switches: s, currentFilmEvent: () => true,
+    marker: { directionFilm: film }, placeMarker: (m: unknown) => markers.push(m),
     fetchFilm: () => incoming, player, view: { canSwapFx: true, setFilm: noop, swapFx: noop,
       applyValues: (items: unknown) => copies.push(items), setLiveValue: (i: number) => indices.push(i) },
     timing: { decision: (_: unknown, action: unknown, windows: unknown) => decisions.push([action, windows]) },
-    fatalError: null, reloading: false, ownChain: null, chainAfterFilm: noop, library: { refresh: noop },
+    deviceStopped:false, mountedPose:undefined, fatalError: null, reloading: false, ownChain: null, chainAfterFilm: noop, library: { refresh: noop },
     drawInFlight: false, currentDrawPromise: null, pendingOwnSave: null, drainPendingExact: noop,
     bgView: { setSupportsBackground: noop }, canDrawSky: noop, literalOf: JSON.stringify, sameBackground: () => true,
     describeChange: noop, fieldOps: noop, writeFilm: () => false, redrawCurrentFrame: async () => {}, showError: noop,
@@ -117,6 +119,7 @@ test("page event, refused write, drag and saved session read the correct side of
     incoming.looks = structuredClone(incoming.looks);
   }
   assert.deepEqual(copies, Array(3).fill(film.looks![0].fx!.items));
+  assert.deepEqual(markers, [null], "a pinned direction is cleared once on film change");
   api.saveSessionAndReload();
   assert.equal(saved.look, "final");
   assert.equal(saved.background, null);
@@ -170,12 +173,12 @@ test("a background chosen during a preview is kept for the film and not drawn ov
 });
 
 /** The page during a preview, up to where it leaves the preview right after a slider was let go. The film has radius 10. */
-async function releaseThenEndPreview() {
+async function releaseThenEndPreview(accept = true) {
   const { createSwitches } = await import("../src/page/switches.ts");
   const doc = structuredClone(film);
   doc.track.fx!.items = [pattern(10)] as never;
   doc.values = { effects: [{}] } as never;
-  doc.looks = [{ id: "blue", fxKey: "look", background: null, problem: null, fx: { items: [pattern(10)] } }] as never;
+  doc.looks = [{ id: "blue", fxKey: "look", background: null, problem: null, fx: { items: [pattern(10)] } }] as unknown as FilmDoc["looks"];
   const switches = createSwitches("radix", doc, { storage: null, startSize: "1080p", view: () => null,
     unavailable: () => false, save: async () => doc, saved() {}, changed() {}, remount: async () => {} })!;
   let drawn: { settings: { radius: number } }[] = [];
@@ -184,34 +187,80 @@ async function releaseThenEndPreview() {
   const noop = () => {};
   const { tryLook, liveField, changeField } = await pageFunctions(
     ["canDrawSky", "drawableBackground", "tryLook", "liveField", "changeField"], {
-    film: doc, switches, state: { ready: true, background: null }, initPromise: Promise.resolve(),
+    film: doc, switches, ownChain: null, state: { ready: true, background: null }, initPromise: Promise.resolve(),
     latestLook, switchLook, shownFilm, shownIndex, isLiveValue, scanQueue: createResizeQueue(), scanReleasing: false, reloading: false,
     switchingLook: false, swapWaitingForDraw: false, currentDrawPromise: null, renderVersion: 0,
     view: {
       swapFx: async (next: FilmDoc) => { drawn = structuredClone(next.track.fx!.items) as never; },
+      applyValues: (items: unknown) => { drawn = structuredClone(items) as never; },
       setBackground: async () => {},
       setLiveValue: (i: number, key: "radius", value: number) => { drawn[i].settings[key] = value; },
     },
     fxIndexOfSegment: () => 0, describeChange: () => "", showError: (err: unknown) => { throw err; },
     fieldOps: (_seg: unknown, _field: unknown, value: unknown) => [value],
-    writeFilm: async (_seg: unknown, ops: unknown[]) => { written.push(...ops); return true; },
+    writeFilm: async (_seg: unknown, ops: unknown[]) => { if (accept) written.push(...ops); return accept; },
     syncSwitches: noop, drainPendingExact: noop, redrawCurrentFrame: draw, saveSessionAndReload: noop,
   });
-  const segment = {}, radius = { path: ["settings", "radius"] };
+  const segment = {}, radius = { path: ["settings", "radius"], live: true };
   await tryLook("blue");
   await liveField(segment, radius, 20);
   await changeField(segment, radius, 20);
   assert.deepEqual(seen, [10, 20], "the preview, then the drag");
   await tryLook(null);
-  assert.deepEqual(written, [20], "the film file has the released value");
+  assert.deepEqual(written, accept ? [20] : []);
+  assert.deepEqual(doc.track.fx!.items, [pattern(10)]);
+  assert.deepEqual(doc.looks![0].fx!.items, [pattern(10)]);
   return { doc, switches, seen };
 }
 
-// Known race: the page keeps the film it was sent until the saved one comes back from the server (a debounce, an export
-// and a build later), and ending a preview shows that film. A fix has to know which save an answer belongs to.
-test("ending a preview right after a released slider keeps the released value", { timeout: 30_000, todo: "shows the value from before the drag until the save comes back" }, async () => {
+test("ending a preview right after a released slider keeps the released value", { timeout: 30_000 }, async () => {
   const { seen } = await releaseThenEndPreview();
   assert.deepEqual(seen, [10, 20, 20]);
+});
+
+test("a refused slider change never outlives the preview", { timeout: 30_000 }, async () => {
+  const { seen } = await releaseThenEndPreview(false);
+  assert.deepEqual(seen, [10, 20, 10]);
+});
+
+test("released uniforms follow surviving indices until their own export, undo or an outside edit", opts, async () => {
+  const { createSwitches } = await import("../src/page/switches.ts");
+  const versions = (id: string) => ({ "src/blocking.ts": id, "src/gfxItems.ts": "g", "src/scene.json": "s" });
+  const doc = { ...structuredClone(film), sourceVersions: versions("initial") };
+  const s = createSwitches("radix", doc, { storage: null, startSize: "1080p", view: () => null,
+    unavailable: () => false, save: async () => doc, saved() {}, changed() {}, remount: async () => {} })!;
+  const one = { from: doc.sourceVersions, writes: [versions("one")] };
+  const two = { from: doc.sourceVersions, writes: [versions("one"), versions("two")] };
+  s.setLook("blue");
+  assert.equal(s.releaseValue(doc, one, 1, "radius", 40), true);
+  assert.equal(s.releaseValue(doc, two, 1, "radius", 50), true);
+  assert.deepEqual(s.film.track.fx!.items, [pattern(50), pattern(30)]);
+  const intermediate = { ...doc, sourceVersions: versions("one") };
+  s.setProject(intermediate);
+  assert.deepEqual(s.setLook(null).track.fx!.items, [pattern(10), pattern(50)]);
+  assert.deepEqual(doc.track.fx!.items, [pattern(10), pattern(20)]);
+  assert.deepEqual(doc.looks![0].fx!.items, [pattern(20), pattern(30)]);
+  // The exported value wins even when it was normalized by the writer.
+  const saved = { ...doc, sourceVersions: versions("two") };
+  s.setProject(saved);
+  assert.equal(s.releaseValue(doc, two, 1, "radius", 50), false);
+  assert.equal(s.film, saved);
+  s.setProject(doc);
+  assert.equal(s.film, doc);
+  s.releaseValue(doc, one, 0, "radius", 99);
+  assert.deepEqual(s.setLook("blue").track.fx!.items, film.looks![0].fx!.items);
+  assert.deepEqual(s.setLook(null).track.fx!.items, [pattern(99), pattern(20)]);
+  s.clearReleases();
+  assert.equal(s.film, doc);
+  s.releaseValue(doc, one, 1, "radius", 40);
+  const restored = { from: doc.sourceVersions, writes: [versions("one"), versions("initial")] };
+  assert.equal(s.releaseValue(doc, restored, 1, "radius", 20), false);
+  assert.equal(s.film, doc);
+  s.releaseValue(doc, one, 1, "radius", 40);
+  const external = { ...doc, sourceVersions: versions("external") };
+  assert.equal(s.setProject(external), external);
+  assert.equal(s.releaseValue(doc, one, 1, "radius", 40), false);
+  assert.equal(s.setProject(doc), doc);
 });
 
 test("once the saved film comes back after a preview was ended, the page's film has the released value", { timeout: 30_000 }, async () => {
@@ -221,4 +270,22 @@ test("once the saved film comes back after a preview was ended, the page's film 
   switches.setProject(saved);
   assert.equal(switches.look, null);
   assert.deepEqual(switches.film.track.fx!.items, [pattern(20)]);
+});
+
+test("a plain look removes any previous source paint even with identical FX", opts, () => {
+  const painted = structuredClone(film);
+  const paint = { id: "column", binding: "a".repeat(64) } as NonNullable<FilmDoc["track"]["repaint"]>;
+  painted.track.repaint = paint;
+  const plain = shownFilm(painted, "blue");
+  assert.ok(!("repaint" in plain.track));
+  assert.equal(shownFilm(painted, null).track.repaint, paint);
+  const pending = lookPreview();
+  pending.select(plain, "blue");
+  const changed = structuredClone(plain);
+  changed.looks![0].repaint = paint;
+  assert.deepEqual(pending.incoming(changed).track.repaint, paint);
+  const edited = structuredClone(changed);
+  edited.track.repaint = { ...paint, binding: "b".repeat(64) };
+  assert.deepEqual(pending.update(edited).track.repaint, paint);
+  assert.equal(pending.id, "blue");
 });

@@ -195,6 +195,10 @@ test("draftPreviews reads film.drafts defensively and markerDraftsForDisplay tag
   ];
 
   const markers = markerDraftsForDisplay(requests, filmWithDrafts);
+  const directions = (["draft", "submitted", "taken"] as const).map(stage =>
+    mkReq({ id: "d6", stage, item: null, text: "Private words", direction: {} as Request["direction"] }));
+  assert.deepEqual(markerDraftsForDisplay(directions, filmWithDrafts).map(m => [m.name, m.tag]),
+    [["d6", "Draft"], ["d6", "Queued"], ["d6", "Picked up"]]);
   assert.deepEqual(
     markers.map((m) => ({ id: m.id, name: m.name, tag: m.tag })),
     [

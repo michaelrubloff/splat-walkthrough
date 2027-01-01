@@ -339,8 +339,10 @@ export const markerDraftsForDisplay = (
       r.item.group === "Graphics" ||
       r.item.id === "morph";
     if (!isMarker) continue;
-    const name = r.item ? r.item.name : r.text || r.id;
-    const tag = draftTagText(preview?.why);
+    const name = r.direction ? r.id : r.item ? r.item.name : r.text || r.id;
+    const tag = r.direction
+      ? r.stage === "taken" ? "Picked up" : r.stage === "submitted" ? "Queued" : "Draft"
+      : draftTagText(preview?.why);
     out.push({
       id: r.id,
       draftId,
@@ -630,6 +632,7 @@ export const createDropView = (hosts: DropViewHosts, o: DropViewOptions): DropVi
       pin.className = "draft-marker";
       pin.dataset.draftId = m.id;
       pin.dataset.stage = m.stage;
+      if (px[0] > w / 2) pin.classList.add("draft-marker-left");
       if (selectedDraftId === m.draftId) pin.classList.add("draft-marker-selected");
       pin.style.left = `${(100 * px[0]) / w}%`;
       pin.style.top = `${(100 * px[1]) / h}%`;

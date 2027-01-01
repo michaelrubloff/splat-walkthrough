@@ -14,6 +14,7 @@ Only programs that take the lock respect it: it cannot see other GPU work. Runs 
 import argparse
 import json
 import os
+import math
 import shutil
 import socket
 import subprocess
@@ -36,7 +37,10 @@ class LockBusy(Exception):
 
 
 def lock_path():
-    return Path(os.environ.get("SPLAT_GPU_LOCK") or Path.home() / ".splat-gpu/lock.json").expanduser().resolve()
+    path = Path(os.environ.get("SPLAT_GPU_LOCK") or Path.home() / ".splat-gpu/lock.json").expanduser()
+    if not path.name or path.name == ".." or deps.is_link(path):
+        raise LockBusy("choose a regular GPU lock file")
+    return path.parent.resolve() / path.name
 
 
 def process_start(pid):
@@ -110,7 +114,12 @@ def read(path):
 def holder(path=None):
     """The record of a live holder, or None when the lock is free or stale."""
     data = read(Path(path) if path else lock_path())
-    return data if data and same_process(data.get("pid"), data.get("processStart")) else None
+    if data and same_process(data.get("pid"), data.get("processStart")):
+        return data
+    # A detached launcher can survive the worker. Its birth time protects against PID reuse.
+    if data and data.get("childStart") and same_process(data.get("child"), data["childStart"]):
+        return {**data, "pid": data["child"], "processStart": data["childStart"]}
+    return None
 
 
 def describe(record):
@@ -136,8 +145,93 @@ def try_take(path, name):
 def release(path, record):
     """Remove the lock only when it is still this record's."""
     with deps.store_lock(path.parent, 30):
-        if (read(path) or {}).get("token") == record["token"]:
+        current = read(path) or {}
+        if current.get("token") != record["token"]:
+            return
+        if current.get("childStart") and same_process(current.get("child"), current["childStart"]):
+            # An interrupted parent must not invite a second worker beside its surviving child.
+            current.update(pid=current.pop("child"), processStart=current.pop("childStart"))
+            patiently(lambda: deps.write_new(path, json.dumps(current) + "\n"))
+        else:
             patiently(path.unlink)
+
+
+def track_child(record, pid):
+    """Keep a surviving render visible to later workers even if the parent crashes."""
+    path = lock_path()
+    with deps.store_lock(path.parent, 30):
+        if (read(path) or {}).get("token") != record["token"]:
+            raise LockBusy("the GPU reservation changed")
+        item = {**record, "child": pid, "childStart": process_start(pid)}
+        patiently(lambda: deps.write_new(path, json.dumps(item) + "\n"))
+
+
+def free_mib():
+    """Only use a reading for a single, unambiguous device. Never add GPU capacities."""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return None, None
+    try:
+        report = subprocess.run([smi, "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits"],
+                                capture_output=True, timeout=5)
+        value = report.stdout.strip()
+        if not report.returncode and len(value.splitlines()) == 1:
+            free, _, total = value.partition(b",")
+            return (int(free) if free.strip().isdigit() else None,
+                    int(total) if total.strip().isdigit() else None)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None, None
+
+
+def headroom(project):
+    """A floor for one frame worker, not a peak prediction. Override for specific machines."""
+    size = sum(f.stat().st_size for f in (Path(project) / "public").glob("*.ply") if f.is_file())
+    return 1024 + math.ceil(2 * size / 2**20)
+
+
+@contextmanager
+def reserve(name, project, callback=None, *, wait_s=0, min_free_mib=None, poll_s=2, warn_low_memory=False):
+    """Take the same lock as parity, then sample free VRAM. Give up the lock before waiting.
+
+    Unknown telemetry permits the automatic heuristic to be skipped. An explicit floor
+    requires a reading. A zero floor disables probing, never mutual exclusion.
+    With warn_low_memory only the automatic estimate can be exceeded at launch.
+    """
+    if min_free_mib is None:
+        min_free_mib = os.getenv("SPLAT_GPU_MIN_FREE_MIB") or None
+    if min_free_mib is not None and not str(min_free_mib).isdecimal():
+        raise LockBusy("SPLAT_GPU_MIN_FREE_MIB must be a nonnegative integer")
+    if not math.isfinite(wait_s) or wait_s < 0:
+        raise LockBusy("invalid GPU wait time")
+    floor = headroom(project) if min_free_mib is None else int(min_free_mib)
+    path = lock_path()
+    deadline = time.monotonic() + wait_s
+    while True:
+        record = try_take(path, name)
+        if record:
+            try:
+                available, total = free_mib() if floor else (0, None)
+                limit = " (SPLAT_GPU_MIN_FREE_MIB)" if warn_low_memory and min_free_mib is not None else ""
+                if total is not None and floor > total and (not warn_low_memory or min_free_mib is not None):
+                    raise LockBusy(f"GPU has {total} MiB total, need {floor} MiB{limit}")
+                if available is None and min_free_mib is not None:
+                    raise LockBusy("cannot verify requested free GPU memory on this machine" + limit)
+                if available is None or available >= floor or (warn_low_memory and min_free_mib is None):
+                    yield {**record, "freeMiB": available, "minimumMiB": floor}
+                    return
+                reason = f"only {available} MiB free on GPU, need {floor} MiB{limit}"
+            finally:
+                release(path, record)
+        else:
+            other = holder(path)
+            reason = f"the GPU is in use by {describe(other)}" if other else "the GPU reservation changed"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LockBusy(reason)
+        if callback:
+            callback(reason)
+        time.sleep(min(poll_s, remaining))
 
 
 @contextmanager
@@ -167,12 +261,16 @@ def main(argv=None):
     run = commands.add_parser("run")
     run.add_argument("--wait", type=float, default=60)
     run.add_argument("--name")
+    run.add_argument("--project", type=Path, help="check available GPU memory before starting this project's render")
+    run.add_argument("--warn-low-memory", action="store_true",
+                     help="warn and start below the automatic --project estimate, respecting explicit limits")
+    run.add_argument("--new-output", type=Path, help="reserve a new MP4 and its raw sibling after acquiring the GPU")
     run.add_argument("command", nargs=argparse.REMAINDER)
     a = parser.parse_args(argv)
     if a.action == "status":
         try:
             now = holder()
-        except OSError as exc:
+        except (OSError, LockBusy) as exc:
             print(f"gpulock: {exc}", file=sys.stderr)
             return BUSY
         print(f"held by {describe(now)}" if now else "free")
@@ -182,8 +280,28 @@ def main(argv=None):
         parser.error("give a command after --")
     command[0] = shutil.which(command[0]) or command[0]
     try:
-        with hold(a.name or Path(command[0]).name, a.wait * 60, say=lambda s: print(s, file=sys.stderr)):
-            return subprocess.run(command).returncode
+        name = a.name or Path(command[0]).name
+        def say(message):
+            print(message, file=sys.stderr, flush=True)
+        guard = (reserve(name, a.project, say, wait_s=a.wait * 60, warn_low_memory=a.warn_low_memory)
+                 if a.project is not None
+                 else hold(name, a.wait * 60, say=say))
+        with guard as record:
+            if a.new_output:
+                if any(os.path.lexists(p) for p in (a.new_output, a.new_output.with_suffix(".raw.mp4"))):
+                    raise LockBusy("render output already exists")
+            if a.warn_low_memory and record.get("freeMiB") is not None and record["freeMiB"] < record["minimumMiB"]:
+                print(f'[gpulock] warning Low graphics memory. {record["freeMiB"]:,} MiB free and this scan may need '
+                      f'about {record["minimumMiB"]:,} MiB. The render may fail or run slowly.', flush=True)
+            if a.new_output:
+                print("[gpulock] output reserved", flush=True)
+            with subprocess.Popen(command) as child:
+                try:
+                    track_child(record, child.pid)
+                except Exception as exc:
+                    # The job has already launched. A busy exit here could cause a duplicate render.
+                    say(f"gpulock: warning: could not track the running child: {exc}")
+                return child.wait()
     except (LockBusy, deps.DepsError) as exc:
         print(f"gpulock: {exc}", file=sys.stderr)
         return BUSY

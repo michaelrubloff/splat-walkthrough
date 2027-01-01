@@ -266,6 +266,8 @@ export type ScreenItem = Base & {
 export type GfxConfig = {
   items: GfxItem[];
   theme?: string;
+  /** Experimental. Let worn rims on dark fitted plates catch light. Off by default. */
+  darkWear?: boolean;
   place?: PlaceSheet;
   fit?: boolean;
   project?: string;

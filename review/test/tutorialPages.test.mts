@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -6,7 +7,8 @@ import { readLook } from "../../core/src/look.ts";
 import { FIELD_CLASS } from "../../core/src/lookFields.ts";
 import { levelState, readLevels, REPO } from "../../tutorial/lib/levels.mts";
 import { writeFilm } from "../src/film.mts";
-import { SLOW } from "./helpers.mts";
+import { choices, parseAddress } from "../src/page/compare/compareState.ts";
+import { SLOW, WAIT_MS } from "./helpers.mts";
 import { applyStatements, checkEffects, tutorialProject } from "./tutorialProject.mts";
 
 const TUTORIAL = resolve(REPO, "tutorial");
@@ -16,8 +18,11 @@ const pages = levels.filter(l => l.page && existsSync(resolve(TUTORIAL, l.page))
 const blocks = (text: string, kind: string) => [...text.matchAll(new RegExp("^```" + kind + "\\n([^]*?)^```$", "gm"))].map(m => m[1]);
 const literal = (code: string) => new Function(`return (${code});`)() as unknown;
 
-test("the start page and the snow level are ready on this checkout", SLOW, () => {
-  for (const id of ["start", "snow"]) assert.equal(levelState(levels.find(l => l.id === id)!), "ready", id);
+test("the start page links each available lesson", SLOW, () => {
+  const start = pages.find(p => p.level.id === "start")!.text;
+  for (const level of levels.slice(1)) {
+    if (levelState(level) === "ready") assert.ok(start.includes("](" + level.page + ")"), level.id);
+  }
 });
 
 for (const { level, text } of pages) {
@@ -47,7 +52,7 @@ for (const { level, text } of pages) {
     assert.deepEqual(doc.looks?.map(l => [l.id, l.problem]), [[level.look, null]]);
     const cue = doc.looks![0].cues[0] as Record<string, unknown>;
     for (const [key, value] of Object.entries(level.effects?.[0] ?? {})) {
-      if (key !== "sky" && key !== "stars") assert.deepEqual(cue[key], value, `the look and the film line differ in ${key}`);
+      assert.deepEqual(cue[key], value, `the look and the film line differ in ${key}`);
     }
   });
 
@@ -67,7 +72,16 @@ for (const { level, text } of pages) {
     }
     for (const [, link] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
       if (/^https:/.test(link)) assert.match(link, /^https:\/\/(superspl\.at|nodejs\.org|github\.com\/michaelrubloff)\//);
-      else assert.ok(existsSync(resolve(TUTORIAL, link.split("#")[0])), `broken link ${link}`);
+      else {
+        const [path, anchor] = link.split("#");
+        const file = resolve(TUTORIAL, path);
+        assert.ok(existsSync(file), `broken link ${link}`);
+        if (anchor) {
+          const headings = [...readFileSync(file, "utf8").matchAll(/^#+ (.+)$/gm)];
+          assert.ok(headings.some(([, title]) => title.toLowerCase().replace(/[^\w -]/g, "").replaceAll(" ", "-") === anchor),
+            `missing heading for ${link}`);
+        }
+      }
     }
   });
 
@@ -82,6 +96,43 @@ for (const { level, text } of pages) {
     }
   });
 }
+
+test("saved snow and night keep their timing and appear beside the original in Compare", SLOW, async t => {
+  const dir = tutorialProject(t);
+  const folder = join(dir, "src/looks");
+  mkdirSync(folder);
+  const fits: Record<string, unknown> = {};
+  for (const { level, text } of pages) {
+    if (!level.look) continue;
+    const name = level.look + ".json";
+    copyFileSync(join(TUTORIAL, "looks", name), join(folder, name));
+    const config = blocks(text, "json").map(b => JSON.parse(b)).find(b => b.format === "splat-walkthrough-looks");
+    Object.assign(fits, config.fits);
+    writeFileSync(join(folder, "looks.json"), JSON.stringify({ ...config, fits }));
+  }
+  const { film } = await writeFilm(dir);
+  assert.equal(film.track.fx, undefined);
+  assert.ok(film.background && "sky" in film.background);
+  const versions = choices(film);
+  assert.deepEqual(versions.map(v => v.id).sort(), ["blue-night", "film", "first-snow"].sort());
+  for (const { level, text } of pages) {
+    if (!level.look) continue;
+    const command = blocks(text, "sh").find(s => s.startsWith("node scripts/export-look.mts "));
+    assert.ok(command, "the lesson shows how to check the fitted look");
+    assert.equal(command.trim(), "node scripts/export-look.mts " + level.look + " --inspect");
+    const run = spawnSync(process.execPath, command.trim().split(" ").slice(1), { cwd: dir, encoding: "utf8", timeout: WAIT_MS });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const { look } = JSON.parse(run.stdout);
+    assert.deepEqual(look.unset, []);
+    assert.deepEqual(look.cues, film.looks!.find(l => l.id === level.look)!.cues);
+    for (const [key, value] of Object.entries(level.effects![0])) assert.deepEqual(look.cues[0][key], value, key);
+    const query = /\/compare(\?a=film&b=[a-z-]+&t=\d+)/.exec(text);
+    assert.ok(query, "the lesson links to a comparison with the original");
+    assert.deepEqual(parseAddress(film, query[1]), {
+      a: "film", b: level.look, at: 0.5, frame: 8 * film.track.fps, message: "",
+    });
+  }
+});
 
 test("the start page lists every level, and types no state that could go stale", SLOW, () => {
   const text = pages.find(p => p.level.id === "start")!.text;

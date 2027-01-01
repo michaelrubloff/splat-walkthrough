@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import {
   FX_DISSOLVE as D, FX_FLOW, FX_LUMA, FX_NIGHT as N, FX_RIPPLE as R, FX_SCAN as S, FX_SNOW as W, FX_UNROLL as U,
-  fxHash, fxItemActive, fxMathGlsl, fxUnitColor,
+  fxHash, fxItemActive, fxMathGlsl, fxNightCall, fxUnitColor,
 } from "../src/fxMath.ts";
 import { PATTERN_DEFAULTS, PATTERN_SHOWCASE, type PatternSettings } from "../src/morphlab/defaults.ts";
 import { PATTERN_MODES, type PatternMode } from "../src/morphlab/modes.ts";
@@ -97,10 +97,7 @@ function twin(it: FxItem, time: number) {
     switch (it.kind) {
       case "dissolve": return `fxDissolveSplat(int(inRow), fxTime, ${x(it.t0)}, ${x(it.tBack)}, ${v3(it.anchor)}, ${x(it.speed)}, ${x(it.reach)}, ${x(it.minY)}, ${x(it.edge)}, ${x(glowKey)}, pos, scl, rgba)`;
       case "scan": return `fxScanSplat(int(inRow), fxTime, ${x(it.t0)}, ${v3(it.from)}, ${v3(it.dir)}, ${x(it.speed)}, ${x(it.reach)}, ${x(it.depth)}, ${v3(it.low)}, ${v3(it.high)}, ${x(glowKey)}, pos, scl, rgba)`;
-      case "night": {
-        const p = it.pick, zero = [0, 0, 0];
-        return `fxNightSplat(fxTime, ${x(it.t0)}, ${x(it.fall)}, ${x(it.tDawn)}, ${x(it.rise)}, ${!!p}, ${v3(fxUnitColor(p?.rgb ?? zero))}, ${x(p?.tol ?? 0)}, ${x(p?.minY ?? 0)}, ${v3(p?.at ?? zero)}, ${!!p?.normal}, ${v3(p?.normal ?? zero)}, ${x(p?.half ?? 0)}, ${x(p?.radius ?? 0)}, ${v3(fxUnitColor(p?.lit ?? zero))}, ${x(p?.gain ?? 0)}, ${x(p?.reach ?? 1)}, ${x(glowKey)}, pos, rgba)`;
-      }
+      case "night": return fxNightCall(it, glowKey, "fxTime");
       // The haze depends on the lens and is never saved.
       case "snow": return `fxSnowSettleSplat(fxTime, fxLens, ${x(it.t0)}, ${x(it.grow)}, ${x(it.tMelt)}, ${x(it.melt)}, 0.0, pos, scl, quat, rgba)`;
       case "unroll": return `fxUnrollSplat(int(inRow), fxTime, ${x(it.t0)}, ${v3(it.from)}, ${v3(it.dir)}, ${x(it.speed)}, ${x(it.lead)}, ${x(it.zone)}, ${x(it.twist)}, ${x(it.reach)}, ${x(glowKey)}, pos, scl, rgba, quat)`;
@@ -121,7 +118,7 @@ function twin(it: FxItem, time: number) {
       vec3 scl = inScales * ${x(size.x)};
       vec4 quat = fxQuatMul(vec4(${q}), inQuaternion);
       vec4 rgba = vec4(inRgb, inOpacity);
-      ${call};
+      ${call}${it.kind === "night" ? "" : ";"}
       outCenter = inCenter + (mat4(${list(place.clone().invert().toArray())}) * vec4(pos - world, 0.0)).xyz;
       outScales = scl / ${x(size.x)};
       outQuaternion = fxQuatMul(vec4(${back}), quat);
@@ -361,6 +358,34 @@ test("a night pick includes the radius boundary and keeps its spill beyond it", 
     assert.deepEqual(color(bounded, i), color(i < 2 ? original : spill, i));
     assert.notDeepEqual(color(spill, i), color(dark, i));
     if (i < 4) assert.notDeepEqual(color(original, i), color(spill, i));
+  }
+});
+
+test("night lights read the same color, darken once and never stack emission or spill", { timeout: 30000 }, async () => {
+  const a = { ...pick, at: [0, 1, 0], radius: 0.5 };
+  const b = { ...a, at: [3, 1, 0], lit: [0.3, 0.8, 1], gain: 3 };
+  const samples = [0, 0.5, 1, 2, 2.5, 3, 50];
+  const rows = new Float32Array(samples.flatMap(x => [x, 1, 0, 1, 1, 1, 0, 0, 0, 1, ...a.rgb, 1]));
+  const row = (data: Float32Array, i: number) => data.slice(i * SPLAT_FLOATS, (i + 1) * SPLAT_FLOATS);
+  for (const time of [0, 2, 4, 7, 9]) {
+    const bake = async (first: typeof a, ...more: typeof a[]) =>
+      run(await fxKernel([{ ...night, pick: first, morePicks: more }], { ...opts(time), matrix: new Matrix4().toArray() }), rows);
+    const first = await bake(a), second = await bake(b), pair = await bake(a, b);
+    assert.deepEqual(await bake(a, a), first);
+    assert.deepEqual(await bake(b, a), pair);
+    assert.deepEqual(await bake(a, b, b, a), pair);
+    for (const i of [0, 1, 4, 5]) assert.deepEqual(row(pair, i), row(i < 2 ? first : second, i));
+    for (const i of [2, 3, 6]) {
+      const expected = row(first, i).map((v, k) => Math.max(v, row(second, i)[k]));
+      assert.deepEqual(row(pair, i), expected);
+    }
+    const overlap = await bake(a, { ...b, at: a.at });
+    assert.deepEqual(row(overlap, 0), row(await bake({ ...b, at: a.at }), 0));
+    if (time === 0 || time === 9) assert.deepEqual(pair, rows);
+    else {
+      const it = { ...night, pick: a, morePicks: [b] };
+      same("multiple lights", run(await fxKernel([it], opts(time))), run(twin(it, time)), 1e-5);
+    }
   }
 });
 

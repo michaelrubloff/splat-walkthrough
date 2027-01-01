@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { rowIdentity, type Repaint } from "../src/repaint.ts";
 import { FX_SAVE, fxDefGlows } from "../src/fxMath.ts";
 import { fxFor, RESOLVED_GFX, sameBackground, type FxFilm } from "../src/fxState.ts";
 import { checkLookId, isLookId, quoted, readApplied, readFit, readLook, type Fit, type FittedLook, type Look, type LookOptions, type Moment } from "../src/look.ts";
@@ -12,7 +13,7 @@ import type { Exposure, FxItem } from "../src/track.ts";
 import { checkFx } from "./fxRules.mts";
 
 export type ResolvedLook = Omit<FittedLook, "background"> & FxFilm & {
-  note?: string; lookHash: string; repaintKey: null; needsMetering: boolean;
+  note?: string; lookHash: string; repaintKey: string | null; repaint?: Repaint; needsMetering: boolean;
   needs: ("sky" | "pick" | "floor")[]; engines: ("remotion" | "hyperframes" | "playcanvas")[];
   perPixel: boolean; notSaved: string[]; exposure?: Exposure;
 };
@@ -181,9 +182,18 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
   }
   if (failures.length) throw new Error(`Look ${id}: ${failures.join("\n")}`);
 
+  const repaint = look?.repaint?.[0];
+  if (repaint) {
+    if (createHash("sha256").update(rowIdentity(repaint)).digest("hex") !== repaint.binding)
+      throw Error("Repaint row binding changed. Export the selection again.");
+    const file = PLACES[repaint.place]?.files[0];
+    if (!file || !/\.ply$/i.test(file) || statSync(resolve(project, "public", file), { throwIfNoEntry: false })?.size !== repaint.bytes)
+      throw Error("Repaint needs its matching project PLY.");
+    film.report.push("Repaint applies to the whole walk. Source bytes are checked as the scan opens.");
+  }
   const items = film.fx?.items ?? [];
   const engines: ResolvedLook["engines"] = ["remotion", "hyperframes"];
-  if (PLACES.length === 1 && !PLACES[0].added && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern" || it.kind === "fog" || it.kind === "grade")) engines.push("playcanvas");
+  if (!repaint && PLACES.length === 1 && !PLACES[0].added && !RESOLVED_GFX.items.length && !items.some(it => it.kind === "pattern" || it.kind === "fog" || it.kind === "grade" || (it.kind === "snow" && it.shelter))) engines.push("playcanvas");
   const needs = new Set<ResolvedLook["needs"][number]>();
   for (const e of look?.effects ?? []) {
     if (e.kind === "night" && (e.sky || e.stars)) needs.add("sky");
@@ -191,6 +201,7 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
     if (e.kind === "snow" || e.kind === "builtSnow" || ("from" in e && e.from === "floor")) needs.add("floor");
   }
   const lost = new Set<string>();
+  if (repaint) lost.add("Repaint is applied when loading the scan and cannot be baked into a saved splat.");
   if (PLACES.some(p => p.added?.includes("snow.ply"))) lost.add(FX_SAVE.builtSnow.sentence);
   for (const item of items.slice(film.authored - fitted.cues.length, film.authored)) {
     const reason = limitation(item);
@@ -202,8 +213,8 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
   const perPixel = glow || !!film.background || items.some(it => it.kind === "fog" || (it.kind === "night" && it.sky));
   const lookHash = digest(look ? { look, fit, ...used } : { id });
   return {
-    ...fitted, ...film, ...(look?.note !== undefined && { note: look.note }), lookHash, repaintKey: null,
-    needsMetering: !sameBackground(film.background, fxFor().background),
+    ...fitted, ...film, ...(look?.note !== undefined && { note: look.note }), lookHash, repaintKey: repaint ? digest(repaint) : null, ...(repaint && { repaint }),
+    needsMetering: !!repaint || !sameBackground(film.background, fxFor().background),
     needs: [...needs], engines, perPixel, notSaved: [...lost],
   };
 }

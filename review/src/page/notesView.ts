@@ -338,7 +338,8 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
     btnSave.disabled = !ready || busy;
     btnSave.textContent = saving ? "Saving..." : "Save";
     btnCancel.disabled = saving;
-    btnPickSpot.disabled = !ready || busy;
+    btnPickSpot.disabled = !ready || busy || !!film?.starterScene;
+    btnPickSpot.title = film?.starterScene ? "Calibrate before marking a measured spot." : "";
     btnClearSpot.disabled = busy;
     btnClearSpot.hidden = pickedPoint === null || picking;
     editorTextarea.disabled = saving;
@@ -509,7 +510,7 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
       textEl.textContent = note.text;
       content.appendChild(textEl);
 
-      if (note.point !== null) {
+      if (!film?.starterScene && note.point !== null) {
         const ptEl = document.createElement("div");
         ptEl.className = "note-point";
         const distPart =

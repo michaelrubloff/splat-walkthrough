@@ -6,8 +6,9 @@ Snow starts to fall on Queensboro Plaza as the walker sets off. It settles on th
 
 ## Before you start
 
-Open the film with the start command in [the start page](README.md). Your film is `src/blocking.ts` in the
-`queensboro-tutorial` folder. Each step below replaces the whole `EFFECTS` line. Save, and look at the window.
+Open the film from [the start page](README.md). Your film is `src/blocking.ts` in the `queensboro-tutorial` folder.
+If you tried night first, restore the `BACKGROUND` line from [the starter film](film/blocking.ts) when adding
+snow. Each step replaces the whole `EFFECTS` declaration. Save and play.
 
 ## With your agent
 
@@ -57,16 +58,21 @@ export const EFFECTS: FxCue[] = [{ kind: "snow", at: { a: ["dep", 0], o: 0.5 }, 
 
 ## Go further
 
-Keep it as a look, a small file you can use in any film. Copy `tutorial/looks/first-snow.json` into a new folder `src/looks`
-in the film. Save this beside it as `looks.json`, to start it at the same moment:
+Save the example as a look. Copy [first-snow.json](looks/first-snow.json) to the film's `src/looks` folder,
+creating it if needed. If `looks.json` is already there, add just the `"first-snow"` entry inside `"fits"`.
+Separate entries with a comma. Otherwise save the whole block as `looks.json` beside `first-snow.json`.
 
 ```json
 { "format": "splat-walkthrough-looks", "version": 1,
   "fits": { "first-snow": { "when": { "at": { "a": ["dep", 0], "o": 0.5 } } } } }
 ```
 
-See what it does to this film, in the film's folder:
+Restore the original `EFFECTS` and `BACKGROUND` from [the starter film](film/blocking.ts) so snow runs only once.
+Check the look in the film's folder.
 
 ```sh
 node scripts/export-look.mts first-snow --inspect
 ```
+
+[Compare with daylight](README.md#compare-with-daylight) at `/compare?a=film&b=first-snow&t=8`.
+Next, try [night](4-night.md).

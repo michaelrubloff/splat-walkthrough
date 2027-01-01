@@ -30,7 +30,7 @@ export type History = {
   record(rels: string[], who: HistoryStep["who"], label: string, requestId?: string | null, caller?: string): HistoryStep | null;
   lastStepId(): number;
   /** `caller`: whose own edits fold in, one caller or several (an adopted request's earlier takers too, each up to its handover). */
-  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[]): GroupResult;
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[], directedStep?: number): GroupResult;
   undo(): HistoryStep;
   list(limit?: number): HistoryStep[];
   onUndoAgent(cb: (requestId: string) => void): void;
@@ -302,7 +302,7 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     if (pending.size) record([...pending.keys()], "outside", outsideLabel);
   }
 
-  function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[]): GroupResult {
+  function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[], directedStep?: number): GroupResult {
     // Closing a request and grouping its writes may run before fs.watch.
     record(roots, "outside", outsideLabel);
     flushNewFiles();
@@ -313,7 +313,10 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       upTo.set(id, Math.max(upTo.get(id) ?? -Infinity, until));
     }
     // Folded into the request's one step: outside writes since the take, and the callers' own edits (agent steps with no request yet).
+    // A directed edit has an exact journal id. A concurrent save by hand belongs
+    // to the user even if it happened between take and close.
     const foldable = (step: HistoryStep) => step.id > sinceStepId &&
+      (directedStep === undefined || (step.id === directedStep && step.who === "agent")) &&
       (step.who === "outside" || (step.who === "agent" && step.requestId === null && step.caller !== undefined && step.id <= (upTo.get(step.caller) ?? -Infinity)));
     // Per file, the newest step that is not folded (the user's window edit, another agent's, another request's).
     // Moving a write to that file past it would break the file's undo chain, so earlier writes to it stay where they are.
@@ -347,6 +350,9 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     }
     // A file created and deleted inside the request (an editor's or sed's temp file, a lock) is no change: it is left out.
     const files = [...grouped.values()].filter((f) => f.before !== null || f.after !== null);
+    if (directedStep !== undefined && files.length === 0) {
+      throw new Error("The directed edit is no longer the current change. Recheck the film before closing");
+    }
     // Always one agent step per close, even when it folds no film file: undo reopens the request through it.
     const step = makeStep(files, "agent", label, requestId);
     save([...keep, step]);

@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { FxItem, FxDef } from "../src/track.ts";
 import type { Engine, PlaceObject } from "../src/phone.ts";
-import type { GpuArrays } from "@sparkjsdev/radix";
+import type { AnySplatGenerator, GpuArrays } from "@sparkjsdev/radix";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const hook = registerHooks({ resolve(name, context, next) {
@@ -173,13 +173,14 @@ test("built snow seeks through growth and thaw on its added file alone", t => {
   t.after(() => fx.dispose());
   fx.install(layers);
   assert.deepEqual(modifiersFor({ ...def, items: [cue, ...items] }, 0, "added"), items);
+  const unchanged: PlaceObject[] = [capture, sky, extra];
   for (const [time, depth] of [[1, 0], [2, .05], [3, .1], [7, 0], [6, .05], [0, 0], [4, .1], [2, .05]]) {
     fx.update(time, lens);
     assert.equal(builtSnowAt(cue, time, .1).rise, Math.fround(depth));
     assert.equal(builtSnowAt(cue, time, .02).rise, Math.fround(depth / 5));
     assert.equal(snow.visible, depth > 0);
     assert.equal(snow.object === stored, depth !== .05);
-    for (const entry of [capture, sky, extra]) {
+    for (const entry of unchanged) {
       assert.equal(entry.object, stored);
       assert.equal(entry.visible, true);
     }
@@ -208,6 +209,7 @@ test("snow still recolors the capture, while built snow rises and fades with haz
   assert.throws(() => snowDepths(["snow_mm 0 1"], 2), /snowbuild/);
   const depths = snowDepths(["snow_mm 0 2 1"], 3);
   t.after(() => depths.dispose());
+  assert.ok(depths.image.data);
   assert.deepEqual(Array.from(depths.image.data.slice(0, 3)), [.001, .001, .002].map(Math.fround));
   const { vec3, vec4, uint, float, Fn, uniform } = TSL;
   const flakes = createFx({ ...def, items: [items[3]] }, def.glowKey);
@@ -259,7 +261,7 @@ for (const timed of [false, true]) {
         undefined, undefined, undefined, { depths, weight: timed ? uniform(.5) : float(1) })],
     });
     for (const lang of ["WGSL", "GLSL"] as const) {
-      const compile = (generator: typeof stored.generator) => shaderBuilder(lang)(Fn(() => {
+      const compile = (generator: AnySplatGenerator) => shaderBuilder(lang)(Fn(() => {
         const s = GpuSplats.splatOf(generator, uint(1));
         return vec4(s.get("center").add(s.get("rgb")), s.get("opacity"));
       })());
@@ -418,6 +420,40 @@ for (const language of ["WGSL", "GLSL"] as const) {
   });
 }
 
+test("PlayCanvas keeps the original night shader for zero or one light", { timeout: 5000 }, async t => {
+  // Resolve the adapter's shared imports as they would be laid out in a generated project.
+  const adapter = new URL("../../adapters/playcanvas/src/pc/fx-shader.ts", import.meta.url);
+  const hook = registerHooks({ resolve(name, context, next) {
+    if (context.parentURL === adapter.href && name.startsWith("../")) {
+      return next(new URL("../src/" + name.slice(3), import.meta.url).href, context);
+    }
+    return next(name, context);
+  } });
+  t.after(() => hook.deregister());
+  const { buildFxShader } = await import(adapter.href);
+  const night: FxItem = { kind: "night", place: 0, t0: 1.2, fall: 1.6, tDawn: 6.5, rise: 1.4, stars: null, sky: null, pick: null };
+  const pick = { rgb: [0.85, 0.35, 0.25], tol: 0.45, minY: 1.2, at: [-1.2, 2.5, 3.1], normal: null,
+    half: 8, lit: [1, 0.5, 0.15], gain: 3, reach: 16 };
+  const bounded = { ...pick, normal: [0.6, 0, -0.8], radius: 1.5 };
+  const pair = { ...night, pick, morePicks: [{ ...bounded, gain: 4 }] };
+  const shader = (...items: FxItem[]) => buildFxShader({ items, glowKey: 1.05, glow: 0.5 });
+  const hash = (item: FxItem) => {
+    const { decls, body } = shader(item);
+    return createHash("sha256").update(decls + "\n" + body).digest("hex");
+  };
+  // Exact buildFxShader output at bf70ff4, including both capture and sky calls.
+  assert.equal(hash(night), "a8b61510673febe758073049c0809625e5fd00f97282a25783b10007b882589f");
+  assert.equal(hash({ ...night, pick }), "d7ee652f2481d2dba2542072cc5c2a062ddee08ea29fe0b98d1aaaa5cd1e89d1");
+  assert.equal(hash({ ...night, pick: bounded }), "f2e7c526c2093c94331aa7754538fe1f565e389a88a7bfea66d0f4b123aaeec6");
+  // The list shader stays as generated at 958d331. Both signatures can occur in one film.
+  assert.equal(hash(pair), "2b24c6f457b95cb2c68ab85f9722dbc3e79e8a4041f59415129c0a334d1d9448");
+  const { decls, body } = shader(night, pair);
+  assert.equal(decls.match(/void fxNightSplat\(/g)?.length, 2);
+  assert.equal(decls.match(/void fxNightStarSplat\(/g)?.length, 1);
+  assert.match(body, /fxNightSplat\(t,/);
+  assert.match(body, /fxNightSplat\(nightWeight,/);
+});
+
 test("fog validates every field, never wraps a reader, seeks and rejects unsupported films by line", { timeout: 30000 }, async t => {
   const { directorFixture, removeTempProject } = await import("../../review/test/helpers.mts");
   const { pathToFileURL } = await import("node:url");
@@ -492,7 +528,8 @@ for (const language of ["WGSL", "GLSL"] as const) {
     const compile = shaderBuilder(language);
     const { vec3, vec4, uint, float, Fn, uniform } = TSL;
     const clock = uniform(0), lens = uniform(new THREE.Vector3());
-    const shaderOf = (stack: FxItem[], field: string) => compile(Fn(() => {
+    const fields = ["center", "scales", "quaternion"] as const;
+    const shaderOf = (stack: FxItem[], field: "rgb" | typeof fields[number]) => compile(Fn(() => {
       const s = createWorldModifier(stack, 2, clock, lens, new THREE.Matrix4())(
         GpuSplats.Splat(vec3(1), vec3(0.01), vec4(0, 0, 0, 1), vec3(0.4), float(1), uint(0)));
       return field === "rgb" ? vec4(s.get("rgb"), s.get("opacity")) : vec4(s.get(field), 1);
@@ -505,7 +542,7 @@ for (const language of ["WGSL", "GLSL"] as const) {
     }
     assert.doesNotMatch(shaderOf(items, "rgb"), /-0\.05(8|79999)/);
     // Position, size and turn stay as stored; the unroll shows that the pattern finds a write.
-    const writes = (it: FxItem) => ["center", "scales", "quaternion"].filter(f => new RegExp(`\\.${f}\\s*=[^=]`).test(shaderOf([it], f)));
+    const writes = (it: FxItem) => fields.filter(f => new RegExp(`\\.${f}\\s*=[^=]`).test(shaderOf([it], f)));
     assert.deepEqual(writes(items[4]), ["center", "scales", "quaternion"]);
     assert.deepEqual(writes(grade), []);
   });

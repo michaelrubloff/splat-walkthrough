@@ -38,7 +38,7 @@ const portalPeelFade = (start: Node, end: Node, t: Node) => smoothstep(start, en
 
 type Fields = { pos: Node; scl: Node; rgba: Node };
 
-export function createPortalShaders(look: PortalLook) {
+export function createPortalShaders(look: PortalLook, onRim: (point: Node) => Node = p => p) {
   // The GLSL templates embed look colors and spin to four decimal places.
   const color = (v: number[]) => vec3(...v.map(x => Number(x.toFixed(4))));
   const spin = float(Number(look.spin.toFixed(4)));
@@ -69,7 +69,7 @@ export function createPortalShaders(look: PortalLook) {
       const ang = a0.add(spin.mul(t));
       const rr = radius.mul(w.mul(Motion.ringRadiusArc).add(Motion.ringRadiusBase)
         .mul(pHash(i, n.add(4)).sub(0.5)).add(1)).add(pHash(i, 5).sub(0.5).mul(Motion.ringRadiusJitter));
-      pos.assign(vec3(cos(ang).mul(rr), sin(ang).mul(rr), sgn.mul(pHash(i, 6).mul(Motion.ringZSpan).add(Motion.ringZBase))));
+      pos.assign(onRim(vec3(cos(ang).mul(rr), sin(ang).mul(rr), sgn.mul(pHash(i, 6).mul(Motion.ringZSpan).add(Motion.ringZBase)))));
       const hot = phase.oneMinus().mul(w);
       rgb.assign(pEmber(float(Color.ringEmberBase).sub(hot.mul(Color.ringEmberHot))));
       const keep = w.mul(Color.ringKeepArc).add(Color.ringKeepBase).mul(smoothstep(0, Color.ringKeepRadiusMax, radius.div(rm)));
@@ -100,7 +100,8 @@ export function createPortalShaders(look: PortalLook) {
         const vel = et.mul(v).add(er.mul(pHash(s, n.add(16)).mul(Motion.sparkRadialSpan).add(Motion.sparkRadialBase)))
           .add(vec3(0, 0, sgn.mul(pHash(s, n.add(17)).mul(Motion.sparkNormalSpan).add(Motion.sparkNormalBase))));
         const ad = exp(age.mul(-Motion.drag)).oneMinus().div(Motion.drag);
-        pos.assign(er.mul(rb).add(vec3(0, 0, sgn.mul(Motion.sparkZBase))).add(vel.mul(ad))
+        // Only the birth position follows the contour. Keep flight, gravity and floor bounce in meters.
+        pos.assign(onRim(er.mul(rb)).add(vec3(0, 0, sgn.mul(Motion.sparkZBase))).add(vel.mul(ad))
           .add(vec3(0, -1, 0).mul(Motion.gravity).mul(age).mul(age)));
         const gy = gnd.add(Motion.groundOffset);
         If(pos.y.lessThan(gy), () => { pos.y.assign(gy.add(gy.sub(pos.y).mul(Motion.bounceRestitution))); });
@@ -115,7 +116,7 @@ export function createPortalShaders(look: PortalLook) {
       const g = float(i.sub(int(sparkEnd)));
       const a0 = g.div(Math.max(1, look.haze)).mul(Motion.twoPi);
       const ang = a0.add(t.mul(Motion.hazeSpin));
-      pos.assign(vec3(cos(ang).mul(radius), sin(ang).mul(radius), sgn.mul(Motion.hazeZ)));
+      pos.assign(onRim(vec3(cos(ang).mul(radius), sin(ang).mul(radius), sgn.mul(Motion.hazeZ))));
       rgb.assign(color(look.hazeRgb).div(gain).mul(Color.hazeRgbScale));
       alpha.assign(lit.mul(Color.hazeAlpha).mul(pArc(a0.add(t.mul(Color.hazeArcSpin)), t))
         .mul(smoothstep(Color.hazeRadiusMin, Color.hazeRadiusMax, radius.div(rm))));

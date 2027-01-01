@@ -42,10 +42,13 @@ export type FilmValues = {
 export type FilmLook = {
   id: string; name: string; note?: string; cues: FxCue[];
   fx?: Track["fx"]; fxWindows?: [number, number][]; background: Background | null;
-  fxKey: string; repaintKey: null; report: string[]; problem: string | null;
+  fxKey: string; repaintKey: string | null; repaint?: Track["repaint"]; report: string[]; problem: string | null;
   engines?: ("remotion" | "hyperframes" | "playcanvas")[];
 };
 export type FilmDoc = {
+  calibrated?: boolean;
+  calibrationTodo?: boolean;
+  starterScene?: boolean;
   looks?: FilmLook[];
   format: "splat-walkthrough-film";
   version: 1;

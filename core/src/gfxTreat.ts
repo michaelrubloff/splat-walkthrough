@@ -6,7 +6,7 @@ import { abs, cameraPosition, dot, float, floor, fract, materialReference, max, 
 import { fitSurfaces } from "./fitLight.ts";
 import { FX_LUMA } from "./fxMath.ts";
 import { rng } from "./gfxLook.ts";
-import { type Ops, uvSpansPlate, WEAR_STRENGTH, wearField } from "./gfxWear.ts";
+import { type Ops, plateWear, uvSpansPlate, WEAR_STRENGTH, wearField } from "./gfxWear.ts";
 import type { Treatment } from "./themes.ts";
 
 /** Choose without replacement so even short runs have a predictable dead count. */
@@ -119,7 +119,7 @@ export function plateUv<G extends BufferGeometry>(g: G): G {
   return g;
 }
 
-export function applyTreatments(mat: Material, treatments: Treatment[], seed: number, wearRivets = true): void {
+export function applyTreatments(mat: Material, treatments: Treatment[], seed: number, wearRivets = true, darkWear = false): void {
   if (!treatments.length) return;
   const s = fitSurfaces.get(mat);
   if (!s) throw new Error("graphic treatments require a fitted material");
@@ -142,11 +142,11 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
       case "neglected":
       case "grime":
       case "rust": {
-        // Grime and rust are one multiplicative tint (gfxWear.ts), edge-, bottom- and drip-weighted, never paint.
+        // The optional deposit and the original tint share the same edge, bottom and drip field.
         if (treatment === "rust" && s.rustproof) break; // glass does not rust
         const strength = WEAR_STRENGTH[treatment];
         const q = uv();
-        const w = wearField(nodeOps, q.x, q.y, smoothstep(0, 1, normalWorld.y), seed, strength, wearRivets);
+        const w = wearField(nodeOps, q.x, q.y, smoothstep(0, 1, normalWorld.y), seed, strength, wearRivets, darkWear);
         let gate = wearGates.get(mat);
         if (!gate) {
           mat.userData.wearGate = 1;
@@ -156,7 +156,9 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
         const grime = strength.grime, rust = strength.rust;
         const tint = w.factor.map(f => mix(float(1), f, g)) as [N, N, N];
         w.grime = w.grime.mul(g); w.rust = w.rust.mul(g);
-        s.albedo = s.albedo.mul(vec3(...tint));
+        s.albedo = darkWear
+          ? vec3(...plateWear(nodeOps, [s.albedo.x, s.albedo.y, s.albedo.z], tint, w.grime, w.depositRust?.mul(g) ?? w.rust))
+          : s.albedo.mul(vec3(...tint));
         if (grime) s.roughness = mix(s.roughness, 1, w.grime);
         if (rust) {
           s.roughness = mix(s.roughness, 0.95, w.rust);

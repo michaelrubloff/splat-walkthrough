@@ -1,18 +1,21 @@
 // Each draw reads the film clock, world-space lens and stored splat index. Seeking
 // to a frame selects the same objects and uniforms as rendering it in sequence.
+import { Loop, uniformArray } from "three/tsl";
 import { Color, DataTexture, FloatType, Matrix4, Quaternion, RedFormat, Vector3 } from "three/webgpu";
 import { GpuSplats, SplatGenerator, SplatProjector, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
-import { FX_ON_SKY, builtSnowAt, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
+import { FX_LUMA, FX_NIGHT, FX_ON_SKY, builtSnowAt, fxDefGlows, fxMovesCapture, fxSkyAt, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
   builtSnowHaze, fxDissolveSplat, fxGradeSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
 } from "./fx.tsl.ts";
 import type { PlaceObject } from "./phone.ts";
+import { snowBins } from "./snowDepth.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
 import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
 import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
+import { roofHeights, type AirMap } from "./air.ts";
 import { weatherAt } from "./weatherMath.ts";
 import { withoutSplats, type Formations } from "./formationDraw.ts";
 import { fxWindow, type FxDef, type FxItem } from "./track.ts";
@@ -98,6 +101,43 @@ export function spillGainNode(state: PieceLightState, position: TslNode): TslNod
   return gain;
 }
 
+// Like a night pick, add light even on a dark receiver. Fade to zero at the lamp's reach.
+// The shade on a string bulb cuts the light above its rim. Rough splat normals get the same
+// allowance as daylight spill.
+export function nightPoolNode(sphere: TslNode, tint: TslNode, position: TslNode, normal: TslNode, wall?: TslNode, downReach?: number) {
+  const v = sphere.xyz.sub(position), d2 = v.dot(v);
+  const toward = v.div(d2.max(1e-6).sqrt());
+  // Blend to the requested reach directly below the bulb. Squaring the cosine
+  // keeps the transition smooth at the horizontal and leaves the ceiling alone.
+  let radius = sphere.w;
+  if (downReach !== undefined) {
+    const down = toward.y.max(0);
+    radius = mix(sphere.w, float(downReach), down.mul(down));
+  }
+  const q = d2.div(radius.mul(radius));
+  const edge = q.oneMinus().max(0);
+  const facing = normal.dot(toward).mul(1 - SPILL_WRAP).add(SPILL_WRAP);
+  // Shaded bulbs reach full strength 30 degrees below horizontal and stop at horizontal.
+  const shade = tint.w.mul(TSL.smoothstep(0, 0.5, toward.y).oneMinus()).oneMinus();
+  const light = tint.xyz.mul(edge.mul(edge).div(q.mul(8).add(1)).mul(facing).mul(shade));
+  // Keep full light on the stone. Allow 2 cm of scatter in splat centers behind the measured face.
+  return wall ? light.mul(TSL.smoothstep(-0.02, 0, position.dot(wall.xyz).add(wall.w))) : light;
+}
+
+export function nightSpillNode(stored: TslNode, pool: TslNode, weight: TslNode, capture = stored) {
+  // Estimate the original brightness from the darkened capture. For gray this inverts
+  // nightDark exactly. Keep the texture of the scan and soften overlapping pools.
+  const gray = FX_LUMA.reduce((sum, k, i) => sum + k * (FX_NIGHT.darkLumTint[i] + FX_NIGHT.darkBaseTint[i]), 0);
+  const lum = stored.dot(v3(FX_LUMA)).div(mix(float(1), float(gray), weight)).clamp(0, 1);
+  const light = pool.mul(-1.5).exp().oneMinus().mul(FX_NIGHT.pickSpillStrength * 1.6);
+  const lift = light.mul(lum.add(FX_NIGHT.pickSpillLumBase)).mul(weight.mul(weight));
+  // Snow laid down after night is still almost white. Reserve 20% of its remaining
+  // range, measured before ordinary spill (which can itself take snow past white).
+  const ceiling = capture.add(capture.oneMinus().max(0).mul(0.8));
+  const base = mix(stored, stored.min(ceiling), weight);
+  return base.add(lift.min(ceiling.sub(base).max(0)));
+}
+
 /**
  * The selected source already contains the ordered capture effects, including night. Each piece light multiplies a
  * splat's color, in linear light, by 1 + its tint times its irradiance there over the place's light ([spill];
@@ -115,11 +155,16 @@ export function spillOnCapture(source: AnySplatObject, state: PieceLightState): 
       const out = (splat ? GpuSplats.toCov(splat) : generator.generateCovSplat!(index, ctx)).toVar();
       const center = out.get("center");
       const position = ctx.objectToWorld.mul(vec4(center, 1)).xyz.toVar();
+      const night = state.night;
+      const capture = night && out.get("rgb").toVar();
       const samples = state.slots.map(slot => ({ slot, reach: spillReach(slot, position) }));
-      If(samples.map(s => s.reach.d.lessThan(s.slot.sphere.w)).reduce((a, b) => a.or(b)), () => {
+      const surfaceNormal = () => {
         const axis = GpuSplats.normalOf(splat ?? GpuSplats.fromCov(out));
         const facing = axis.dot(ctx.viewOrigin.sub(center)).lessThan(0).select(axis.negate(), axis);
-        const normal = ctx.objectToWorld.mul(vec4(facing, 0)).xyz.normalize().toVar();
+        return ctx.objectToWorld.mul(vec4(facing, 0)).xyz.normalize().toVar();
+      };
+      If(samples.map(s => s.reach.d.lessThan(s.slot.sphere.w)).reduce((a, b) => a.or(b)), () => {
+        const normal = surfaceNormal();
         const gain = vec3(0).toVar();
         for (const { slot, reach } of samples) {
           gain.addAssign(slot.radiance.mul(spillIrradianceNode(slot, position, normal, reach)));
@@ -130,6 +175,26 @@ export function spillOnCapture(source: AnySplatObject, state: PieceLightState): 
           out.get("rgb").assign(spillColorNode(stored, gain));
         });
       });
+      if (night) {
+        const spheres = uniformArray(night.lamps.map(l => l.sphere), "vec4");
+        const tints = uniformArray(night.lamps.map(l => l.tint), "vec4");
+        If(night.weight.greaterThan(0), () => {
+          const pool = vec3(0).toVar();
+          for (const { low, high, first, count, wall, downReach } of night.bounds) {
+            const inside = position.sub(low).min(high.sub(position));
+            If(inside.x.min(inside.y).min(inside.z).greaterThan(0), () => {
+              const normal = surfaceNormal();
+              Loop({ start: first, end: first + count }, ({ i }) => {
+                pool.addAssign(nightPoolNode(spheres.element(i), tints.element(i), position, normal, wall, downReach));
+              });
+            });
+          }
+          If(pool.x.max(pool.y).max(pool.z).greaterThan(0), () => {
+            const stored = out.get("rgb").toVar();
+            out.get("rgb").assign(nightSpillNode(stored, pool, night.weight, capture));
+          });
+        });
+      }
       return out;
     },
   } };
@@ -150,11 +215,8 @@ export const modifiersFor = (def: FxDef, place: number, file: number | PlaceObje
 
 // snowbuild groups rows by millimeter of rise. The PLY stays a plain, fully grown surface.
 export function snowDepths(comments: unknown, count: number) {
-  const tag = "snow_mm ";
-  const line = Array.isArray(comments) && comments.find(c => typeof c === "string" && c.startsWith(tag));
-  const bins: number[] = line ? line.slice(tag.length).split(" ").map(Number) : [];
-  if (!bins.length || bins.length > 601 || bins.some(n => !Number.isSafeInteger(n) || n < 0) ||
-      bins.reduce((a, b) => a + b, 0) !== count) {
+  const bins = snowBins(comments, count);
+  if (!bins) {
     throw new Error("builtSnow needs a depth for each splat. Rebuild public/snow.ply with tools/snowbuild.py --install.");
   }
   const width = 2048, height = Math.max(1, Math.ceil(count / width));
@@ -182,13 +244,8 @@ function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNod
       return fxDissolveSplat(i, t, t0, it.tBack, v3(it.anchor), float(it.speed), it.reach, it.minY, it.edge, key, s);
     case "scan":
       return fxScanSplat(i, t, t0, v3(it.from), v3(it.dir), float(it.speed), it.reach, it.depth, v3(it.low), v3(it.high), key, s);
-    case "night": {
-      const p = it.pick;
-      const zero = [0, 0, 0];
-      return fxNightSplat(t, t0, it.fall, it.tDawn, it.rise, !!p, v3(fxUnitColor(p?.rgb ?? zero)),
-        float(p?.tol ?? 0), p?.minY ?? 0, v3(p?.at ?? zero), !!p?.normal, v3(p?.normal ?? zero), p?.half ?? 0, p?.radius,
-        v3(fxUnitColor(p?.lit ?? zero)), float(p?.gain ?? 0), p?.reach ?? 1, key, s);
-    }
+    case "night":
+      return fxNightSplat(t, it, key, s);
     case "snow":
       if (onSnow) return builtSnowHaze(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
       return fxSnowSettleSplat(t, cam, t0, it.grow, it.tMelt, it.melt, it.fog, s);
@@ -307,7 +364,7 @@ function createMorphDraw(it: Extract<FxItem, { kind: "morph" }>, modes = [it.mas
 
 // A stills session can compile extra modes once and select among them with the item's live uniforms.
 export type FxModeSet = { pattern?: number[]; morph?: number[]; easePatternProgress?: (progress: number) => number };
-export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?: Formations): Fx {
+export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?: Formations, air?: AirMap): Fx {
   const clock = uniform(0);
   const lens = uniform(new Vector3());
   const extras: Fx["extras"] = [];
@@ -317,6 +374,19 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
     generators.add(object.generator);
     return object;
   };
+  // Only procedural flakes consult the measured roof. A covered outdoor road may
+  // still carry a full layer of built snow. Restore open air above the roof.
+  let roof: DataTexture | undefined;
+  if (air) {
+    const data = new Float32Array(air.open.length * 4);
+    const top = roofHeights(air);
+    for (let i=0; i<air.open.length; i++) {
+      data[4*i] = air.open[i];
+      data[4*i+1] = top[i];
+    }
+    roof = new DataTexture(data, air.nx, air.nz, undefined, FloatType);
+    roof.needsUpdate = true;
+  }
   let depths: DataTexture[] | undefined;
   let removed = false;
   const patterns = new Map<FxItem, PatternUniforms>();
@@ -353,6 +423,14 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
     } else continue;
     const generator = { generateSplat(i: TslNode) {
       const { pos, scl, rgba } = generate(i);
+      if (it.kind === "snow" && it.shelter && air && roof) {
+        const xy = pos.xz.sub(TSL.vec2(air.x0, air.z0)).div(air.res);
+        const texel = TSL.ivec2(xy.clamp(TSL.vec2(0), TSL.vec2(air.nx-1, air.nz-1)));
+        const cell = TSL.textureLoad(roof, texel, 0);
+        const blocked = cell.r.oneMinus().mul(TSL.smoothstep(0, .4, pos.y.sub(cell.g)).oneMinus());
+        const opacity = rgba.a.mul(blocked.mul(it.shelter).oneMinus());
+        return GpuSplats.Splat(pos, scl, vec4(0, 0, 0, 1), rgba.rgb, opacity, uint(i));
+      }
       return GpuSplats.Splat(pos, scl, vec4(0, 0, 0, 1), rgba.rgb, rgba.a, uint(i));
     } };
     const extra = { kind: "effect" as const, place: it.place, visible: false, object: trackReader({ generator, count }) };
@@ -381,13 +459,15 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
         const isSnow = entry.kind === "added" && entry.source?.name === "snow.ply";
         const cue = isSnow && def.items.find(it => it.kind === "builtSnow" && it.place === entry.place);
         let snow: SnowLayer | undefined;
-        if (cue && cue.kind === "builtSnow") {
+        if (entry.kind === "added" && cue && cue.kind === "builtSnow") {
           const texture = snowDepths(entry.data.meta.comments, entry.data.count);
           (depths ??= []).push(texture);
           const weight = uniform(0);
           snow = { weight, depths: texture };
+          const envelope = { current: 0, at: (t: number) => builtSnowAt(cue, t, 1).weight };
+          entry.snowWeight = envelope;
           draws.push(t => {
-            weight.value = builtSnowAt(cue, t, 1).weight;
+            weight.value = envelope.current = envelope.at(t);
             entry.visible = weight.value > 0;
           });
         } else if (isSnow) snow = { weight: float(1) };
@@ -488,7 +568,10 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
       for (const layer of layers) {
         for (let i = layer.length - 1; i >= 0; i--) {
           const entry = layer[i];
-          if (entry.kind === "added") entry.visible = true;
+          if (entry.kind === "added") {
+            entry.visible = true;
+            delete entry.snowWeight;
+          }
           if (entry.kind !== "effect") entry.object = entry.captured ?? entry.object;
           else if (extras.includes(entry)) layer.splice(i, 1);
         }
@@ -502,6 +585,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
       // have no dispose method and go away with their draw closures and programs.
       for (const generator of generators) SplatProjector.dispose(generator);
       generators.clear();
+      roof?.dispose();
       depths?.forEach(texture => texture.dispose());
       depths = undefined;
       draws.length = extras.length = 0;

@@ -5,8 +5,9 @@ export function shownFilm(film: FilmDoc, id: string | null): FilmDoc {
   if (id === null) return film;
   const look = film.looks?.find(l => l.id === id);
   if (!look || look.problem) throw Error(look?.problem ?? `Unknown look: ${id}`);
-  const { fx, fxKey, fxWindows, background } = look;
-  return { ...film, track: { ...film.track, fx, background: background ?? undefined }, fxKey, fxWindows, background };
+  const { fx, fxKey, fxWindows, background, repaint } = look;
+  const { repaint: _previous, ...track } = film.track;
+  return { ...film, track: { ...track, fx, ...(repaint && { repaint }), background: background ?? undefined }, fxKey, fxWindows, background };
 }
 
 // Only unmarked EFFECTS entries survive the merge, in their original order.
@@ -23,6 +24,7 @@ export function lookPreview() {
     const look = next.looks?.find(l => l.id === id);
     if (!look || look.problem) return next;
     if (next.fxKey === look.fxKey && JSON.stringify(next.background) === JSON.stringify(look.background)
+      && JSON.stringify(next.track.repaint) === JSON.stringify(look.repaint)
       && JSON.stringify(next.track.fx) === JSON.stringify(look.fx)) return next;
     return shownFilm(next, id);
   }

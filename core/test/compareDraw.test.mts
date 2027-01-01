@@ -186,6 +186,24 @@ test("comparison draws the fog over the whole scan without the word", { timeout:
   assert.equal(draws[0].weatherProblem, undefined);
 });
 
+test("snow shelter requires and reads the mounted air map", {timeout:30000}, async t => {
+  const { e, make } = await setup(t);
+  const snow: VersionDef = { ...a, fx:{glowKey:1, glow:0, items:[{
+    kind:"snow", place:0, t0:0, grow:1, tMelt:9, melt:1, fog:0, flakes:10, shelter:1, box:[1,1,1], ground:0
+  }]} };
+  assert.throws(()=>make([snow]), /shelter.*air map/);
+  const { flatAir } = await import("../src/air.ts");
+  const map = flatAir(0);
+  const read = t.mock.fn(()=>[1]);
+  Object.defineProperty(map,"open",{get:read});
+  e.air = map;
+  const c = make([snow]);
+  assert.ok(read.mock.callCount()>0);
+  await c.replace(0,a);
+  await c.replace(0,snow);
+  assert.equal(e.air,map);
+});
+
 test("a version with fog carries its own problem, and the shared fog targets go with the last foggy version", { timeout: 30000 }, async t => {
   const { e, make, draws, restored } = await setup(t);
   const fog: VersionDef = { id: "fog", label: "Fog", background: null, fx: { glowKey: 2, glow: 0, items: [

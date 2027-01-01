@@ -14,7 +14,8 @@
 //   --debug <k=v,...>    diagnostics (src/phone.ts EngineDebug), e.g. maxSh=0,clear=16711935,noDof=true; a JSON
 //                        value passes as JSON, e.g. whitePlate={"at":{"u":1,"v":2,"y":0.1}} (scripts/debugOptions.ts)
 //   --allow-software-gpu let the page draw on a software renderer instead of stopping ([hf-gpu])
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+//   --scan-workers <1..8>  decode PLY ranges in a shared worker pool. Omit for the regular stream.
+import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { heightForWidth, parseShape, parseSizeTier, shapeSize, widthForHeight } from "../src/shape.ts";
@@ -33,7 +34,7 @@ const track = JSON.parse(readFileSync(trackPath, "utf8")) as {
   fps: number;
   frameCount: number;
   shape?: unknown;
-  fx?: { items: { kind: string }[] };
+  fx?: { items: { kind: string; shelter?: number }[] };
   film?: { places: { files: string[] }[] };
 };
 if (track.format !== "splat-walkthrough-track") throw new Error(`${trackPath} is not a camera track`);
@@ -65,16 +66,31 @@ const mode = opt("--mode", "final");
 if (mode !== "final" && mode !== "meter") throw new Error("--mode is final or meter");
 const debug = opt("--debug");
 const debugOptions = parseDebugOptions(debug ?? "");
+const workerCount = opt("--scan-workers");
+if (args.some(arg => arg.startsWith("--scan-workers="))) {
+  throw new Error("Use a space before the count, for example --scan-workers 4.");
+}
+if (args.includes("--scan-workers") &&
+    (args.indexOf("--scan-workers") !== args.lastIndexOf("--scan-workers") || !/^[1-8]$/.test(workerCount ?? ""))) {
+  throw new Error("Pass --scan-workers once with an integer from 1 to 8.");
+}
 const config = {
   width,
   height,
   mode,
   ply: "assets/scene.ply",
+  ...(workerCount && { scanWorkers: Number(workerCount) }),
   ...(debug ? { debug: debugOptions } : {}),
   ...(args.includes("--allow-software-gpu") ? { allowSoftwareGpu: true } : {}),
 };
 
 const comp = resolve(root, "hyperframes");
+// An output junction can redirect cleanup and bundle replacement into a source directory.
+for (const sub of [".", "assets", "assets/screens", "assets/fonts"]) {
+  const folder = resolve(comp, sub);
+  const current = lstatSync(folder, { throwIfNoEntry: false });
+  if (current && !current.isDirectory()) throw new Error(`Expected a plain output directory at ${folder}`);
+}
 mkdirSync(resolve(comp, "assets"), { recursive: true });
 
 // the scan: one more hard link, so the composition folder is all HyperFrames has to serve
@@ -83,6 +99,9 @@ const same = (a: string, b: string) => {
   return x.ino === y.ino && x.dev === y.dev;
 };
 const files = new Set(["scene.ply", ...(track.film?.places.flatMap((p) => p.files) ?? [])]);
+for (const file of files) {
+  if (/^(scan-worker|app)\.js$/i.test(file)) throw new Error(`"${file}" is reserved for the HyperFrames renderer`);
+}
 for (const file of files) {
   if (!/^[\w.-]+$/.test(file)) throw new Error(`"${file}": a place's file is a plain name in public/`);
   const ply = resolve(root, "public", file);
@@ -96,7 +115,7 @@ for (const file of files) {
 const air = resolve(root, "public/air.json");
 const airLink = resolve(comp, "assets/air.json");
 if (existsSync(airLink)) unlinkSync(airLink);
-if (track.fx?.items.some(item => item.kind === "fog") && existsSync(air)) linkSync(air, airLink);
+if (track.fx?.items.some(item => item.kind === "fog" || (item.kind === "snow" && item.shelter)) && existsSync(air)) linkSync(air, airLink);
 
 // the screens' frames: assets/screens/ mirrors public/screens/, file by file (a frame extracted again is a new file)
 const screens = resolve(root, "public/screens");
@@ -111,7 +130,17 @@ if (existsSync(screens)) {
   }
 }
 
-await build({
+// Never write through an asset link, including on a rebuild from an older composition.
+function replaceOutput(file: string, bytes: Uint8Array | string) {
+  if (existsSync(file)) unlinkSync(file);
+  writeFileSync(file, bytes, { flag: "wx" });
+}
+const workerFile = resolve(comp, "assets/scan-worker.js");
+const worker = workerCount ? await build({
+    entryPoints: [resolve(root, "src/plyWorker.ts")],
+    bundle: true, format: "esm", target: "es2022", write: false, logLevel: "warning",
+  }) : undefined;
+const app = await build({
   entryPoints: [resolve(root, "src/hf/app.ts")],
   bundle: true,
   format: "iife",
@@ -119,19 +148,23 @@ await build({
   alias: { "splat-track": trackPath },
   loader: { ".woff2": "dataurl" }, // src/fonts/: inside the page, so a render needs no network
   outfile: resolve(comp, "assets/app.js"),
+  write: false,
   logLevel: "warning",
 });
+if (worker) replaceOutput(workerFile, worker.outputFiles[0].contents);
+else if (existsSync(workerFile)) unlinkSync(workerFile);
+replaceOutput(resolve(comp, "assets/app.js"), app.outputFiles[0].contents);
 
 // the fonts inside app.js may only be passed on with their copyright notices and license texts
 const licenses = resolve(root, "src/fonts");
 mkdirSync(resolve(comp, "assets/fonts"), { recursive: true });
 for (const file of readdirSync(licenses)) {
-  if (file === "NOTICE.md" || /^OFL-.+\.txt$/.test(file)) copyFileSync(resolve(licenses, file), resolve(comp, "assets/fonts", file));
+  if (file === "NOTICE.md" || /^OFL-.+\.txt$/.test(file)) replaceOutput(resolve(comp, "assets/fonts", file), readFileSync(resolve(licenses, file)));
 }
 
 // Film time is frame / fps; the composition is exactly as long as the track.
 const duration = track.frameCount / track.fps;
-writeFileSync(
+replaceOutput(
   resolve(comp, "index.html"),
   `<!doctype html>
 <!-- generated by scripts/hf-build.mts: do not edit -->

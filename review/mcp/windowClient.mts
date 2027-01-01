@@ -5,7 +5,7 @@ import { readLiveState } from "../src/stateFile.mts";
 
 /** How to start the window, as this server's own copy of review.mts (absolute, forward slashes, quoted if it has a space). */
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts").replaceAll("\\", "/");
-export const START_COMMAND = `node ${REVIEW_CLI.includes(" ") ? `"${REVIEW_CLI}"` : REVIEW_CLI} <project>`;
+export const START_COMMAND = `node ${REVIEW_CLI.includes(" ") ? `"${REVIEW_CLI}"` : REVIEW_CLI} timeline <project>`;
 export const START_HINT = `window not running: start it with ${START_COMMAND}`;
 const CALL_TIMEOUT_MS = 25_000;
 export const CHECKIN_MS = 15_000;

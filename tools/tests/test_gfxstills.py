@@ -28,7 +28,7 @@ def tile(label, frame, gfx=True, **fields):
 
 
 class Engine:
-    """Stands in for subprocess.Popen: runs the fake renderer at once and exits 0."""
+    """Stands in for render_process.start: runs the fake renderer at once and exits 0."""
     pid = 0
 
     def __init__(self, renderer, cmd, **kwargs):
@@ -101,7 +101,7 @@ class GfxStillsTests(unittest.TestCase):
         (self.root / "package.json").write_text(json.dumps({"dependencies": {engine: "1"}}))
         stream = io.StringIO()
         engine = lambda cmd, **kwargs: Engine(renderer, cmd, **kwargs)
-        with redirect_stdout(stream), patch("subprocess.Popen", side_effect=engine) as run:
+        with redirect_stdout(stream), patch.object(self.tool.render_process, "start", side_effect=engine) as run:
             self.tool.main(["--tiles", json.dumps(tiles), "--out", self.out, *options])
             self.calls = run.call_args_list
         return stream.getvalue().splitlines()
@@ -117,7 +117,7 @@ class GfxStillsTests(unittest.TestCase):
     def test_isolated_cli_uses_the_copied_project(self):
         project_tools = self.root / "project/tools"
         project_tools.mkdir(parents=True)
-        for name in ("gfxstills.py", "ff.py"):
+        for name in ("gfxstills.py", "ff.py", "render_process.py"):
             shutil.copy2(TOOLS / name, project_tools)
         (project_tools.parent / "package.json").write_text('{"dependencies":{"remotion":"1"}}')
         result = subprocess.run([sys.executable, "-I", project_tools / "gfxstills.py", "--tiles",
@@ -136,7 +136,7 @@ class GfxStillsTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired("renderer", timeout)
 
         hung = Hung()
-        with patch("subprocess.Popen", return_value=hung), patch.object(self.tool, "stop_tree") as stop:
+        with patch.object(self.tool.render_process, "start", return_value=hung), patch.object(self.tool, "stop_tree") as stop:
             with self.assertRaisesRegex(ValueError, "15 minutes"):
                 self.tool.run(["renderer"], self.root, self.root / "engine.log")
         self.assertEqual(hung.timeout, 900)
@@ -162,6 +162,18 @@ class GfxStillsTests(unittest.TestCase):
         while any(map(alive, started)) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertEqual([pid for pid in started if alive(pid)], [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows render job cleanup")
+    def test_engine_failure_closes_the_log_and_ends_its_children(self):
+        script, pids, log = self.root / "engine.py", self.root / "pids", self.root / "engine.log"
+        script.write_text(HUNG_ENGINE.rsplit("time.sleep(60)", 1)[0] + "sys.exit(7)\n")
+        with self.assertRaisesRegex(ValueError, "exited 7\nengine started"):
+            self.tool.run([sys.executable, "-I", str(script), str(pids)], self.root, log, timeout=10)
+        started = [int(pid) for pid in pids.read_text().split()]
+        self.addCleanup(lambda: [kill(pid) for pid in started if alive(pid)])
+        self.assertEqual(len(started), 3)
+        self.assertFalse(any(map(alive, started)))
+        log.unlink()
 
     def test_sheet_lays_out_labeled_tiles_from_images(self):
         images = {}

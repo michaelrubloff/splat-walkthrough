@@ -57,7 +57,7 @@ test("HyperFrames links a present air map only for fog and drops stale links", {
   // Isolate asset linking from bundling. The stub never reads or runs the page.
   writeFileSync(join(root, "bundle-stub.mjs"), `import { registerHooks } from "node:module";
     registerHooks({ resolve(name, ctx, next) {
-      return name === "esbuild" ? { shortCircuit: true, url: "data:text/javascript,export async function build(){}" } : next(name, ctx);
+      return name === "esbuild" ? { shortCircuit: true, url: "data:text/javascript,export async function build(){return {outputFiles:[{contents:''}]}}" } : next(name, ctx);
     } });`);
   const source = join(root, "public/air.json"), link = join(root, "hyperframes/assets/air.json");
   const build = (fog: boolean) => {

@@ -29,7 +29,7 @@ def make_base_project(root: Path, *, radix: bool) -> None:
     )
     write(
         root / "src" / "motion.ts",
-        "export const EYE_HEIGHT = 1.72;\nexport const PHONE_DROP = 0.06;\nexport const BRAKE_S = 1.5;\n",
+        (ROOT / "core/src/motion.ts").read_text(encoding="utf8"),
     )
     if radix:
         write(
@@ -62,6 +62,73 @@ def status_lines(stdout: str, tag: str) -> list[str]:
 
 
 class PreflightEngineTests(unittest.TestCase):
+    def test_default_legacy_and_chosen_height(self):
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "scripts/hf-build.mts", "// build\n")
+
+        def height(expected, value, node=False):
+            lines = status_lines(run_preflight(project, use_node=node).stdout, "[height]")
+            self.assertTrue(any(line.startswith(expected) and value in line for line in lines), lines)
+
+        height("PASS", "1.64")
+        for ending in ["", " // chosen", " /* chosen */", " as const;", " as const // chosen", ";"]:
+            with self.subTest(ending=ending):
+                write(project / "src/blocking.ts", f"export const WALK_LENS_HEIGHT = 1.5{ending}\n")
+                height("PASS", "chosen lens height 1.50")
+        if shutil.which("node"):
+            script = project / "scripts/camheight.mts"
+            write(script, 'console.log("median 1.51")')
+            height("PASS", "1.51", True)
+            write(script, 'console.log("median 1.65")')
+            height("FAIL", "1.65", True)
+        write(project / "src/blocking.ts", "")
+        write(project / "src/motion.ts", "const EYE_HEIGHT = 1.85; const PHONE_DROP = 0.06;")
+        height("PASS", "1.79")
+        write(project / "src/motion.ts", "const EYE_HEIGHT = 1.55; const PHONE_DROP = 0.06;")
+        height("FAIL", "1.49")
+
+    @unittest.skipUnless(shutil.which("node") and (ROOT / "review/node_modules/three").is_dir(), "requires Review")
+    def test_camheight_checks_the_chosen_height(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "review") as folder:
+            root = Path(folder)
+            write(root / "scripts/camheight.mts", (ROOT / "core/scripts/camheight.mts").read_text(encoding="utf8"))
+            write(root / "src/motion.ts", """
+export const DURATION_S = 1, camPositionAt = () => ({y:1.5});
+export const virtQuatAt = () => ({x:0,y:0,z:0,w:1});
+export const timelineForTools = () => ({perFrame:Array(30).fill({floor:0}),move:"walk"});
+""")
+            for target, expected in [(1.5, 0), (1.8, 1)]:
+                write(root / "src/blocking.ts", f"export const WALK_LENS_HEIGHT = {target};")
+                result = subprocess.run(["node", "scripts/camheight.mts"], cwd=root, timeout=15, capture_output=True)
+                self.assertIn(b"median 1.500", result.stdout, result.stderr)
+                self.assertEqual(result.returncode, expected)
+
+    def test_preview_marker_in_a_referenced_ply_header_stops_preflight(self):
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "scripts/hf-build.mts", "// build\n")
+        write(project / "src/places.ts", "")
+        write(project / "src/generated/floors.json", "[]")
+        write(project / "src/scene.json", json.dumps({"sky": "sky.ply", "added": ["extra.ply"],
+                                                      "places": [{"name": "B", "file": "next.ply"}]}))
+        mark = b"comment splat-walkthrough preview copy, not for final renders\n"
+        header = b"ply\nformat binary_little_endian 1.0\n"
+        end = b"element vertex 0\nend_header\n"
+        files = [project / "public" / name for name in ("scene.ply", "next.ply", "sky.ply", "extra.ply")]
+        for p in files:
+            p.write_bytes(header + mark.rstrip() + b" (sample)\n" + end + mark)
+        (project / "public/unrelated.ply").write_bytes(header + mark + end)
+        self.assertEqual(status_lines(run_preflight(project).stdout, "[preview-copy]"), [])
+        for i, p in enumerate(files):
+            p.write_bytes((header + mark + end).replace(b"\n", b"\r\n" if i % 2 else b"\n"))
+        result = run_preflight(project)
+        self.assertEqual(result.returncode, 1)
+        refused = status_lines(result.stdout, "[preview-copy]")
+        self.assertEqual(len(refused), len(files), result.stdout)
+        for p in files:
+            self.assertTrue(any(s.startswith("FAIL") and p.name in s for s in refused))
+
     def test_spark_fixture_refuses_fitted_graphics(self) -> None:
         project = self.make_dir()
         shutil.copytree(ROOT / "review/test/fixtures/spark-minimal", project, dirs_exist_ok=True)

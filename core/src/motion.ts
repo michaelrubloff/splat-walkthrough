@@ -64,8 +64,12 @@ const MAX_JERK = 1.5; // m/s³
 // Viewers read the lens height as the walker's eye height. 1.6 / 0.13 put the lens at a 1.50 m median, which a
 // reviewer read as "sub five foot" ([height]). 1.70 / 0.06 (phone raised to film) puts it at about 1.67 m: an adult
 // of about 5'10". Check with node scripts/camheight.mts.
-const EYE_HEIGHT = 1.7;
+// A walking shot may specify its nominal level lens height and easing per turn.
+// Keep the exact previous floating point path for projects without overrides.
+const framing = BLOCKING as { WALK_LENS_HEIGHT?: number; TURN_EASE?: number[]; STUDIO_STABILIZE?: boolean };
 const PHONE_DROP = 0.06; // phone held just below the eyes...
+const EYE_HEIGHT = framing.WALK_LENS_HEIGHT === undefined ? 1.7 : framing.WALK_LENS_HEIGHT + PHONE_DROP;
+if (!(EYE_HEIGHT >= 1.5 && EYE_HEIGHT <= 1.9)) throw Error("Invalid walking lens height");
 const PHONE_REACH = 0.32; // ...and out in front, so pans swing the lens in an arc
 const WRIST = 0.2; // tilting pivots at the wrist/forearm, so the phone rises/drops with pitch
 const CAM_H = EYE_HEIGHT - PHONE_DROP;
@@ -643,7 +647,12 @@ const blended = (i: number, upto: number): [number, number] => {
   let [y, p] = targetDir(keys[0].target, i);
   for (let j = 1; j < upto; j++) {
     const k = keys[j];
-    const m = minJerk((T[i] - k.t) / k.d);
+    // Both curves have zero end velocities and the same midpoint. The minimum
+    // jerk peak (1.875 times mean) remains the upper bound throughout the mix.
+    const t = (T[i] - k.t) / k.d;
+    const ease = framing.TURN_EASE?.[j] ?? 1;
+    if (!(ease >= 0 && ease <= 1)) throw Error("Turn ease must be between zero and one");
+    const m = ease === 1 ? minJerk(t) : (1 - ease) * smoothstep(0, 1, t) + ease * minJerk(t);
     if (m <= 0) continue;
     const [ty, tp] = targetDir(k.target, i);
     y = y + wrap(ty - y) * m;
@@ -946,6 +955,24 @@ const butterLP = (src: Float64Array, fc: number) => {
     return y;
   };
   const f = pass(src);
+  if (framing.STUDIO_STABILIZE === true) {
+    // The conventional reverse IIR has infinite support. Even a turn many
+    // seconds later can alter the first frame by a few bits. New editable
+    // walks buffer a fixed 1.8 s of future samples at each instant instead.
+    // Use a sliding endpoint so there are no block boundaries or seams.
+    const buffer = Math.round(1.8 * SR);
+    const out = new Float64Array(f.length);
+    for (let i = 0; i < f.length; i++) {
+      const end = Math.min(i + buffer, f.length - 1);
+      let x1 = f[end], x2 = x1, y1 = x1, y2 = x1;
+      for (let j = end; j >= i; j--) {
+        const v = b0 * f[j] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = f[j]; y2 = y1; y1 = v;
+      }
+      out[i] = y1;
+    }
+    return out;
+  }
   f.reverse();
   const b = pass(f);
   b.reverse();

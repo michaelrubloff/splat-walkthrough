@@ -7,7 +7,7 @@ const cleanZero = (n: number): number => (n === 0 ? 0 : n);
 const segmentRow = (film: FilmDoc, id: string): Segment[] => {
   for (const row of film.timeline.rows) {
     if (row.kind === "segments" && row.id === id) {
-      return row.segments;
+      return row.segments.filter(segment => segment.draftId === undefined);
     }
   }
   return [];
