@@ -99,6 +99,10 @@ def planes(points, rng):
         else:
             distance = abs(points @ up - floor)
             inside = distance < .045
+            # Require a sharp peak over adjacent bands, not just a
+            # slice through a dense, unstructured cloud.
+            if inside.mean() < .06 or (distance < .135).sum() > 2*inside.sum():
+                continue
             score = coverage(points[inside][:, [i, j]], distance)
             if score:
                 found.append((up, floor, score))
@@ -106,11 +110,6 @@ def planes(points, rng):
 
 
 def coverage(flat, distance):
-    # A sharp peak relative to adjacent bands distinguishes a surface
-    # from a slice through a dense, unstructured cloud.
-    support = len(flat)/len(distance)
-    if support < .06 or (distance < .135).mean() > 2*support:
-        return 0
     lo, hi = np.percentile(flat, [5, 95], axis=0)
     if (hi-lo).min() < 1.5 or np.percentile(distance, 90) > 1.35*(hi-lo).max():
         return 0
@@ -122,22 +121,68 @@ def coverage(flat, distance):
     return np.prod(hi-lo) * (bins > 0).mean() * np.sqrt((distance < .025).mean())
 
 
-def estimate(path, scale):
-    rng = np.random.default_rng(510)
-    points = sample(path, rng)
-    if points is None or len(points) < 500 or not 0 < scale < 1e6:
-        return {"reason": "insufficient_sample"}
-    points *= scale
-    # The example walk starts near the origin. A local street can be
-    # nearly planar even when the wider district has several grades.
-    local = points[np.linalg.norm(points, axis=1) <= 12]
-    region = local if len(local) >= 1500 else points
-    candidates = planes(region, rng)
-    if not candidates and len(region) < len(points):
-        region = points
-        candidates = planes(region, rng)
-    if not candidates:
-        return {"reason": "no_plane"}
+def opposite_boundary(points, up, floor):
+    # A poorly sampled floor can miss the random triples or support
+    # cutoff. Search along the known normal, requiring a sharper peak.
+    height = points @ up
+    outer = max(floor+1.5, np.percentile(height, 88)-.4)
+    bins, counts = np.unique(np.round(height[height >= outer]/.08), return_counts=True)
+    for k in counts.argsort()[::-1][:6]:
+        peak = np.median(height[abs(height-bins[k]*.08) < .08])
+        distance = abs(height-peak)
+        near = distance < .045
+        count = near.sum()
+        if count < 20 or (distance < .135).sum() > 1.6*count:
+            continue
+        if peak < outer or (height < peak-1.5).mean() < .06:
+            continue
+        # A sharp but undersampled peak can veto a sign, never supply one.
+        flat = np.delete(points[near], abs(up).argmax(), axis=1)
+        if count < 100 or coverage(flat, distance):
+            return peak, count
+
+
+def floor_side(points, first, second):
+    # Count occupied plan cells, not splats. Ignore the surface skin,
+    # full-height walls and cells with clutter at both ends. Repeat on
+    # a shifted grid so a wall falling on a cell edge can't decide up.
+    normal = first[0] - second[0]
+    normal /= np.linalg.norm(normal)
+    axis = abs(normal).argmax()
+    across = np.cross(normal, np.eye(3)[(axis+1) % 3])
+    across /= np.linalg.norm(across)
+    flat = points @ np.column_stack((across, np.cross(normal, across)))
+    a, b = (points @ up - floor for up, floor in (first, second))
+    depth = min(1.1, .4*np.median(a+b))
+    if depth < .6:
+        return None
+    choices = []
+    for shift in (0, .5):
+        grid, cells = np.unique(np.floor(flat/.5 + shift), axis=0, return_inverse=True)
+
+        def occupied(mask):
+            return np.bincount(cells[mask], minlength=len(grid)) > 0
+
+        middle = occupied((a > depth) & (b > depth))
+        left, right = (occupied((h > .12) & (h < depth)) for h in (a, b))
+        x = (left & ~right & ~middle).sum()
+        y = (right & ~left & ~middle).sum()
+        if max(x, y) >= 1.5*min(x, y) and abs(x-y) >= max(12, 2*np.sqrt(x+y)):
+            choices.append(0 if x > y else 1)
+            continue
+
+        # A suspended deck can cut through walls that end cleanly at
+        # the other surface. Require this across most shared wall cells.
+        walls = middle & left & right
+        beyond = [(walls & occupied((h < -.12) & (h > -.4))).sum() for h in (a, b)]
+        if max(beyond) < max(12, .5*walls.sum()) or min(beyond) > .05*walls.sum():
+            return None
+        choices.append(0 if beyond[0] < beyond[1] else 1)
+    if choices[0] == choices[1]:
+        return (first, second)[choices[0]]
+
+
+def choose_level(region, points, candidates):
     normal, _, best = candidates[0]
     levels = []
     for up, floor, score in candidates:
@@ -154,16 +199,53 @@ def estimate(path, scale):
         if below <= .12 and (height > 1.5).mean() >= .06:
             levels.append((score*(1-below)**4, up, floor))
     if not levels:
-        return {"reason": "unclear_up"}
-    # If opposing decks have similar coverage, favor the one nearest
-    # the starter origin, where the first camera stands.
-    top, up, floor = max(levels, key=lambda item: item[0])
-    opposite = [item for item in levels if item[0] >= .9*top and item[1] @ up < 0]
-    if opposite:
-        _, other, height = max(opposite, key=lambda item: item[0])
-        if abs(height) < abs(floor):
-            up, floor = other, height
+        return None
+    levels.sort(key=lambda item: -item[0])
+    _, up, floor = levels[0]
+    other = next(((n, f) for _, n, f in levels if n @ up < 0), None)
+    if other is None:
+        peak = opposite_boundary(region, up, floor)
+        if peak is not None:
+            height, count = peak
+            if count < 100:
+                return {"reason": "unclear_up"}
+            other = (-up, -height)
+    if other is not None:
+        # Use the wider context for sparse clutter only if these are
+        # still outer boundaries there.
+        pair = ((up, floor), other)
+        if any((points @ n < f-.4).mean() > .12 for n, f in pair):
+            points = region
+        choice = floor_side(points, *pair)
+        if choice is None:
+            return {"reason": "unclear_up"}
+        up, floor = choice
     return alignment(up, floor)
+
+
+def estimate(path, scale):
+    rng = np.random.default_rng(510)
+    points = sample(path, rng)
+    if points is None or len(points) < 500 or not 0 < scale < 1e6:
+        return {"reason": "insufficient_sample"}
+    points *= scale
+    # A local street can be nearly planar even when the wider district
+    # has several grades. Expand just enough to keep a useful sample.
+    radius = np.linalg.norm(points, axis=1)
+    target = min(1500, len(points))
+    limit = max(12, np.partition(radius, target-1)[target-1])
+    local = points[radius <= limit]
+    reason = "no_plane"
+    for region in ([local, points] if len(local) < len(points) else [points]):
+        candidates = planes(region, rng)
+        if candidates:
+            result = choose_level(region, points, candidates)
+            if result is not None:
+                return result
+            # A local patch may lack tall structure. Retry only if no
+            # level qualified, never to override a conflicting sign.
+            reason = "unclear_up"
+    return {"reason": reason}
 
 
 if __name__ == "__main__":
