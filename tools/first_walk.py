@@ -27,8 +27,8 @@ from survey_status import inventory
 
 RES = .05  # world x,z grid, metres
 MIN_CLEARANCE = .30
-HEIGHT_REASON = ('Plan walk handles one room on one level. This route changes height. '
-                 'The assistant can lay it out by hand.')
+STEP_REASON = ('Plan walk handles one room on one level. This route changes height. '
+               'The assistant can lay it out by hand.')
 
 
 def check(condition, message):
@@ -308,9 +308,14 @@ def measure(tl, room, *, issues=None):
 
     flag(clearance < MIN_CLEARANCE, 'clearance', 'body passes too close to an obstacle or unobserved floor')
     flag(proximity < .35, 'clip', 'camera clips or passes too close to a surface')
-    flag((y < 1.35) | (y > 1.90) | (abs(np.diff(floor, prepend=floor[0])) > .06)
-         | ('requestedHeight' not in tl and not 1.62 <= height <= 1.68),
-         'height', HEIGHT_REASON if issues is None else 'Check the camera height and floor steps along this route.')
+    flag(abs(np.diff(floor, prepend=floor[0])) > .06, 'height',
+         STEP_REASON if issues is None else 'Check the floor step along this route.')
+    outside = (y < 1.35) | (y > 1.90)
+    if outside.any():
+        first = np.flatnonzero(outside)[0]
+        flag(outside, 'height', f'The lens height of {y[first]:.3f} m is outside the range of 1.35 to 1.90 m.')
+    elif 'requestedHeight' not in tl and not 1.62 <= height <= 1.68:
+        flag(True, 'height', f'The median lens height of {height:.3f} m is outside the default range of 1.62 to 1.68 m.')
     flag(angular > tl.get('turnCap', 30), 'turn', f'turn reaches {turn:.1f}°/s')
     flag(np.abs(acceleration) > 1, 'braking', f'braking or step surge reaches {peak:.2f} m/s²')
     flag(field('speed') > .85, 'pace', 'indoor walking speed exceeds 0.85 m/s')
@@ -393,6 +398,12 @@ def stamp(root):
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in names}
 
 
+def rejection_reason(problems):
+    # Keep each distinct explanation once. The details list every pace separately.
+    reasons = dict.fromkeys(problem.rstrip('.') for problem in problems)
+    return 'No draft passed. ' + '. '.join(reasons) + '. Review the marked points.'
+
+
 def plan_walk(root, temp, node, report):
     progress('planning', 'Checking marked points and measuring floor clearance')
     intent, points, views = inputs(root, report)
@@ -417,24 +428,27 @@ def plan_walk(root, temp, node, report):
     report['control'] = dict(metrics=metrics, problems=problems)
     report['candidates'] = []
     feasible = []
+    failures = report['rejected'].copy()
     for i, route in enumerate(plan['routes']):
         name = f'Route {i//4+1} at {route[-1]["speed"]:.2f} m/s'
         if (temp / f'{i}.error').exists():
-            report['rejected'].append(name + ' — ' + (temp / f'{i}.error').read_text(encoding='utf8'))
+            failure = (temp / f'{i}.error').read_text(encoding='utf8')
+            report['rejected'].append(name + ' — ' + failure)
+            failures.append(failure)
             continue
         tl = read(temp / f'{i}.json')
         m, reasons = measure(tl, room)
         row = dict(name=name, metrics=m, problems=reasons, waypoints=tl['waypoints'])
         report['candidates'].append(row)
         if reasons:
-            report['rejected'].append(name + ' — ' + ', '.join(reasons))
+            report['rejected'].append(name + ' — ' + ' · '.join(reasons))
+            failures.extend(reasons)
             continue
         error = abs(m['duration'] - intent['duration']) if intent.get('duration') else 0
         rank = (error, abs(route[-1]['speed'] - .5), m['acceleration'], m['turn'], -m['clearance'])
         feasible.append((rank, i, row))
-    if not feasible and any(HEIGHT_REASON in row['problems'] for row in report['candidates']):
-        raise ValueError(HEIGHT_REASON)
-    check(feasible, 'No draft passed. ' + ' '.join(report['rejected'][:2]) + ' Review the marked points.')
+    if not feasible:
+        raise ValueError(rejection_reason(failures))
     rank, i, best = min(feasible)
     metrics = best['metrics']
     report['selected'] = best['name']

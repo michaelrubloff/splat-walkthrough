@@ -41,13 +41,14 @@ test("Studio preserves edits, stops on last-frame loss and reports a failed reco
   }
   const noop=()=>{};
   function element():any {
-    return {scrollIntoView(){this.scrolled=true;},querySelector:find,offsetWidth:320,append:noop,remove:noop,contains:()=>false,
+    return {scrollIntoView(){this.scrolled=true;},querySelector:find,offsetWidth:320,append(...items:unknown[]){this.options.push(...items);},remove:noop,contains:()=>false,
       setAttribute:noop,blur:noop,dataset:{},options:[],value:"",get valueAsNumber(){return Number(this.value);},
       replaceChildren(...items:unknown[]){this.options=items;},add(x:unknown){this.options.push(x);},
       addEventListener(type:string,fn:unknown){this["on"+type]=fn;},
       classList:{toggle:noop,contains:()=>false},getContext:()=>new Proxy({},{get:()=>noop})};
   }
   const draftDevice={when:"draw",last:1,lose:noop};
+  const records:object[]=[];
   const recordWarning="The movie is in review/out/cut.mp4. Its record could not be written. Disk full.";
   const globals:any={draftDevice,document:{querySelector:find,createElement:element,body:element(),getElementById:(id:string)=>find("#"+id)},
     Option:class {value:string; constructor(_:string,v:string){this.value=v;}},
@@ -78,7 +79,7 @@ test("Studio preserves edits, stops on last-frame loss and reports a failed reco
     if(url.endsWith("/map")) return ok({rows:[".".repeat(30)],origin:[0,0],res:1,geometry:{floorSamples:1},extended:true,
       height:1.64,hfov:64,stops:[],beats:[],looks:[{target:"path",o:0,t:0,dur:1,ease:1}]});
     if(url.endsWith("/measure")) {base="next";film={...film};sync();await tick();return ok({frames:2});}
-    if(b.op==="status") return ok({revision,records:[],active:active?{row:{id:"job"},next:1}:null,
+    if(b.op==="status") return ok({revision,records,active:active?{row:{id:"job"},next:1}:null,
       config:{"16:9":{yaw,pitch:0,from:0,look:null,light:1,grade:null}}});
     if(b.op==="save") {
       base="other";revision="two";yaw=13;
@@ -87,7 +88,11 @@ test("Studio preserves edits, stops on last-frame loss and reports a failed reco
     if(b.op==="start") {active=true;draftDevice.last=b.hi;return ok({row:{id:"job",lo:b.lo,hi:b.hi},cut:film,next:b.lo});}
     if(b.op==="frame" && draftDevice.when==="upload" && b.frame===draftDevice.last) draftDevice.lose();
     if(b.op==="fail" || b.op==="end") active=false;
-    if(b.op==="end") return ok({row:{file:"review/out/cut.mp4"},recordWarning});
+    if(b.op==="end") {
+      const row={id:"job",state:"complete",file:"review/out/cut.mp4",config:{shape:"9:16"},lo:0,hi:1};
+      records.push({...row,unsaved:true});
+      return ok({row,recordWarning});
+    }
     return ok({});
   });
   const seek=t.mock.fn();
@@ -160,6 +165,9 @@ test("Studio preserves edits, stops on last-frame loss and reports a failed reco
   draftDevice.when="never";
   f("full").onclick();await tick();sync();await tick();
   assert.equal(f("status").textContent,recordWarning);
+  const [summary,link]=f("output").options[0].options;
+  assert.match(summary.textContent,/^complete · record unsaved/);
+  assert.equal(link.href,"/studio/movie/job");
 });
 
 import { watchGraphics, graphicsStopped, isGraphicsLoss } from "../src/page/graphicsLoss.ts";

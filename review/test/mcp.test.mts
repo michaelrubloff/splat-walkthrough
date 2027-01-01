@@ -663,6 +663,24 @@ test("structured edits are the agent's own steps: another session may undo them;
   checkAnswers();
 });
 
+test("grab_still flags a provisional image in the caption and structured answer", T, async t => {
+  const w = await startWindow(t);
+  const page = fakePageClient(w.url, { answer: false });
+  t.after(() => page.close());
+  await page.ready;
+  const { client } = await connect(t, w.dir);
+  const pending = client.callTool({ name: "grab_still", arguments: {} });
+  await eventually("still request", () => page.events.some(e => e.type === "still"));
+  const path = "/api/v1/still/" + page.events.find(e => e.type === "still")!.id;
+  const shot = { jpeg: FAKE_JPEG_BASE64, t: 2, look: "blue-night" };
+  assert.equal((await post(w.url, path, { ...shot, provisional: "yes" })).status, 400);
+  assert.equal((await post(w.url, path, { ...shot, provisional: true })).status, 200);
+  const still = await pending;
+  assert.deepEqual(still.structuredContent, { provisional: true });
+  assert.match(textOf(still as ToolResult), /Provisional view.*blue-night/);
+  checkAnswers();
+});
+
 test("show_moment moves the playhead; grab_still returns an image; render asks about open drafts; delete_note deletes", T, async (t) => {
   const w = await startWindow(t);
   const page = fakePageClient(w.url);

@@ -164,9 +164,15 @@ test("a failed final record warns and cleans up a good "+(meter?"measurement":"m
   const result=await call({op:"end",id:row.id,writer});
   assert.equal(result.row.state,meter?"measured":"complete");
   assert.match(result.recordWarning,/record could not be written.*Disk full/);
+  const [listed]=(await call({op:"status"})).records;
+  assert.equal(listed.state,result.row.state);
+  assert.equal(listed.unsaved,true);
+  assert.equal(listed.reason,undefined);
+  assert.equal(JSON.parse(readFileSync(record,"utf8"))[0].state,"running");
   if(meter) assert.match(result.recordWarning,/Exposure was rebuilt/);
   else {
     assert.ok(result.recordWarning.includes("review/out/") && result.recordWarning.includes(row.file));
+    assert.equal(worker.movie(root,row.id),join(root,row.file));
     assert.equal(readFileSync(join(root,row.file),"utf8"),"checked movie");
   }
   assert.equal(worker.activity(root),null);

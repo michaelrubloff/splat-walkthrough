@@ -1,3 +1,4 @@
+import type { Still } from "../agentLink.mts";
 import type { DraftPatch, NewDraft } from "../drafts.mts";
 import type { EditOp, FilmFile } from "../filmEdit-types.ts";
 import type { HistoryStep } from "../history.mts";
@@ -47,7 +48,7 @@ export const fetchAgentStatus = (): Promise<AgentStatus> =>
   v1Json<AgentStatus>("api/v1/agent", { cache: "no-store" }, "Could not read the agent connection");
 
 /** Answers a still the server asked for: the JPEG (base64, no data-URL prefix) at `t` seconds, or why there is none. */
-export const answerStill = async (id: string, answer: { jpeg: string; t: number; look?: string } | { error: string }): Promise<void> => {
+export const answerStill = async (id: string, answer: Still | { error: string }): Promise<void> => {
   await postJson<{ ok: true }>(`api/v1/still/${encodeURIComponent(id)}`, answer, "Could not send the still");
 };
 

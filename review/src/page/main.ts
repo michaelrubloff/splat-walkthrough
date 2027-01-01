@@ -504,6 +504,7 @@ function markLandmark(point: {world:[number,number,number]} | null) {
   projectMarker();
 }
 const projectMarker = (): void => {
+  if (film?.starterScene) return placeMarker(null);
   if (landmark && film) {
     placeMarker(landmark.frame === state.frame
       ? projectPoint(switches?.film ?? film, state.frame, landmark.point.world, currentSize()) : null);
@@ -1934,7 +1935,7 @@ const applySeekEvent = async (ev: Extract<ChangeEvent, { type: "seek" }>): Promi
 
 /** The agent asked for a still: draw the frame at `t` (the playhead when null) and send the live canvas back as a JPEG. */
 const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Promise<void> => {
-  const reply = async (answer: { jpeg: string; t: number; look?: string } | { error: string }): Promise<void> => {
+  const reply = async (answer: Parameters<typeof answerStill>[1]): Promise<void> => {
     try {
       await answerStill(ev.id, answer);
     } catch (err) {
@@ -1965,13 +1966,14 @@ const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Pr
         pendingExact!.rejectors.push(reject);
       });
     }
+    const provisional = film.starterScene;
     const url = await view.canvasJpeg();
     const comma = url.indexOf(",");
     if (!url.startsWith("data:image/jpeg") || comma < 0) throw new Error("the preview could not make a JPEG");
     const at = playheadTime(state.frame);
     // The id, not the name: the caption reaches an agent, and a look file can come from someone else.
     const look = switches?.look;
-    await reply({ jpeg: url.slice(comma + 1), t: at, ...(look && { look }) });
+    await reply({ jpeg: url.slice(comma + 1), t: at, ...(look && { look }), ...(provisional && { provisional }) });
     // the page goes back to where the user had it
     if (frame !== before && state.ready) await seekTo(before);
   } catch (err) {

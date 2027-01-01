@@ -106,7 +106,8 @@ async function evaluate(code?: string) {
   }
   const motion = await import(motionURL + "?draft=" + serial);
   if (motion.MOVE !== "walk") throw Error("This proposal is for a walking shot. Keep the current glide.");
-  return { ...motion.timelineForTools(), focusSource: motion.FOCUS_SOURCE };
+  const block = await import(staged);
+  return { ...motion.timelineForTools(), focusSource: motion.FOCUS_SOURCE, requestedHeight: block.WALK_LENS_HEIGHT };
 }
 const control = await evaluate();
 const subjects = mergeSubjects(control.subjects);

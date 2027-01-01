@@ -51,7 +51,7 @@ const styles = [
   "#walk-summary,#walk-phase{border:none;background:none;color:inherit;text-align:left;cursor:pointer;font:inherit;padding:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   "#walk-summary{flex:1} #walk-summary b{margin-right:8px;color:#9dceff}",
   "#walk-phase{font-size:12px;font-weight:600;color:#a8d4ff;max-width:52%}",
-  "#walk-phase[data-tone=warning],#walk-warning{color:#ffda84} #walk-phase[data-tone=ready][data-warn=false]{color:#8be0ad}",
+  "#walk-phase[data-tone=warning],#walk-warning{color:#ffda84} #walk-phase[data-tone=ready]{color:#8be0ad}",
   "#walk-phase:after{content:' ▾'} #walk-phase[aria-expanded=true]:after{content:' ▴'}",
   "#walk-details{position:absolute;right:12px;top:100%;padding:12px 16px;z-index:20;width:min(460px,95vw);max-height:min(74vh,100vh - 180px);overflow:auto;overflow-wrap:anywhere;font-size:13px;line-height:1.45;background:#192331;border:1px solid #455d79;border-radius:0 0 8px 8px;box-shadow:0 8px 30px #0008}",
   "#walk-details p,#walk-details ul{margin:6px 0 10px} #walk-details ul{padding-left:18px;color:#c0d4eb}",

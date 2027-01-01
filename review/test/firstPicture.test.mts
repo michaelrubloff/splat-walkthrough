@@ -7,6 +7,7 @@ import type { FilmDoc } from "../src/film-types.ts";
 import type { View, ViewOptions } from "../src/page/view.ts";
 import { createScanCache, wantsBaseFirst } from "../src/page/scanCache.ts";
 import { exactStatus } from "../src/page/sharpen.ts";
+import { starter } from "./exampleRoute.mts";
 import { filmForLaunch, floorNotice } from "../src/page/earlyTimeline.ts";
 import { pageFunctions } from "./pageFunctions.mts";
 
@@ -143,7 +144,7 @@ test("fog keeps its live value and its new air map through sharpening, and a new
 });
 
 test("a still and a note wait for the full picture before they move the playhead", bounded, async () => {
-  const film = { timeline: { fps: 30 }, track: { frames: Array(90) } };
+  const film = { starterScene: false, timeline: { fps: 30 }, track: { frames: Array(90) } };
   const log: string[] = [];
   const answer = (name: string, value?: unknown) => async (...args: unknown[]) => {
     log.push([name, ...args].join(" "));
@@ -161,18 +162,22 @@ test("a still and a note wait for the full picture before they move the playhead
   });
   await answerStillEvent({ type: "still", id: "s1", t: 2 });
   assert.deepEqual(log.splice(0), ["complete", "complete done", "seek 60", "seek done", "jpeg", "jpeg done", "s1 jpeg,t", "seek 5", "seek done"]);
+  film.starterScene = true;
+  await answerStillEvent({ type: "still", id: "s2", t: null });
+  assert.equal(log.splice(0).at(-1), "s2 jpeg,t,provisional");
   await saveNoteAtFrame(5, "text", null);
   assert.deepEqual(log, ["complete", "complete done", "exact 5", "exact done", "thumb 320", "thumb done"]);
 });
 
-const untouched = { starterScene: true, calibrated: false, move: "walk", timeline: { rows: [] },
-  route: { waypoints: [{u: 0, v: 0}, {u: 3, v: 0}] } } as unknown as FilmDoc;
+const untouched = { ...starter, starterScene: true, calibrated: false, timeline: { rows: [] } } as unknown as FilmDoc;
+const [start, end] = untouched.route.waypoints;
+const authored = { ...untouched, route: { ...untouched.route, waypoints: [start, { ...end, u: 3 }] } };
 
-test("ordinary Review picks and keeps note points on an authored walk with an untouched scene", bounded, async () => {
+test("only the example walk in a timeline tab disables spot picking and saves provisional notes", bounded, async () => {
   const point = { u: 1, v: 2, y: 0 };
-  for (const search of ["?timeline=1", "", "?timeline=0"]) {
-    const starterScene = search === "?timeline=1";
-    const film = filmForLaunch(untouched, search);
+  for (const source of [authored, untouched]) for (const search of ["?timeline=1", "", "?timeline=0"]) {
+    const starterScene = source === untouched && search === "?timeline=1";
+    const film = filmForLaunch(source, search);
     const view = { pick: () => point, canvasThumbJpeg: async () => "data:image/jpeg;base64,AAAA" };
     const { pickSpotAt, saveNoteAtFrame, formatTitleLine } = pageFunctions(["pickSpotAt", "saveNoteAtFrame", "formatTitleLine"], {
       pickingSpot: false, syncSwitches: noop,
@@ -181,8 +186,8 @@ test("ordinary Review picks and keeps note points on an authored walk with an un
     });
     if (starterScene) await assert.rejects(pickSpotAt(5, 10, 20), /Calibrate/);
     else assert.equal(await pickSpotAt(5, 10, 20), point);
-    const title = formatTitleLine({ ...film, project: { name: "Room" }, move: "glide", glide: { speed: 1, height: 2 } });
-    assert.equal(String(title).includes("1.00 m/s at 2.00 m"), !starterScene);
+    const glide = filmForLaunch({ ...source, move: "glide", glide: { speed: 1, height: 2, ease: 1 } }, search);
+    assert.match(String(formatTitleLine(glide)), /1\.00 m\/s at 2\.00 m/);
     const note = await saveNoteAtFrame(5, "Here", point) as { provisional?: boolean; point: unknown };
     assert.equal(note.provisional, starterScene ? true : undefined);
     assert.equal(note.point, starterScene ? null : point);
@@ -220,6 +225,10 @@ test("the badge says sharpening while the light 4K picture plays from base color
   assert.deepEqual(picking, [true, true, true, false]);
   state.ready=true;
   Object.assign(context,{film:filmForLaunch(untouched, "")});
+  assert.equal(shown(), "exact");
+  assert.equal(badge.hidden, false);
+  assert.equal(context.floorLine.hidden, true);
+  Object.assign(context,{film:filmForLaunch(authored, "?timeline=1")});
   assert.equal(shown(), "exact");
   assert.equal(badge.hidden, false);
   assert.equal(context.floorLine.hidden, true);
@@ -377,6 +386,19 @@ test("pending landmark projects onto the picture only at the picked frame", boun
   assert.equal(elSpotMarker.hidden,false);
   markLandmark(null);
   assert.equal(elSpotMarker.hidden,true);
+});
+
+test("an old note marker stays hidden on the provisional view", bounded, () => {
+  const elSpotMarker = {hidden:true, style:{}};
+  const film = {track:{frames:[{pos:[0,0,0],quat:[0,0,0,1]}],camera:{hFov:90}}};
+  const context = { landmark:null, marker:{frame:0,point:{world:[1,0,-2]}}, switches:{film}, state:{frame:0},
+    projectPoint, elSpotMarker, currentSize:()=>[640,360], film:filmForLaunch(authored, "?timeline=1") };
+  const { projectMarker } = pageFunctions(["placeMarker","projectMarker"], context);
+  projectMarker();
+  assert.equal(elSpotMarker.hidden, false);
+  context.film = filmForLaunch(untouched, "?timeline=1");
+  projectMarker();
+  assert.equal(elSpotMarker.hidden, true);
 });
 
 test("graphics loss replaces the stage and masks later engine errors", bounded, () => {

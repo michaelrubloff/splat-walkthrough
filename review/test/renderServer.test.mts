@@ -13,6 +13,7 @@ import { loadRenderHistory } from "../src/renderPlan.mts";
 import { killProcessTree, spawnRevealCommand } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderPlan, RenderState } from "../src/render-types.ts";
 import { createRenderView } from "../src/page/renderView.ts";
+import { starter as example } from "./exampleRoute.mts";
 import { filmForLaunch, previewPlacement, previewPose } from "../src/page/earlyTimeline.ts";
 import { progressLine } from "../src/page/progress.ts";
 import { isStarterScene, previewFloor } from "../src/progress.mts";
@@ -1253,13 +1254,13 @@ test("a failed estimate is retried and closing Review stops its replacement", TE
   const { dir } = makeMinimalProject();
   const file = join(dir, "review/out/film.json");
   const film = JSON.parse(readFileSync(file, "utf8"));
-  film.starterScene = true;
+  Object.assign(film, example, { starterScene: true });
   film.scanStamps = { "scene.ply": "invalid" };
   film.sourceVersions = { "src/scene.json": "version" };
   writeFileSync(file, JSON.stringify(film));
   const server = await serve(t, { projectDir: dir, open: false, pageBuild: stubPageBuild(),
     exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
-  }, () => rmSync(resolve(dir, ".."), { recursive: true, force: true }));
+  }, () => removeTempProject(resolve(dir, "..")));
   const children: ChildProcess[] = [];
   const started = (message: unknown) => {
     const child = (message as { process: ChildProcess }).process;
@@ -1284,16 +1285,17 @@ test("a failed estimate is retried and closing Review stops its replacement", TE
 
 // Exercise the real panel and HTTP routes. Only the drawing process, machine
 // readings, browser elements and clock are stand-ins.
-for (const kind of ["starter", "starter with sky", "TODO remark", "rounded axes", "missing floor", "surveyed"]) {
+for (const kind of ["starter", "starter with sky", "starter with authored walk", "TODO remark", "rounded axes", "missing floor", "surveyed"]) {
   test(`Render plans and starts with a ${kind} scene`, TEST_TIMEOUT, async t => {
-    const starter = kind.startsWith("starter"), surveyed = kind === "surveyed";
-    const todo = starter || kind === "TODO remark";
+    const authored = kind === "starter with authored walk";
+    const starter = kind.startsWith("starter") && !authored, surveyed = kind === "surveyed";
+    const todo = starter || authored || kind === "TODO remark";
     const parent = mkdtempSync(join(tmpdir(), "review-calibration-"));
     const root = join(parent, "room");
     const scene = join(root, "src/scene.json");
     const scan = join(parent, "scan.ply");
     try {
-      if (starter) {
+      if (starter || authored) {
         const python = renderPython(parent, process.platform);
         const missing = missingPython(python);
         if (missing) {
@@ -1316,7 +1318,7 @@ for (const kind of ["starter", "starter with sky", "TODO remark", "rounded axes"
         removeTempProject(parent);
         return t.skip(missing);
       }
-      if (starter) {
+      if (starter || authored) {
         if (kind === "starter with sky") {
           const sky = join(parent, "sky.ply");
           copyFileSync(scan, sky);
@@ -1326,7 +1328,7 @@ for (const kind of ["starter", "starter with sky", "TODO remark", "rounded axes"
         const neutral = JSON.parse(readFileSync(scene, "utf8"));
         // An authored route can still use the original, untouched metric scene.
         const blocking = join(root, "src/blocking.ts");
-        if (kind === "starter") writeFileSync(blocking, readFileSync(blocking, "utf8").replace("u: 2.0,", "u: 3.0,"));
+        if (authored) writeFileSync(blocking, readFileSync(blocking, "utf8").replace("u: 2.0,", "u: 3.0,"));
         assert.equal(isStarterScene(neutral), true);
         for (const change of [
           { TODO: "Confirm scale" }, { scale: 1.01 }, { floor: 0.001 }, { flipX: true }, { rot: [0, 0.01, 0] },
@@ -1372,7 +1374,7 @@ for (const kind of ["starter", "starter with sky", "TODO remark", "rounded axes"
     const estimate = await (await get("api/preview-floor")).json();
     if (starter) {
       const ordinary = filmForLaunch(exported, "");
-      assert.equal(ordinary.route.waypoints[1].u, kind === "starter" ? 3 : 2);
+      assert.equal(ordinary.route.waypoints[1].u, 2);
       assert.equal(ordinary.starterScene, false);
       assert.ok(ordinary.timeline.rows.some(row => row.id === "speed"));
       assert.match(JSON.stringify(ordinary.timeline.rows), /walk \d\.\d\d m\/s/);
@@ -1391,7 +1393,12 @@ for (const kind of ["starter", "starter with sky", "TODO remark", "rounded axes"
     } else {
       assert.equal(estimate, null);
       assert.equal(previewFloor(root)(film), null, "no worker promise");
-      if (todo) {
+      if (authored) {
+        assert.equal(exported.starterScene, true);
+        assert.equal(film.route.waypoints[1].u, 3);
+        assert.deepEqual(film, filmForLaunch(exported, ""));
+        assert.equal(previewFloor(root)(exported), null);
+      } else if (todo) {
         assert.equal(film.track.scene.floor, 5.2);
         assert.equal(film.track.scene.flipX, true);
       }

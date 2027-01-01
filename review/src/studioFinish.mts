@@ -110,6 +110,9 @@ type Job = {
   aeVersion:string; sealing:boolean; stop?:Promise<void>; chunks:Buffer[]; received:number; writer:string;
 };
 const jobs = new Map<string,Job>();
+// A failed final write leaves the running row on disk. Keep the verified
+// result available to all tabs until Review closes this project.
+const unsaved = new Map<string,Map<string,RecordRow>>();
 const measuring = new Map<string,Promise<unknown>>();
 export const activity = (root:string) => jobs.get(root)?.row.meter ? "exposure measurement" :
   jobs.has(root) ? "draft render" : measuring.has(root) ? "focus measurement" : null;
@@ -141,7 +144,7 @@ function playable(root:string,row:RecordRow) {
   return entry.sha===row.sha ? path : null;
 }
 export function movie(root:string,id:string) {
-  const row = rows(root).find(r=>r.id===id);
+  const row = unsaved.get(root)?.get(id) ?? rows(root).find(r=>r.id===id);
   return row ? playable(root,row) : null;
 }
 function finishRow(root:string,job:Job,state:RecordRow["state"],reason?:string) {
@@ -153,6 +156,9 @@ function finishRow(root:string,job:Job,state:RecordRow["state"],reason?:string) 
   try { save(root,job.row); } catch (err) {
     console.warn("Could not save draft status.",err);
     if (state==="complete" || state==="measured") {
+      const results=unsaved.get(root) ?? new Map<string,RecordRow>();
+      results.set(job.row.id,job.row);
+      unsaved.set(root,results);
       const saved=state==="complete" ? "The movie is in "+job.row.file+"." : "Exposure was rebuilt and checked.";
       recordWarning=saved+" Its record could not be written. "+errorText(err);
     }
@@ -172,6 +178,7 @@ function stop(root:string,job:Job,reason?:string) {
 export async function close(root:string) {
   const job=jobs.get(root); if(job) await stop(root,job);
   await measuring.get(root)?.catch(()=>{});
+  unsaved.delete(root);
 }
 function touch(root:string,job:Job) {
   clearTimeout(job.timer);
@@ -349,7 +356,9 @@ async function end(root:string,job:Job,refresh:()=>Promise<any>) {
 
 async function status(root:string,film:FilmDoc,job?:Job) {
   const depth=read(root,af), levels=read(root,ae);
-  const records=rows(root).map(row=>{
+  const records=rows(root).map(saved=>{
+    const result=saved.state==="running" && unsaved.get(root)?.get(saved.id);
+    const row=result ? {...result,unsaved:true} : saved;
     if (row.state==="running" && row.id!==job?.row.id) return {...row,state:"failed",reason:"Worker interrupted. Retry this range."};
     if (row.state==="complete" && !playable(root,row)) return {...row,state:"failed",reason:"Missing or changed movie. Restore the file or retry."};
     return row;

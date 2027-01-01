@@ -201,7 +201,8 @@ export function bindFinish(host:HTMLElement,api:StudioApi) {
     list.replaceChildren();
     for(const row of data.records) {
       const detail=document.createElement("details"), summary=document.createElement("summary");
-      summary.textContent=row.state+" · "+(row.meter?"meter":row.config.shape+" "+(row.tier??"preview"))+" · "+row.lo+"–"+row.hi+" · "+String(row.base).slice(0,8);
+      const state=row.state+(row.unsaved?" · record unsaved":"");
+      summary.textContent=state+" · "+(row.meter?"meter":row.config.shape+" "+(row.tier??"preview"))+" · "+row.lo+"–"+row.hi+" · "+String(row.base).slice(0,8);
       detail.append(summary);
       if(row.state==="complete") {
         const link=document.createElement("a");

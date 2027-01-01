@@ -137,6 +137,13 @@ test("scan, calibration and view changes invalidate coverage and anchors. Floor 
   assert.deepEqual(JSON.parse(readFileSync(join(root, brief), "utf8")).previousAnchors.anchors, anchors);
 });
 
+test("the measured walk's ready tone alone selects green", {timeout:2000}, () => {
+  const css = readFileSync(new URL("../src/page/progress.ts", import.meta.url), "utf8");
+  const tone = phaseTone("ready", false, true);
+  assert.ok(css.includes("#walk-phase[data-tone=" + tone + "]{color:#8be0ad}"));
+  assert.equal(phaseTone("ready", true, true), "warning");
+});
+
 test("preview and planning states come from the actual page and route, including on a warm read", {...survey, timeout:30000}, async t => {
   const { inspected, read, write } = fixture(t);
   const p = await inspected();

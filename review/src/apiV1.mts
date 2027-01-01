@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { applyEdit, EditConflictError, EditRefusedError, fileVersion } from "./filmEdit.mts";
 import type { EditOp, EntryRef, FilmFile } from "./filmEdit-types.ts";
 import type { FilmDoc } from "./film-types.ts";
-import { NO_PAGE, type AgentLink, type StillResult } from "./agentLink.mts";
+import { NO_PAGE, type AgentLink, type Still, type StillResult } from "./agentLink.mts";
 import type { ChangeEvent, watchProject } from "./watch.mts";
 import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
@@ -430,7 +430,7 @@ export async function handleApiV1(
       return d.sendJson(res, 400, { error: 't must be a time in seconds, 0 or more, or left out for the playhead.' }), true;
     }
     const got = await grabStill(d, (b.t as number | undefined) ?? null);
-    if (got.ok) d.sendJson(res, 200, { jpeg: got.jpeg, t: got.t, look: got.look });
+    if (got.ok) d.sendJson(res, 200, { jpeg: got.jpeg, t: got.t, look: got.look, provisional: got.provisional });
     else d.sendJson(res, got.status, { error: got.error });
   } else if (route.startsWith("/still/")) {
     // The page's answer to a still the server asked for.
@@ -439,12 +439,13 @@ export async function handleApiV1(
     if (!STILL_ID.test(id)) return d.sendJson(res, 400, { error: "Still ids look like s3; the page gets one in the still event." }), true;
     const b = await readObject(d, req, res, MAX_STILL_BYTES);
     if (!b) return true;
-    let answer: { jpeg: string; t: number; look?: string } | { error: string };
+    let answer: Still | { error: string };
     if (typeof b.error === "string" && b.error.trim() !== "") answer = { error: b.error };
     else if (
       typeof b.jpeg === "string" && b.jpeg.startsWith("/9j/") && /^[A-Za-z0-9+/]+={0,2}$/.test(b.jpeg) &&
-      typeof b.t === "number" && Number.isFinite(b.t) && (b.look === undefined || isLookId(b.look))
-    ) answer = { jpeg: b.jpeg, t: b.t, ...(b.look !== undefined && { look: b.look }) };
+      typeof b.t === "number" && Number.isFinite(b.t) && (b.look === undefined || isLookId(b.look)) &&
+      (b.provisional === undefined || typeof b.provisional === "boolean")
+    ) answer = { jpeg: b.jpeg, t: b.t, look: b.look, provisional: b.provisional };
     else return d.sendJson(res, 400, { error: 'Send {"jpeg": "<base64 JPEG>", "t": <seconds>} or {"error": "<why not>"}.' }), true;
     const got = d.link.answerStill(id, answer);
     if (got === "unknown") {
@@ -546,7 +547,7 @@ async function handleRequests(
         const [full, shot] = await Promise.all([withContext(taken.request), grabStill(d, taken.request.t)]);
         return send(200, {
           ...full,
-          still: shot.ok ? { jpeg: shot.jpeg, t: shot.t, look: shot.look } : { error: shot.error },
+          still: shot.ok ? { jpeg: shot.jpeg, t: shot.t, look: shot.look, provisional: shot.provisional } : { error: shot.error },
           ...(taken.adopted ? { adopted: true } : {}),
         });
       }

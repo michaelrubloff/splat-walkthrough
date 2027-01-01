@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { Still } from "../src/agentLink.mts";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import type { EditOp, EntryRef, JsonValue } from "../src/filmEdit-types.ts";
 import { listRequests, type Request } from "../src/requests.mts";
@@ -21,8 +22,9 @@ export const FROM_FILES = "window closed, from files";
 const text = (s: string): Result => ({ content: [{ type: "text", text: s }] });
 const fail = (s: string): Result => ({ content: [{ type: "text", text: s }], isError: true });
 const json = (v: unknown): string => JSON.stringify(v, null, 1);
-export const stillCaption = (title: string, shot: { t: number; look?: string }) =>
-  `${title} at ${shot.t} s.` + (!shot.look ? "" :
+export const stillCaption = (title: string, shot: Omit<Still, "jpeg">) =>
+  `${title} at ${shot.t} s.` + (shot.provisional ? " Provisional view. The survey has not confirmed this pose." : "") +
+  (!shot.look ? "" :
     shot.look === "none" ? " Previewing the film without its look." : ` Previewing look ${shot.look}.`);
 const jpeg = (data: string): Content => ({ type: "image", data, mimeType: "image/jpeg" });
 
@@ -349,8 +351,11 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     inputSchema: { t: z.number().min(0).optional() },
     annotations: READ,
   }, async ({ t }) => guard(async () => {
-    const got = await win<{ jpeg: string; t: number; look?: string }>("POST", "/api/v1/still", t === undefined ? {} : { t });
-    return { content: [jpeg(got.jpeg), { type: "text" as const, text: stillCaption("Still", got) }] };
+    const got = await win<Still>("POST", "/api/v1/still", t === undefined ? {} : { t });
+    return {
+      content: [jpeg(got.jpeg), { type: "text" as const, text: stillCaption("Still", got) }],
+      ...(got.provisional && { structuredContent: { provisional: true } }),
+    };
   })());
 
   server.registerTool("set_value", {
@@ -480,4 +485,4 @@ type LibraryItem = {
 };
 type TakeAnswer =
   | { none: true; unsent: number; held?: { id: string; connected: boolean }[] }
-  | { request: unknown; context: unknown; still?: { jpeg: string; t: number; look?: string } | { error: string }; adopted?: boolean };
+  | { request: unknown; context: unknown; still?: Still | { error: string }; adopted?: boolean };

@@ -1,5 +1,6 @@
 """CPU-only first-walk checks. The ledger is simulated in a disposable test project."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,12 +11,17 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+for package in ('numpy', 'scipy'):
+    if importlib.util.find_spec(package) is None:
+        raise unittest.SkipTest(f'Missing Python package: {package}')
+
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(HERE.parent)]
-from first_walk import Room, inputs, inventory, measure, read, RES
+from bounded import Bounded
+from first_walk import Room, inputs, inventory, measure, read, rejection_reason, RES, STEP_REASON
 from first_walk_room import FIXTURE, prepare
 
 
@@ -164,6 +170,19 @@ class FirstWalkTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node') and (SKILL / 'review/node_modules/typescript').is_dir(),
                          'Requires local Review packages and Node')
+    def test_plan_walk_respects_a_chosen_lens_height(self):
+        self.inspect()
+        with self.blocking.open('a', encoding='utf8') as source:
+            source.write('\nexport const WALK_LENS_HEIGHT = 1.75;\n')
+        report = self.run_planner()
+        self.assertEqual(report['status'], 'ready', report['reason'])
+        self.assertIn('WALK_LENS_HEIGHT = 1.75', self.candidate.read_text(encoding='utf8'))
+        # The downward gaze lowers the measured lens, still above the default band.
+        self.assertGreater(report['metrics']['lensHeight'], 1.68)
+        self.assertFalse(any('lens height' in reason for reason in report['control']['problems']))
+
+    @unittest.skipUnless(shutil.which('node') and (SKILL / 'review/node_modules/typescript').is_dir(),
+                         'Requires local Review packages and Node')
     def test_moved_stop_offers_a_validated_hold(self):
         self.inspect()
         self.assertEqual(self.run_planner()['status'], 'ready')
@@ -227,6 +246,32 @@ assert.ok(result.source.includes('u: 2.45'));
         self.assertTrue(any('9:16' in line for line in report['warnings']))
         self.assertNotIn(intent['subject'], self.candidate.read_text(encoding='utf8'))
         self.assertNotIn('ahead: at(', self.candidate.read_text(encoding='utf8'))
+
+
+class HeightTest(Bounded):
+    def test_flat_floor_reports_the_lens_and_keeps_other_failures(self):
+        from scipy.spatial import cKDTree
+        room = SimpleNamespace(space=cKDTree([[4, 1.75, 0]]), distances=lambda feet: np.ones(len(feet)))
+        frames = [dict(x=0, y=1.75, z=0, bx=0, bz=0, floor=0, speed=0, yaw=0, pitch=0, focus=4, pupilMm=40)
+                  for _ in range(30)]
+        timeline = dict(perFrame=frames, frames=30, fps=30, size=[1920, 1080], shape='16:9', hfov=64,
+                        routeLen=0, focusSource='test', subjects=[], looks=[], stops=[])
+        _, reasons = measure(timeline, room)
+        self.assertEqual(len(reasons), 1)
+        self.assertRegex(reasons[0], r'median lens height.*1\.750 m.*1\.62 to 1\.68 m')
+        self.assertNotIn('changes height', reasons[0])
+        timeline['requestedHeight'] = 1.75
+        self.assertEqual(measure(timeline, room)[1], [])
+        frames[8]['y'] = 1.91
+        issues = []
+        _, reasons = measure(timeline, room, issues=issues)
+        self.assertRegex(reasons[0], r'lens height.*1\.910 m.*1\.35 to 1\.90 m')
+        self.assertNotIn('changes height', reasons[0])
+        self.assertEqual(issues[0]['frame'], 8)
+        reason = rejection_reason([STEP_REASON, STEP_REASON, reasons[0], 'turn reaches 40°/s'])
+        self.assertEqual(reason.count('This route changes height'), 1)
+        self.assertIn(reasons[0], reason)
+        self.assertIn('turn reaches 40°/s', reason)
 
 
 class ObstacleTest(unittest.TestCase):
