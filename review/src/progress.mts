@@ -236,21 +236,23 @@ export function previewFloor(root: string, signal?: AbortSignal) {
   return (doc: FilmDoc | null) => {
     const stamp = doc?.scanStamps["scene.ply"];
     const version = doc?.sourceVersions?.["src/scene.json"];
-    if (signal?.aborted || !doc?.starterScene || doc.track.film || !stamp || !version) return null;
+    if (signal?.aborted || !doc?.starterScene || !stamp || !version) return null;
     const key = JSON.stringify([stamp, version]);
     if (last?.key === key) return last.result;
     const result = inventory(renderPython(root, process.platform),
       ["-I", "-B", "-X", "utf8", resolve(import.meta.dirname, "../../tools/preview_floor.py"), String(doc.track.scene.scale)],
       { cwd: root, windowsHide: true, timeout: 20000, maxBuffer: 4096, signal }).then(({ stdout }) => {
         const pose = JSON.parse(stdout);
+        if (typeof pose?.reason === "string" && /^[a-z_]{1,32}$/.test(pose.reason)) return { reason: pose.reason };
         const st = statSync(join(root, "public/scene.ply"));
-        if (st.size + "-" + st.mtimeMs !== stamp || !pose || !vector(pose.rot, 3) ||
-            !Number.isFinite(pose.floor) || typeof pose.flipX !== "boolean") return null;
+        if (st.size + "-" + st.mtimeMs !== stamp) return { reason: "scan_changed" };
+        if (!pose || !vector(pose.rot, 3) || !Number.isFinite(pose.floor) ||
+            typeof pose.flipX !== "boolean") return { reason: "invalid_pose" };
         return { stamp, version, pose };
-      }).catch(() => null);
+      }).catch(error => ({ reason: error.killed ? "timeout" : "worker_failed" }));
     last = { key, result };
     void result.then(value => {
-      if (!value && last?.result === result) last = undefined;
+      if ("reason" in value && last?.result === result) last = undefined;
     });
     return result;
   };

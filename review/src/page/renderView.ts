@@ -579,14 +579,15 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
 
       const verdictBox = document.createElement("div");
       verdictBox.className = "render-verdict";
-      verdictBox.dataset.kind = choice.verdict.kind;
+      const unconfirmed = film?.calibrationTodo && choice.verdict.kind === "ready";
+      verdictBox.dataset.kind = unconfirmed ? "neutral" : choice.verdict.kind;
       const badge = document.createElement("span");
       badge.className = "render-verdict-badge";
-      badge.dataset.kind = choice.verdict.kind;
-      badge.textContent = verdictBadgeLabel(choice.verdict.kind);
+      badge.dataset.kind = verdictBox.dataset.kind;
+      badge.textContent = unconfirmed ? "Estimate" : verdictBadgeLabel(choice.verdict.kind);
       const verdictText = document.createElement("span");
       verdictText.className = "render-verdict-text";
-      verdictText.textContent = choice.verdict.message;
+      verdictText.textContent = unconfirmed ? choice.verdict.message.replace(/^Ready: needs/, "Needs") : choice.verdict.message;
       verdictBox.append(badge, verdictText);
 
       const actionWrap = document.createElement("div");

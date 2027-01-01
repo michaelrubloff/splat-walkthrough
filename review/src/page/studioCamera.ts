@@ -156,7 +156,7 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
     if(typeof value==="string") input(id).value=value;
     else set(id,value);
   }
-  let drag:{id:number;at:Point;now:Point;kind:"move"|"hold";base:string;dwell?:number}|null=null;
+  let drag:{id:number;at:Point;now:Point;offset:Point;kind:"move"|"hold";base:string;dwell?:number}|null=null;
   let rejected:{a:Point;b:Point}|null=null;
   const status=(text:string,error=false)=>{
     const el=get("Status");
@@ -399,9 +399,10 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
       status(error.message||String(error),true);
       const issue=error.issue;
       if(issue?.kind==="timing" && active===base()) {
+        suggest.textContent=edit.kind==="move" ? "Apply move and suggested hold" : "Apply suggested timing and gaze";
         suggest.hidden=false;
         suggest.onclick=()=>{
-          if(active!==base()) {suggest.hidden=true;status("The cut changed. Check the gaze again.");return;}
+          if(active!==base()) {suggest.hidden=true;status("The cut changed. Check the edit again.");return;}
           if(issue.actions.some((a:any)=>a.keep===false)) input("Keep").checked=false;
           void send(issue.actions);
         };
@@ -463,11 +464,14 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
       rejected=null;
       choose(index);
       el.focus();el.setPointerCapture(e.pointerId);
-      drag={id:e.pointerId,at:pos,now:pos,kind:el===canvas?"move":"hold",base:base()};
+      const point=api.film().route.waypoints[index];
+      const at=el===canvas ? floor.to(point.x,point.z) : pos;
+      drag={id:e.pointerId,at,now:at,offset:[at[0]-pos[0],at[1]-pos[1]],kind:el===canvas?"move":"hold",base:base()};
     };
     el.onpointermove=e=>{
       if(!drag || e.pointerId!==drag.id || !floor || !data)return;
-      drag.now=coords(el,e);
+      const [x,y]=coords(el,e);
+      drag.now=[x+drag.offset[0],y+drag.offset[1]];
       const film=api.film();
       if(el===canvas){
         const [u,v]=room(film,...floor.from(...drag.now));
@@ -489,8 +493,12 @@ export function bindCamera(host:HTMLElement,api:StudioApi) {
       const {kind,at,now,base:key}=drag;
       drag=null;el.releasePointerCapture(e.pointerId);
       if(key!==base()) {status("Film changed. Try the gesture again.",true);return;}
-      if(distance(at,now)<2) choose(selected,true);
-      else void send(cameraFields(kind));
+      // Only a click seeks. A small map move can be under two pixels on a wide floor.
+      const moved=distance(at,now);
+      if(moved<(kind==="move" && floor ? .02*floor.scale : 2)) {
+        choose(selected,at===now);
+        if(at!==now) status("No change.");
+      } else void send(cameraFields(kind));
     };
     el.onpointercancel=el.onlostpointercapture=cancel;
   }

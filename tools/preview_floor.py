@@ -1,4 +1,4 @@
-"""Read a bounded sample of the linked scan. Print only a preview pose or null."""
+"""Read a bounded sample of the linked scan. Print a preview pose or a decline reason."""
 import json
 import sys
 from pathlib import Path
@@ -17,7 +17,7 @@ def sample(path, rng):
             return None
         props, n = [], 0
         while f.tell() < 65536:
-            line = f.readline(1024).split()
+            line = f.readline(min(1024, 65536 - f.tell())).split()
             if not line:
                 return None
             if line == [b"end_header"]:
@@ -46,72 +46,123 @@ def sample(path, rng):
 
 
 def planes(points, rng):
-    # Score random triples cheaply, then refine against all sampled opaque points.
+    # A plane has two possible up directions. Keep its normal pointing
+    # along its largest file axis until we have seen the other levels.
     probe = points[rng.choice(len(points), min(2048, len(points)), replace=False)]
-    a, b, c = points[rng.integers(len(points), size=(3, 6000))]
+    a, b, c = points[rng.integers(len(points), size=(3, 12000))]
     normals = np.cross(b-a, c-a)
     norms = np.linalg.norm(normals, axis=1)
-    valid = (norms > .25) & (abs(normals[:, 1]) >= .9063*norms)
+    valid = (norms > .25) & (abs(normals).max(axis=1) >= .9063*norms)
     normals = normals[valid] / norms[valid, None]
     offsets = (normals*a[valid]).sum(axis=1)
+    # Include exact axis hypotheses even for a sparsely sampled floor.
+    for axis, values in enumerate(probe.T):
+        bins, counts = np.unique(np.round(values/.08), return_counts=True)
+        peaks = bins[counts.argsort()[-6:]]*.08
+        normals = np.vstack((normals, np.tile(np.eye(3)[axis], (len(peaks), 1))))
+        offsets = np.r_[offsets, peaks]
     scores = np.zeros(len(offsets), dtype=int)
     for start in range(0, len(scores), 128):
         part = slice(start, start+128)
-        dist = probe @ normals[part].T - offsets[part]
+        dist = np.einsum('ij,kj->ik', probe, normals[part]) - offsets[part]
         scores[part] = (abs(dist) < .045).sum(axis=0)
-    x, y, z = points.T
-    for k in scores.argsort()[::-1][:64]:
-        if scores[k] < .07*len(probe):
+
+    found = []
+    ranked = scores.argsort()[::-1]
+    tried = np.zeros(len(scores), dtype=bool)
+    attempts = [0, 0, 0]
+    for k in ranked:
+        if scores[k] < .05*len(probe):
             break
-        near = abs(points @ normals[k] - offsets[k]) < .08
-        if near.sum() < 100:
+        normal = normals[k]
+        axis = abs(normal).argmax()
+        if tried[k] or attempts[axis] >= 24:
             continue
-        coef, res, count = fit(x[near], z[near], y[near])
-        if count < 100 or res.std() > .025:
-            continue
-        normal = np.array([-coef[0], 1., -coef[1]])
-        scale = np.linalg.norm(normal)
-        if 1/scale < .9063:
-            continue
-        up = normal/scale
-        floor = coef[2]/scale
-        height = points @ up - floor
-        inside = abs(height) < .045
-        if inside.mean() < .07:
-            continue
-        # Reject narrow ledges and dense isolated patches.
-        flat = points[inside][:, [0, 2]]
-        lo, hi = np.percentile(flat, [5, 95], axis=0)
-        if (hi-lo).min() < 1.5:
-            continue
-        bins = np.histogram2d(*flat.T, bins=6, range=list(zip(lo, hi)))[0]
-        if (bins > 0).sum() < 22:
-            continue
-        return up, floor, height
-    return None
+        attempts[axis] += 1
+        dots = normals @ normal
+        tried |= (abs(dots) > .9995) & (abs(offsets - np.sign(dots)*offsets[k]) < .08)
+        i, j = [d for d in range(3) if d != axis]
+        up, floor = normal, offsets[k]
+        # Recenter in a tighter band to shed nearby walls and curbs.
+        for width in (.08, .045):
+            near = abs(points @ up - floor) < width
+            if near.sum() < 100:
+                break
+            coef, res, count = fit(*points[near][:, [i, j, axis]].T)
+            up = np.eye(3)[axis]
+            up[[i, j]] = -coef[:2]
+            length = np.linalg.norm(up)
+            if count < 100 or res.std() > .03 or 1/length < .9063:
+                break
+            up /= length
+            floor = coef[2]/length
+        else:
+            distance = abs(points @ up - floor)
+            inside = distance < .045
+            score = coverage(points[inside][:, [i, j]], distance)
+            if score:
+                found.append((up, floor, score))
+    return sorted(found, key=lambda item: -item[2])
+
+
+def coverage(flat, distance):
+    # A sharp peak relative to adjacent bands distinguishes a surface
+    # from a slice through a dense, unstructured cloud.
+    support = len(flat)/len(distance)
+    if support < .06 or (distance < .135).mean() > 2*support:
+        return 0
+    lo, hi = np.percentile(flat, [5, 95], axis=0)
+    if (hi-lo).min() < 1.5 or np.percentile(distance, 90) > 1.35*(hi-lo).max():
+        return 0
+    bins = np.histogram2d(*flat.T, bins=6, range=list(zip(lo, hi)))[0]
+    if (bins > 0).sum() < 18:
+        return 0
+    # Large walls can be sampled much more densely than the floor.
+    # Compare area, discounting gaps and rewarding tight inliers.
+    return np.prod(hi-lo) * (bins > 0).mean() * np.sqrt((distance < .025).mean())
 
 
 def estimate(path, scale):
     rng = np.random.default_rng(510)
     points = sample(path, rng)
     if points is None or len(points) < 500 or not 0 < scale < 1e6:
-        return None
+        return {"reason": "insufficient_sample"}
     points *= scale
-    best = planes(points, rng)
-    if best is None:
-        return None
-    up, floor, height = best
-    if (height < -.15).sum() > (height > .15).sum():
-        up, floor, height = -up, -floor, -height
-    if (height < -.15).mean() > .035 or (height > 1.5).mean() < .06:
-        return None
-    # A second broad plane can be another level or the ceiling. Neither
-    # orientation is defensible if the competing support is substantial.
-    rest = points[abs(height) > .12]
-    if len(rest) >= 100:
-        second = planes(rest, rng)
-        if second and (abs(second[2]) < .045).sum() >= .45*(abs(height) < .045).sum():
-            return None
+    # The example walk starts near the origin. A local street can be
+    # nearly planar even when the wider district has several grades.
+    local = points[np.linalg.norm(points, axis=1) <= 12]
+    region = local if len(local) >= 1500 else points
+    candidates = planes(region, rng)
+    if not candidates and len(region) < len(points):
+        region = points
+        candidates = planes(region, rng)
+    if not candidates:
+        return {"reason": "no_plane"}
+    normal, _, best = candidates[0]
+    levels = []
+    for up, floor, score in candidates:
+        if abs(normal @ up) < np.cos(np.deg2rad(5)):
+            if score >= .7*best:
+                return {"reason": "conflicting_planes"}
+            continue
+        # Prefer an outer level with structure rising above it. Ignore
+        # small drops (curbs), and never average heights between decks.
+        height = region @ up - floor
+        if (height < -.4).sum() > (height > .4).sum():
+            up, floor, height = -up, -floor, -height
+        below = (height < -.4).mean()
+        if below <= .12 and (height > 1.5).mean() >= .06:
+            levels.append((score*(1-below)**4, up, floor))
+    if not levels:
+        return {"reason": "unclear_up"}
+    # If opposing decks have similar coverage, favor the one nearest
+    # the starter origin, where the first camera stands.
+    top, up, floor = max(levels, key=lambda item: item[0])
+    opposite = [item for item in levels if item[0] >= .9*top and item[1] @ up < 0]
+    if opposite:
+        _, other, height = max(opposite, key=lambda item: item[0])
+        if abs(height) < abs(floor):
+            up, floor = other, height
     return alignment(up, floor)
 
 
@@ -119,5 +170,5 @@ if __name__ == "__main__":
     try:
         result = estimate(Path("public/scene.ply"), float(sys.argv[1]))
     except (OSError, IndexError, ValueError, OverflowError, np.linalg.LinAlgError):
-        result = None
+        result = {"reason": "invalid_scan"}
     print(json.dumps(result, allow_nan=False))

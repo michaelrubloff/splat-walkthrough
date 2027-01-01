@@ -1,3 +1,4 @@
+import { Euler, Matrix4, Quaternion, Vector3 } from "three";
 import type { FilmDoc, FilmValues } from "../film-types.ts";
 
 type IntroFilm = Pick<FilmDoc, "project" | "move" | "route" | "subjects"> & { values?: Pick<FilmValues, "looks"> };
@@ -66,10 +67,25 @@ export type PreviewFloor = {
 };
 
 export function previewPose(film: FilmDoc, estimate?: PreviewFloor | null) {
-  if (!estimate || !film.starterScene || film.track.film ||
+  if (!estimate?.pose || !film.starterScene ||
       film.scanStamps["scene.ply"] !== estimate.stamp ||
       film.sourceVersions?.["src/scene.json"] !== estimate.version) return;
   return estimate.pose;
+}
+
+// With a sky the engine uses the place matrix for both files. Keep this
+// override local to the preview mount, including on the legacy engine.
+export function previewPlacement(track: FilmDoc["track"], pose?: PreviewFloor["pose"]) {
+  const { scene, film } = track;
+  if (!pose) return { scene, film };
+  const [x, y, z] = pose.rot;
+  const rotation = new Quaternion().setFromEuler(new Euler(x + (pose.flipX ? Math.PI : 0), y, z));
+  const offset = new Vector3(0, -pose.floor, 0);
+  const matrix = new Matrix4().compose(offset, rotation, new Vector3().setScalar(scene.scale)).elements;
+  return {
+    scene: { ...scene, ...pose, matrix, position: offset.toArray(), quat: rotation.toArray() },
+    film: film && { ...film, places: [{ ...film.places[0], matrix }] },
+  };
 }
 
 export function floorNotice(estimated: boolean) {

@@ -759,7 +759,8 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     format: "splat-walkthrough-film",
     calibrated: calibrated(scene),
     calibrationTodo: hasCalibrationTodo(scene),
-    starterScene: !track.film && isStarterScene(scene),
+    starterScene: isStarterScene(scene) && (!track.film || (track.film.places.length === 1 &&
+      !track.film.portals.length && !track.film.places[0].added?.length)),
     version: 1,
     conventions: `${track.conventions} Room frame: world (x, z) = C + u*A + v*N. Times are seconds on the film's clock; frame = round(t * fps).`,
     project: { name: projectName, engine: detectEngine(root) },

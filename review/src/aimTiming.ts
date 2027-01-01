@@ -37,18 +37,20 @@ const up = (seconds:number) => Math.ceil(seconds*20-1e-7)/20;
 
 // Try the control's 50 ms steps in order. The motion model can lengthen a
 // turn, and the walking clock rounds twice, so sample every proposed change.
-export async function fitAim(initial: Timeline, index:number, offsets:number[],
+// A moved stop has no edited gaze index. Only extend the final hold in that case.
+export async function fitAim(initial: Timeline, index:number | undefined, offsets:number[],
     sample:(fix:AimFix)=>Promise<Timeline>):Promise<AimAdvice | undefined> {
   let tl = initial;
   const fix:AimFix = {};
   let excess = 0;
   for (let trial=0;trial<80;trial++) {
     const last = tl.stops.at(-1)!;
-    const current = tl.looks[index];
-    if (!current || tl.frames > 120*tl.fps) return;
+    const current = index === undefined ? undefined : tl.looks[index];
+    if (!last || (index !== undefined && !current) || tl.frames > 120*tl.fps) return;
     const overlap = tl.looks.findIndex((l,i,keys)=>i>0 && l.t<keys[i-1].t+keys[i-1].dur);
     const end = Math.max(1.95, ...tl.looks.map(l=>l.t+l.dur+1.25));
     if (overlap>0) {
+      if (index === undefined) return;
       const key = tl.looks[overlap], prev = tl.looks[overlap-1];
       if (fix.offset && fix.offset.index!==overlap) return;
       const old = fix.offset?.value ?? offsets[overlap];
@@ -70,10 +72,11 @@ export async function fitAim(initial: Timeline, index:number, offsets:number[],
           fix.hold && "Hold at handle "+(fix.hold.index+1)+" to "+fix.hold.dwell.toFixed(2)+" s",
         ].filter(Boolean);
         const message = automatic ? "Turn lengthened automatically to "+fix.duration!.toFixed(2)+" s to meet the speed limit."
-          : "Set "+changes.join(" and ")+". "+(fix.hold ? "This turns off Keep total duration." : "");
+          : (fix.hold ? "The camera needs time to settle. " : "")+"Set "+changes.join(" and ")+". "+
+            (fix.hold ? "This turns off Keep total duration." : "");
         return {fix, automatic, message:message.trim()};
       }
-      if (index===0) return;
+      if (!current || index===0) return;
       if (!fix.duration) excess=over;
       const duration = nextStep(current.dur);
       if (duration>120 || current.t+duration+1.25>120) return;

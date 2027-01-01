@@ -59,7 +59,7 @@ test("Studio preserves edits, stops on last-frame loss and reports a failed reco
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
   let film={track:{camera:{hFov:64},fps:30,frames:[0,1].map(()=>({pos:[0,0,0],quat:[0,0,0,1],qTab:[]}))},
     subjects:[],perFrame:[{speed:0},{speed:0}],timeline:{fps:30,frames:2},stale:{},
-    route:{waypoints:[{u:1,v:1},{u:2,v:2}]}};
+    room:{C:[0,0],A:[1,0],N:[0,1]},route:{waypoints:[{u:1,v:1,x:1,z:1},{u:2,v:2,x:2,z:2}]}};
   let finishMap:(()=>void)|undefined;
   let base="first", revision="one", yaw=0, active=false;
   const requests:any[]=[];
@@ -75,7 +75,7 @@ test("Studio preserves edits, stops on last-frame loss and reports a failed reco
       base="editing";
       return ok({frames:2});
     }
-    if(url.endsWith("/map")) return ok({rows:["."],origin:[0,0],res:1,geometry:{floorSamples:1},extended:true,
+    if(url.endsWith("/map")) return ok({rows:[".".repeat(30)],origin:[0,0],res:1,geometry:{floorSamples:1},extended:true,
       height:1.64,hfov:64,stops:[],beats:[],looks:[{target:"path",o:0,t:0,dur:1,ease:1}]});
     if(url.endsWith("/measure")) {base="next";film={...film};sync();await tick();return ok({frames:2});}
     if(b.op==="status") return ok({revision,records:[],active:active?{row:{id:"job"},next:1}:null,
@@ -90,9 +90,25 @@ test("Studio preserves edits, stops on last-frame loss and reports a failed reco
     if(b.op==="end") return ok({row:{file:"review/out/cut.mp4"},recordWarning});
     return ok({});
   });
-  const sync=bindStudio({film:()=>film,frame:()=>0,cancelPick:noop,seek:noop} as never);
+  const seek=t.mock.fn();
+  const sync=bindStudio({film:()=>film,frame:()=>0,cancelPick:noop,seek} as never);
   const change=(id:string,value:string)=>{find(id).value=value;find(id).oninput();};
   find("#btn-studio").onclick();await tick();
+  const map=find("#cameraMap");
+  Object.assign(map,{focus:noop,setPointerCapture:noop,releasePointerCapture:noop,
+    getBoundingClientRect:()=>({width:320,height:184,left:0,top:0})});
+  const down={button:0,pointerId:1,clientX:22,clientY:97};
+  for(const dx of [.1,1]) {
+    map.onpointerdown(down);
+    map.onpointermove({...down,clientX:down.clientX+dx});
+    assert.match(find("#cameraStatus").textContent,/Esc cancels/);
+    map.onpointerup({...down,clientX:down.clientX+dx});
+    await tick();
+    assert.equal(seek.mock.callCount(),0);
+    assert.doesNotMatch(find("#cameraStatus").textContent,/Esc cancels/);
+  }
+  assert.deepEqual(requests.filter(r=>r.edit).map(r=>[r.edit.kind,r.edit.u,r.edit.v]),[["move",1.1,1]]);
+  assert.equal(find("#cameraTiming").textContent,"Apply move and suggested hold");
   change("#cameraU","2.75");change("#cameraHeight","1.5");
   const point=find("#cameraPoint");
   for(const index of [1,0]) {point.selectedIndex=index;point.onchange();}

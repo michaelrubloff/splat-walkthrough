@@ -94,6 +94,16 @@ class FirstWalkTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Confirm'):
             inputs(self.root, {})
 
+    def test_removing_todo_invalidates_recorded_views(self):
+        prepare(self.root, stills=False)
+        original = self.scene.read_bytes()
+        put(self.scene, {**read(self.scene), 'TODO': 'Confirm the axes'})
+        inventory(self.root, [0, 1], 'clear')
+        self.scene.write_bytes(original)
+        coverage = inventory(self.root)['survey']
+        self.assertTrue(coverage['previous_coverage_invalidated'])
+        self.assertEqual(coverage['reviewed'], 0)
+
     def test_unknown_labels_require_points(self):
         self.inspect()
         put(self.brief, {**read(self.brief), 'reveal': 'balcony'})
@@ -154,6 +164,38 @@ class FirstWalkTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node') and (SKILL / 'review/node_modules/typescript').is_dir(),
                          'Requires local Review packages and Node')
+    def test_moved_stop_offers_a_validated_hold(self):
+        self.inspect()
+        self.assertEqual(self.run_planner()['status'], 'ready')
+        original = self.candidate.read_bytes()
+        self.blocking.write_bytes(original)
+        script = """
+import assert from 'node:assert/strict';
+import { buildFilm } from './review/src/film.mts';
+import { cameraEdit } from './review/src/studioCamera.mts';
+const root = process.argv[1], film = await buildFilm(root);
+const move = {kind:'move', index:1, u:2.45, v:.32, keep:true};
+let actions;
+await assert.rejects(cameraEdit(root, film, move), error => {
+  assert.match(error.message, /time to settle.*Hold at handle 2.*turns off Keep total duration/);
+  assert.equal(error.issue.kind, 'timing');
+  actions = error.issue.actions;
+  return true;
+});
+assert.deepEqual(actions[0], {...move, keep:false});
+assert.equal(actions[1].kind, 'hold');
+assert.equal(actions[1].keep, false);
+const result = await cameraEdit(root, film, actions);
+assert.ok(result.frames > film.timeline.frames);
+assert.ok(result.source.includes('u: 2.45'));
+"""
+        result = subprocess.run(['node', '--input-type=module', '-e', script, self.root], cwd=SKILL,
+                                env=self.env, capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.blocking.read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which('node') and (SKILL / 'review/node_modules/typescript').is_dir(),
+                         'Requires local Review packages and Node')
     def test_existing_subject_name_conflict_never_retargets_other_references(self):
         self.inspect()
         text = self.blocking.read_text(encoding='utf8')
@@ -208,6 +250,10 @@ class ObstacleTest(unittest.TestCase):
         self.assertFalse(result['aim'][0]['occluded'])
         self.assertTrue(result['pause']['occluded'])
         self.assertIn('post hidden or off center at frame 177', reasons)
+        path[120]['floor'] = .12
+        _, reasons = measure(timeline, room)
+        self.assertIn('Plan walk handles one room on one level. This route changes height. '
+                      'The assistant can lay it out by hand.', reasons)
 
     def test_walk_edit_and_planner_skip_only_invalid_rows(self):
         code = """

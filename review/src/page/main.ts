@@ -2811,7 +2811,11 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
       marker = null;
       placeMarker(null);
     }
+    const sceneChanged = nextFilm.starterScene && (!film.starterScene ||
+      film.sourceVersions?.["src/scene.json"] !== nextFilm.sourceVersions?.["src/scene.json"] ||
+      film.scanStamps["scene.ply"] !== nextFilm.scanStamps["scene.ply"]);
     film = nextFilm;
+    if (sceneChanged) requestPreviewFloor();
     ownChain = chainAfterFilm(ownChain, nextFilm);
     void library.refresh();
     state.stale = { ...nextFilm.stale };
@@ -3285,6 +3289,24 @@ const renderView: RenderView = createRenderView({
   },
 });
 
+function requestPreviewFloor() {
+  if (film?.starterScene) {
+    // Never await the worker on the startup path. Use the first mount if it
+    // wins the race, otherwise reuse the mounted scan tables after startup.
+    void fetch("api/preview-floor", { cache: "no-store", signal: AbortSignal.timeout(22000) })
+      .then(res => res.ok ? res.json() : null).catch(() => null)
+      .then(async result => {
+        if (!film || !previewPose(film, result)) return;
+        estimate = result;
+        await initPromise;
+        await scanQueue.run(async () => {
+          if (!film || !view || fatalError || reloading || mountedPose || !previewPose(film, estimate)) return;
+          await remountWithoutCopy(view);
+        });
+      }).catch(showError);
+  }
+}
+
 const init = async (): Promise<void> => {
   const saved = loadSavedSession();
   if (saved) {
@@ -3343,21 +3365,7 @@ const init = async (): Promise<void> => {
   }
 
   film = await fetchFilm();
-  if (film.starterScene) {
-    // Never await the worker on the startup path. Use the first mount if it
-    // wins the race, otherwise reuse the mounted scan tables after startup.
-    void fetch("api/preview-floor", { cache: "no-store", signal: AbortSignal.timeout(22000) })
-      .then(res => res.ok ? res.json() : null).catch(() => null)
-      .then(async result => {
-        if (!film || !previewPose(film, result)) return;
-        estimate = result;
-        await initPromise;
-        await scanQueue.run(async () => {
-          if (!film || !view || fatalError || reloading || mountedPose || !previewPose(film, estimate)) return;
-          await remountWithoutCopy(view);
-        });
-      }).catch(showError);
-  }
+  requestPreviewFloor();
   const multi = film.track.film;
   if (cfg.engineKind === "radix" && multi?.look && multi.portals.length === 1 && !multi.portals[0].morphOnly &&
       multi.places.length === 2 && !film.track.fx?.items.length && !film.values?.graphics.length) {

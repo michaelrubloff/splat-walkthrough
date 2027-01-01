@@ -8,7 +8,7 @@ import { fitAim, type AimFix } from "../src/aimTiming.ts";
 import { applyToSources } from "../src/filmEdit.mts";
 
 const folder = process.argv[2];
-const plan: { aim?: number; frames: number; adjust: number; dwell: number } = JSON.parse(readFileSync(join(folder, "fit.json"), "utf8"));
+const plan: { aim?: number; move?: boolean; frames: number; adjust: number; dwell: number } = JSON.parse(readFileSync(join(folder, "fit.json"), "utf8"));
 const project = (file: string) => pathToFileURL(join(process.cwd(), "src", file)).href;
 const original = project("blocking.ts");
 let candidate = "";
@@ -55,7 +55,7 @@ if (plan.frames && motion.DURATION_IN_FRAMES !== plan.frames) {
     throw Error("The simulated walk needs " + (motion.DURATION_IN_FRAMES / motion.FPS).toFixed(2) + " s. Allow duration to change.");
 }
 
-if (plan.aim !== undefined) {
+if (plan.aim !== undefined || plan.move) {
   const index = plan.aim;
   const base = code;
   const keys = (await import(candidate)).LOOKS;
@@ -66,7 +66,7 @@ if (plan.aim !== undefined) {
         ? {op:"set",ref:{list,index:i},path:["dwell"],value}
         : {op:"set",ref:{list,index:i},path:[key],value}).sources["src/blocking.ts"]!;
     }
-    if (fix.duration) set("LOOKS",index,"dur",fix.duration);
+    if (fix.duration && index !== undefined) set("LOOKS",index,"dur",fix.duration);
     if (fix.hold) set("PATH",fix.hold.index,"dwell",fix.hold.dwell);
     if (fix.offset) set("LOOKS",fix.offset.index,"o",fix.offset.value);
     motion = await evaluate();

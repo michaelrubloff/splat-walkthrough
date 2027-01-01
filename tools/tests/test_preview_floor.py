@@ -23,6 +23,24 @@ def room(path, rx=0., rz=0., floor=0., kind="room", n=6000):
         z[n//2:2*n//3] = -3
         if kind == "split":
             y[-n//3:] = rng.normal(2.7, .009, len(y[-n//3:]))
+        if kind == "levels":
+            # A denser upper floor with substantial structure on both sides.
+            x[:], z[:] = rng.uniform(-6, 6, (2, n))
+            y[:] = rng.uniform(0, 7, n)
+            y[:n//5] = rng.normal(0, .008, n//5)
+            y[n//5:3*n//5] = rng.normal(3, .008, 2*n//5)
+        if kind == "wall":
+            x[n//3:] = 4
+        if kind == "corner":
+            x[:] = rng.uniform(-1.5, 1.5, n)
+            x[n//3:2*n//3] = 1.5
+            z[:] = rng.uniform(-1.5, 1.5, n)
+        if kind == "street":
+            x[:], z[:] = rng.uniform(-7, 7, (2, n))
+            y[:] = rng.uniform(0, 6, n)
+            y[:n//2] = rng.normal(0, .012, n//2) + .015*x[:n//2] + .16*(z[:n//2] > 4)
+            y[n//2:3*n//4] = 6
+            z[n//2:3*n//4] *= .4
     cx, sx, cz, sz = np.cos(rx), np.sin(rx), np.cos(rz), np.sin(rz)
     rotation = np.array([[cz, -sz, 0], [cx*sz, cx*cz, -sx], [sx*sz, sx*cz, cx]])
     xyz = np.column_stack([x, y+floor, z]) @ rotation
@@ -41,27 +59,44 @@ class PreviewFloor(unittest.TestCase):
             path = Path(tmp) / "public/scene.ply"
             path.parent.mkdir()
             up = room(path, **kwargs)
+            before = path.read_bytes()
             output = subprocess.check_output([sys.executable, "-I", "-B", str(WORKER), "1"],
                                              cwd=tmp, timeout=12)
             self.assertEqual(list(Path(tmp).iterdir()), [path.parent])
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            self.assertEqual(path.read_bytes(), before)
             return json.loads(output), up
 
     def test_alignment(self):
         for rx, rz, floor in [(0, 0, 0), (np.pi, 0, 0), (.17, -.11, 0), (0, 0, 5.2),
-                              (np.pi-.09, .12, -5.2)]:
+                              (np.pi-.09, .12, -5.2), (-np.pi/2, 0, -1), (np.pi/2, 0, 1),
+                              (0, np.pi/2, 2), (0, -np.pi/2, -2)]:
             with self.subTest(rx=rx, rz=rz, floor=floor):
                 result, up = self.run_room(rx=rx, rz=rz, floor=floor)
                 x, y, z = result["rot"]
                 x += np.pi*result["flipX"]
-                self.assertEqual(y, 0)
-                got = [np.cos(x)*np.sin(z), np.cos(x)*np.cos(z), -np.sin(x)]
+                a, b = np.sin(x)*np.sin(y), np.cos(x)
+                got = [a*np.cos(z)+b*np.sin(z), b*np.cos(z)-a*np.sin(z), -np.sin(x)*np.cos(y)]
                 self.assertGreater(np.dot(up, got), np.cos(np.deg2rad(.25)))
                 self.assertAlmostEqual(result["floor"], floor, delta=.02)
 
+    def test_parallel_levels_and_dense_wall(self):
+        for kind in ("split", "levels", "wall"):
+            with self.subTest(kind=kind):
+                result, _ = self.run_room(kind=kind, rx=np.pi)
+                self.assertTrue(result["flipX"])
+                self.assertAlmostEqual(result["floor"], 0, delta=.02)
+
+    def test_sloping_street_with_curb_and_deck(self):
+        result, _ = self.run_room(kind="street", rx=-np.pi/2, floor=-1)
+        np.testing.assert_allclose(result["rot"], [-np.pi/2, .015, 0], atol=.01)
+        self.assertAlmostEqual(result["floor"], -1, delta=.03)
+
     def test_declines(self):
-        for args in [dict(kind="cloud"), dict(kind="split"), dict(rx=.9)]:
+        for args, reason in [(dict(kind="cloud"), "no_plane"), (dict(rx=.9), "no_plane"),
+                             (dict(kind="corner"), "conflicting_planes")]:
             with self.subTest(args=args):
-                self.assertIsNone(self.run_room(**args)[0])
+                self.assertEqual(self.run_room(**args)[0], {"reason": reason})
 
     def test_large_sample(self):
         result, _ = self.run_room(rx=np.pi, floor=5.2, n=120000)
@@ -73,7 +108,7 @@ class PreviewFloor(unittest.TestCase):
             root = Path(tmp)
             for directory in ("tools", "src", "public"):
                 (root / directory).mkdir()
-            for name in ("floorfit.py", "scene.py"):
+            for name in ("floorfit.py", "scene.py", "walls.py"):
                 shutil.copyfile(WORKER.parents[1] / "core/tools" / name, root / "tools" / name)
             room(root / "public/scene.ply", np.pi+.012, -.008, 5.2)
             cfg = dict(ply="public/scene.ply", scale=1, floor=5.19, flipX=True, rot=[0, 0, 0],
@@ -92,3 +127,20 @@ class PreviewFloor(unittest.TestCase):
             self.assertAlmostEqual(pose["floor"], 5.2, delta=.002)
             cfg.update(pose)
             np.testing.assert_allclose(survey()["rot"], pose["rot"], atol=.001)
+
+            # A slightly tilted Z-up floor must not spin the plan between fits.
+            room(root / "public/scene.ply", -np.pi/2+.012, .45, 1.)
+            cfg.update(flipX=False, rot=[-np.pi/2, 0, 0], floor=1.)
+            pose = survey()
+            np.testing.assert_allclose(pose["rot"], [-np.pi/2+.011, -.005, 0], atol=.001)
+            cfg.update(pose)
+            np.testing.assert_allclose(survey()["rot"], pose["rot"], atol=.001)
+
+            # In an untilted Z-up room, the generated wall runs along V = -3.
+            room(root / "public/scene.ply", -np.pi/2)
+            cfg.update(rot=[-np.pi/2, 0, 0], floor=0, room=dict(C=[0, 0], A=[1, 0], N=[0, 1]))
+            (root / "src/scene.json").write_bytes(json.dumps(cfg).encode())
+            wall = subprocess.check_output([sys.executable, "-I", "-B", "tools/walls.py", "0.4,2", "-2,-3,2,-3"],
+                                           cwd=root, env={**os.environ, "SPLAT_CACHE": str(root/"cache")},
+                                           timeout=12)
+            self.assertRegex(wall, rb"V -3\.00\d.*n=[1-9]\d+")

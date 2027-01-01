@@ -399,7 +399,7 @@ async function validate(root:string,film:FilmDoc,original:string,prepared:Awaite
     const {source,keep,adjust,dwell,labels,detour}=prepared;
     writeFileSync(join(folder,"candidate.ts"),source);
     writeFileSync(join(folder,"fit.json"),JSON.stringify({frames:keep?film.timeline.frames:0,adjust,dwell,
-      aim:edit?.kind==="look" ? edit.index : undefined}));
+      aim:edit?.kind==="look" ? edit.index : undefined,move:edit?.kind==="move"}));
     try {
       await exec(process.execPath,[resolve(import.meta.dirname,"../scripts/studio-camera.mts"),folder],{cwd:root,windowsHide:true,timeout:60000});
     } catch(err:any) {

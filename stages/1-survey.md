@@ -19,17 +19,29 @@ python -I tools/plystats.py public/scene.ply
 python -I tools/proj.py public/scene.ply projection.png
 ```
 
-Compare the file Y peaks with the X/Y and Z/Y side views. Find a broad walking
+Compare the axis peaks with the three projections. Each panel labels the
+horizontal and downward file axes. Find a broad walking
 surface and check which way doorposts, steps and walls rise from it. If they
-extend toward **decreasing file Y**, the scan is upside down. In `src/scene.json`
-set `"flipX": true` (a half turn around X, reversing both Y and Z). Otherwise
-use `false`. Distinguish the floor from a ceiling using the base of a doorway
+extend toward **decreasing file Y**, set `"flipX": true` in `src/scene.json`
+(a half turn around X, reversing both Y and Z). For increasing Y, use
+`false`. Distinguish the floor from a ceiling using the base of a doorway
 or another known object. If ambiguous, inspect more views before choosing.
 
-Start with `"rot": [0, 0, 0]`, the scale from a known length and `floor` equal
+**Y vertical.** Start with `"rot": [0, 0, 0]`, the scale from a known length and `floor` equal
 to the file Y floor peak times scale, negated when flipped. For example, a floor
 at file Y = −5.2 with scale 1 and walls extending toward more negative Y gives
-`"flipX": true, "floor": 5.2`. Check the fit on open floor within 12 cm of this
+`"flipX": true, "floor": 5.2`.
+
+**Z vertical.** In the X/Z panel increasing Z runs down the image. In the
+Z/Y panel it runs right. Use X/Y as the plan. If the walls rise toward
+increasing Z, set `"flipX": false`, `"rot": [-1.5707963267948966, 0, 0]`
+and `floor` to the file Z floor peak times the measured scale. This maps
+(X,Y,Z) to (X,Z,−Y) before scaling and floor subtraction. For decreasing
+Z use `[1.5707963267948966, 0, 0]` and negate the scaled peak. For example,
+with increasing Z, a peak at −2 and scale 0.8, set `"floor": -1.6`.
+For multiple levels choose open ground at the planned start.
+
+**Fit either orientation.** Check the fit on open floor within 12 cm of this
 height. The second command below is an example of choosing a smaller box
 (U from −2 to 2, V from −1 to 3) and skipping an obstruction.
 
@@ -40,17 +52,39 @@ python -I tools/floorfit.py -2,2,-1,3 --skip 0,1,0,1
 
 Use the final JSON line from the chosen box. Replace `rot`, `flipX` and `floor`
 together, preserving the other fields. These are absolute values. The tool
-divides the U and V slopes by 1000, combines them along room axes A and N
+combines the U and V slopes in metres per metre along room axes A and N
 to get slopes (a, b) in world X and Z, and rotates the normalized normal
 (−a, 1, −b) back into file coordinates. It sets that vector as the Y row of
-Rx Ry Rz, with yaw zero and the half turn accounted for separately. For a
+Rx Ry Rz. For Z-up files it fixes the Z angle at zero and solves for X and Y.
+Older copies printed “zero yaw” because they fixed the middle angle at zero.
+Near a quarter turn about X that could spin the plan on each fit. For a
 neutral upright frame and small slopes, `rot` in radians is approximately
 `[b, 0, -a]`. Use the printed result for a flipped or previously tilted scan.
 
 Repeat `python -I tools/floorfit.py` and check both residual slopes, corner
-heights, sample count and spread. Refit the walls after leveling, for example
-`python -I tools/walls.py 0.4,2 -2,3,2,3` for a wall near V = 3. Verify
-the orientation in the survey views before removing the TODO markers.
+heights, sample count and spread. After leveling, draw the plan in the current
+room frame and fit walls. These example coordinates suit a wall near V = 3.
+
+```sh
+python -I tools/roomplan.py plan.png - -8,8,-8,8 2
+python -I tools/walls.py 0.4,2 -2,3,2,3
+```
+
+Adjust the plan bounds to include the room. Read the metre grid with U
+increasing right and V down. Pick two well separated points on the same
+straight wall face, clear of corners, doors and furniture. Pass their
+`U0,V0,U1,V1` after the height band in metres. The first fit searches
+within 25 cm of the segment. Check that many samples support the line and
+that the reported spread is small. Repeat on a second wall. Use the fitted
+world directions and a known origin to set C, A and N, then redraw the plan.
+
+**Finish calibration before recording inspections.** Check orientation in
+scouting views. Once the scale, floor and axes are supported, remove the
+top-level `TODO` and replace the `room.note` TODO with the frame description.
+Then finalize the survey views, inspect them, record coverage and confirm
+landmarks, in that order. Removing a TODO after recording views changes the
+scene signature and voids the inspection. Recheck every view and record it
+again before confirming landmarks.
 
 ## Steps
 Keep the Stage 0 timeline open if available. The starter framing and scale are provisional. Preserve

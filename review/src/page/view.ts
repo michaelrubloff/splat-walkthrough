@@ -1,4 +1,5 @@
 import { watchGraphics } from "./graphicsLoss.ts";
+import { previewPlacement } from "./earlyTimeline.ts";
 import * as THREE from "three";
 import type { Comparison, ComparisonModule, Cut, VersionDef } from "@project/compare.ts";
 import * as projectFxlib from "@project/fxlib.ts";
@@ -243,6 +244,7 @@ const createRadixView = async (
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
   let liveFx = opts?.compare ? undefined : structuredClone(currentFilm.track.fx);
   timing?.open("mount-start");
+  const placement = previewPlacement(currentFilm.track, opts?.previewPose);
   const engine = (await makeEngine({
     width,
     height,
@@ -251,9 +253,9 @@ const createRadixView = async (
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     ...(opts?.scanCache && { scanCache: opts.scanCache }),
     fileUrl: (file) => scanUrl(file),
-    scene: opts?.previewPose ? { ...currentFilm.track.scene, ...opts.previewPose } : currentFilm.track.scene,
+    scene: placement.scene,
     cam: currentFilm.track.camera,
-    film: currentFilm.track.film,
+    film: placement.film,
     fx: liveFx,
     ...(currentFilm.track.repaint && { repaint: currentFilm.track.repaint }),
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
@@ -634,6 +636,7 @@ const createSparkView = async (
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
   const liveFx = structuredClone(currentFilm.track.fx);
   timing?.open("mount-start");
+  const placement = previewPlacement(currentFilm.track, opts?.previewPose);
   const engine = (await makeEngine({
     width,
     height,
@@ -641,9 +644,9 @@ const createSparkView = async (
     plyUrl: scanUrl("scene.ply"),
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     fileUrl: (file) => scanUrl(file),
-    scene: opts?.previewPose ? { ...currentFilm.track.scene, ...opts.previewPose } : currentFilm.track.scene,
+    scene: placement.scene,
     cam: currentFilm.track.camera,
-    film: currentFilm.track.film,
+    film: placement.film,
     fx: liveFx,
   })) as SparkEngine;
   const stopWatching = watch(engine);

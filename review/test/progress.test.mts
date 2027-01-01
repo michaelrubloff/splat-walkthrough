@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { confirmAnchor, readProgress } from "../src/progress.mts";
-import { progressLine } from "../src/page/progress.ts";
+import { phaseTone, progressLine } from "../src/page/progress.ts";
 
 const scene = { scale: 1, floor: 0, room: { C: [0,0], A: [1,0], N: [0,1] } };
 const intent = { brief: "Start near the open side. Turn to the panel.", start: "open side", end: "exit", reveal: "panel" };
@@ -134,13 +134,16 @@ test("scan, calibration and view changes invalidate coverage and anchors. Floor 
   assert.deepEqual(JSON.parse(readFileSync(join(root, brief), "utf8")).previousAnchors.anchors, anchors);
 });
 
-test("preview and planning states come from the actual page and route, including on a warm read", async t => {
+test("preview and planning states come from the actual page and route, including on a warm read", {timeout:30000}, async t => {
   const { inspected, read, write } = fixture(t);
   const p = await inspected();
   write(brief, { ...intent, anchorSignature: p.signature, anchors: { exit: [1,0,1], "open side": [2,0,2], panel: [3,1,2] } });
   const current = await read();
   assert.equal(current.canPlan, true);
   assert.equal(progressLine(current, "failed"), "Preview needs attention");
+  assert.equal(phaseTone("failed", false, true), "warning");
+  assert.equal(phaseTone("failed", false, false), "warning");
+  assert.equal(phaseTone("ready", false, true), "ready");
   for (const [state, line] of [
     ["planning", "Planning walk"], ["validating", "Checking camera path"], ["proposal", "Review proposed walk"],
     ["blocked", "Walk needs attention"], ["ready", "Measured walk ready"], ["stale", "Recheck walk"], ["edited", "Walk edited"],

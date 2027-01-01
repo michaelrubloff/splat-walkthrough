@@ -20,6 +20,14 @@ def fit(uu, vv, hh):
 
 def alignment(up, floor):
     """File-space unit up and signed plane distance to the scene's XYZ convention."""
+    # Near a quarter turn about X, solving for Z from two near-zero
+    # components spins the plan on every refit. Fix Z instead and solve
+    # row two of Rx @ Ry: (sin(x) sin(y), cos(x), -sin(x) cos(y)).
+    if abs(up[2]) > .9:
+        sign = -np.sign(up[2])
+        rx = np.arctan2(sign*np.hypot(up[0], up[2]), up[1])
+        ry = np.arctan2(sign*up[0], abs(up[2]))
+        return dict(flipX=False, rot=[float(rx), float(ry), 0], floor=float(floor))
     flip = bool(up[1] < 0)
     sign = -1 if flip else 1
     rx = np.arctan2(-up[2], sign*np.hypot(up[0], up[1]))
@@ -61,10 +69,10 @@ if __name__ == '__main__':
     for U, V in [(R[0], R[2]), (R[1], R[2]), (R[0], R[3]), (R[1], R[3]), ((R[0] + R[1]) / 2, (R[2] + R[3]) / 2)]:
         print(f'  at U{U:.1f} V{V:.1f}: {1000*(coef[0]*U + coef[1]*V + coef[2]):.0f} mm')
 
-    # With zero yaw the second row of Rx @ Rz is the desired file-space up.
+    # The second row of the new rotation must be the desired file-space up.
     slope = coef[0]*scene.A + coef[1]*scene.N
     normal = np.array([-slope[0], 1., -slope[1]])
     length = np.linalg.norm(normal)
     up = normal @ scene.rotation() / length
     floor = (scene.CFG['floor'] + coef[2] - slope @ scene.C) / length
-    print('Level with zero yaw (refit walls afterwards):', json.dumps(alignment(up, floor)))
+    print('Level in the file frame (refit walls afterwards):', json.dumps(alignment(up, floor)))

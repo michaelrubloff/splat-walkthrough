@@ -229,6 +229,12 @@ test("the badge says sharpening while the light 4K picture plays from base color
   assert.equal(badge.textContent,"");
   assert.equal(context.floorLine.hidden, false);
   assert.match(context.floorLine.textContent, /upright/);
+  Object.assign(context, {film: filmForLaunch({...untouched, track: { film: { places: [
+    { files: ["scene.ply", "scene_sky.ply"] },
+  ] } }} as FilmDoc, "?timeline=1")});
+  assert.equal(shown(), "provisional");
+  assert.equal(badge.hidden, true);
+  assert.equal(context.floorLine.hidden, false);
   Object.assign(context, {mountedPose: {floor: 0}});
   assert.equal(shown(), "provisional");
   assert.match(context.floorLine.textContent, /Provisional view/);

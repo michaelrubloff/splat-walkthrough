@@ -18,8 +18,7 @@ over 8 MiB, run `python -I tools/capture.py check` and then
 `python -I tools/capture.py pairs` in the project. The check now reads the whole file and keeps the
 recorded placement.
 
-**Not tested on macOS or Linux.** This work has run only on Windows. The timeline-first start and
-Timeline Studio have been tried only in a synthetic test room. Neither has been tested on a captured scan.
+**Not tested on macOS or Linux.** This work has run only on Windows.
 
 **Start on the timeline**
 
@@ -28,16 +27,20 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
   Say “survey first” for the earlier order or “no browser” to skip the window. For scripts, omit
   `--timeline` from `tools/new_scan.py`.
 - On a timeline-first launch with the original starter scene, Review tries to find the floor and
-  turn the preview upright. You can scrub and pin frame notes while you wait for the survey.
+  turn the preview upright. It checks all six axis directions and can use one of several levels
+  or a nearby patch of sloping ground. Linking a sky keeps the provisional notice, with the
+  picture badge and speeds hidden. You can scrub and pin frame notes while you wait for the survey.
   Reloading retries a failed estimate. The estimate leaves the project's calibration alone.
   Ordinary Review keeps the picture badge, speed figures and spot picking even with the starter scene.
+- Render shows a neutral memory estimate while calibration is unconfirmed. Preview failures
+  use the warning color even on a measured walk.
 - If the device stops while opening at 4K, Review retries at 1080p. If the device stops on the
   final attempt or while viewing, Review hides the last picture and tells you to reload the page.
 - You can reopen an existing walk with `node review/review.mts timeline <project>`. If the browser stays
   closed, open the printed link. The assistant can continue the survey without the window.
 - In the Review brief you can check which views have been inspected, mark where to stand and confirm
   what to look at. After the survey, **Plan walk** measures a route through one room on one level.
-  The assistant still plans walks through several rooms, stairs or portals by hand.
+  If the route changes height, Plan walk explains that the assistant can lay it out by hand.
 - In Review you can attach a direction to a frame, loop or point in the scan, save it as a draft and
   send it to a connected assistant. You can compare the result with the original frame in the same tab.
 
@@ -45,6 +48,8 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
 
 - On a measured walk through one room on one level, open [Studio](review/README.md#timeline-studio)
   to move a stop on the map, aim the camera and change the pace. Check the measured path before accepting it.
+- Short map drags keep the current frame. When moving a stop leaves too little time for the
+  camera to settle, Studio can offer a checked hold adjustment just as it does for a change of aim.
 - In **Cuts** you can save versions, protect the camera over a frame range and compare two endings.
   **Direct** understands a limited set of requests for changes to timing, gaze and warmth.
 - In **Finish** you can rebuild focus, meter exposure and save framing for each shape. Render a range
@@ -78,6 +83,8 @@ Timeline Studio have been tried only in a synthetic test room. Neither has been 
 
 **Survey and camera work**
 
+- The [survey guide](stages/1-survey.md) covers Z-up scans, wall seeds and when to record
+  inspections. Leveling a Z-up scan keeps the plan stable across repeated fits.
 - You can export a [private inspection](core/TOOLS.md#inspect-a-selection) with `tools/inspection.py`
   to check an object's dimensions and bounds from several views. The report omits capture photographs.
 - In an aligned single-place project, `tools/captureviews.py tracks` and `tools/captureviews.py sheet`

@@ -27,6 +27,8 @@ from survey_status import inventory
 
 RES = .05  # world x,z grid, metres
 MIN_CLEARANCE = .30
+HEIGHT_REASON = ('Plan walk handles one room on one level. This route changes height. '
+                 'The assistant can lay it out by hand.')
 
 
 def check(condition, message):
@@ -308,7 +310,7 @@ def measure(tl, room, *, issues=None):
     flag(proximity < .35, 'clip', 'camera clips or passes too close to a surface')
     flag((y < 1.35) | (y > 1.90) | (abs(np.diff(floor, prepend=floor[0])) > .06)
          | ('requestedHeight' not in tl and not 1.62 <= height <= 1.68),
-         'height', 'lens height or floor step outside the single-room range')
+         'height', HEIGHT_REASON if issues is None else 'Check the camera height and floor steps along this route.')
     flag(angular > tl.get('turnCap', 30), 'turn', f'turn reaches {turn:.1f}°/s')
     flag(np.abs(acceleration) > 1, 'braking', f'braking or step surge reaches {peak:.2f} m/s²')
     flag(field('speed') > .85, 'pace', 'indoor walking speed exceeds 0.85 m/s')
@@ -430,6 +432,8 @@ def plan_walk(root, temp, node, report):
         error = abs(m['duration'] - intent['duration']) if intent.get('duration') else 0
         rank = (error, abs(route[-1]['speed'] - .5), m['acceleration'], m['turn'], -m['clearance'])
         feasible.append((rank, i, row))
+    if not feasible and any(HEIGHT_REASON in row['problems'] for row in report['candidates']):
+        raise ValueError(HEIGHT_REASON)
     check(feasible, 'No draft passed. ' + ' '.join(report['rejected'][:2]) + ' Review the marked points.')
     rank, i, best = min(feasible)
     metrics = best['metrics']
