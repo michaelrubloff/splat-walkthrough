@@ -8,7 +8,7 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
-## Unreleased
+## 1.5.0 (start on the timeline, Timeline Studio, and looks from a reference picture)
 
 **After updating.** Existing films keep their own code. To update a project, run
 `python -I tools/engine_sync.py <project>` and then `python -I tools/deps.py install <project>` from the

@@ -127,8 +127,9 @@ mark a 3D spot in the scene) that the assistant reads and marks done. You can al
 blocks, change values, or drop Library items onto it as drafts, then press **Submit** and tell your coding agent "do my
 notes". Claude Code, Codex and Antigravity connect through an MCP server that comes with the window (Codex needs one
 extra setting line, given there), and **Undo** in the window covers the agent's edits too, one step per note. Focus and
-sharpness are still checked on 1080p stills, and final approval still happens on a rendered video. See
-[`review/README.md`](review/README.md).
+sharpness are still checked on 1080p stills, and final approval still happens on a rendered video. After the survey,
+**Plan walk** measures a route through one room on one level, and [**Studio**](review/README.md#timeline-studio) lets
+you move a stop on a map, aim the camera, save cuts and render a draft. See [`review/README.md`](review/README.md).
 
 **Things you can ask for**
 
@@ -147,6 +148,9 @@ You don't need special words. Describe what you want to see and hear, at the sta
   which engine does what.
   Radix projects also include 66 pattern IDs for one scan and 70 morph masks for moving between two scans.
   Browse them by family in the review Library and copy an example into the film. [Effects guide](guide-effects.md)
+- **The look of a picture.** "Make it look like this photo". The assistant fits a color grade to your picture and
+  shows you its renders beside it. The grade changes color only: it cannot place a lamp, build snow or replace the
+  sky. [Matching a reference picture](guide-effects.md#matching-a-reference-picture)
 
 **Sample scan**
 
