@@ -40,7 +40,7 @@ async function project(t: TestContext) {
 
 test("shared look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
   const files = [
-    "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
+    "src/fxMath.ts", "src/fx.tsl.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
     "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "tools/render_look.py", "TOOLS.md",
     "scripts/save-splat.mts", "scripts/splatPlan.mts", "scripts/plyRows.mts", "scripts/fxKernel.mts", "scripts/glslCpu.mts", "scripts/shaderText.mts",
@@ -57,6 +57,28 @@ test("shared look engine files in director-room match core byte for byte", { tim
       /\{\r?\n    checkSnowWalk\(path\);\r?\n    const \{ checkSnowPaint \} = await import\("\.\/snowPaint\.mts"\);\r?\n    await checkSnowPaint\(path\);\r?\n  \}/,
       "checkSnowWalk(path);"));
     assert.ok(source.equals(readFileSync(join(DIRECTOR_FIXTURE, f))), `Sync director-room/${f} from core/${f}`);
+  }
+});
+
+test("the fitted lamp radius stays in meters in held looks and tracks, and is optional", { timeout: 30000 }, async t => {
+  const { pass, file, write, json, load } = await project(t);
+  mkdirSync(file("src/looks"));
+  write("src/looks/blue.json", { ...blue, view: 1, effects: [{ kind: "night", fall: 2, pick: { reach: 3 } }] });
+  const set = { "effects.0.pick.at": [1, 2, 3], "effects.0.pick.rgb": [1, 1, 1], "effects.0.pick.reach": 3 };
+  write("src/looks/looks.json", fits({ set }));
+  pass("export-look", "blue", "--held", "--out", "original.json");
+  const lamp = (name: string) => json(name).fx.items.find((it: { kind: string }) => it.kind === "night").pick;
+  const original = lamp("original.json");
+  assert.ok(original && !("radius" in original));
+  write("src/looks/looks.json", fits({ set: { ...set, "effects.0.pick.radius": 0.35 } }));
+  for (const [script, ...args] of [["export-track", "--look", "blue"], ["export-look", "blue"]]) {
+    pass(script, ...args, "--held", "--out", "bounded.json");
+    assert.deepEqual(lamp("bounded.json"), { ...original, radius: 0.35 });
+  }
+  const { resolve } = await load("src/fxState.ts");
+  for (const radius of [0, NaN, -1, null]) {
+    const pick = { at: [1, 2, 3], rgb: [1, 1, 1], radius };
+    assert.throws(() => resolve({ kind: "night", at: 0, fall: 1, pick }, 0), /pick.radius/);
   }
 });
 
@@ -547,4 +569,54 @@ test("a film with a fault of its own still takes none, and other looks name the 
   assert.match(r.stderr, /src\/blocking\.ts/);
   assert.doesNotMatch(r.stderr, /Look blue: EFFECTS/);
   assert.ok(!existsSync(file("tools/out/track.blue.json")));
+});
+
+const graded = { ...blue, id: "ref", name: "Ref", effects: [{ kind: "grade", amount: 0.7, saturation: 1.2,
+  tone: [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4], shadows: [0, 0, 0.1] }] };
+
+test("a graded look keeps the camera and the exposure, and PlayCanvas refuses it by name", { timeout: 45000 }, async t => {
+  const { pass, write, read, json, file, load } = await project(t);
+  write("src/blocking.ts", read("src/blocking.ts").replace(/export const EFFECTS:[^]*?\n\];/, "export const EFFECTS = [];"));
+  write("src/gfxItems.ts", "export const GFX = { items: [] };\n");
+  const { places, portals, ...one } = json("src/scene.json");
+  write("src/scene.json", one);
+  pass("export-track", "--out", "plain.json");
+  write("ref.json", graded);
+  pass("export-track", "--look", "ref.json", "--held", "--out", "graded.json");
+  const plain = json("plain.json"), track = json("graded.json");
+  assert.equal(plain.fx, undefined);
+  assert.deepEqual(track.frames.map(({ t, ...rest }: { t: number }) => rest), plain.frames);
+  assert.equal(track.fx.items.length, 1);
+  assert.equal(track.fx.items[0].kind, "grade");
+  pass("export-look", "ref.json", "--held", "--out", "out.json");
+  const result = json("out.json");
+  assert.deepEqual(result.engines, ["remotion", "hyperframes"]);
+  assert.equal(result.needsMetering, false);
+  assert.equal(result.perPixel, false);
+  assert.deepEqual(result.notSaved, []);
+  // The adapter's file is laid over a project, so it finds the engine one folder up. Lay it over this one.
+  mkdirSync(file("src/pc"));
+  write("src/pc/fx-scope.ts", readFileSync(join(import.meta.dirname, "../../adapters/playcanvas/src/pc/fx-scope.ts"), "utf8")
+    .replace("../gfxDesign.ts", new URL("../src/gfxDesign.ts", import.meta.url).href));
+  const { fxScope } = await load("src/pc/fx-scope.ts");
+  assert.throws(() => fxScope(track.fx, undefined, { items: [] }, { dof: "off", width: 1, height: 1 }), /grade.*Radix/);
+});
+
+test("fxcheck refuses a grade that clears before it starts", { timeout: 30000 }, async t => {
+  const { read, write, run } = await project(t);
+  const src = read("src/blocking.ts");
+  const check = (cue: object) => {
+    write("src/blocking.ts", src.replace(/export const EFFECTS:[^]*?\n\];/, `export const EFFECTS = ${JSON.stringify([cue])};`));
+    return run("fxcheck");
+  };
+  assert.equal(check({ kind: "grade", at: 2, clear: 5 }).status, 0);
+  assert.match(check({ kind: "grade", at: 2, clear: 1 }).stdout, /FAIL  EFFECTS\[0\] grade.*clears before/);
+  assert.match(check({ kind: "grade", at: 2, tone: [0, 1] }).stderr, /grade.*tone must be 9 numbers/);
+});
+
+test("a look written before the grade existed keeps its hash", { timeout: 20000 }, async t => {
+  const { write, load, file } = await project(t);
+  write("blue.json", blue);
+  const { resolveLook } = await load("scripts/lookFiles.mts");
+  assert.equal(resolveLook(file("blue.json"), { when: "held" }).lookHash, "7dbfae4853202f204aa764cf795c6f6e3ecabb056114be6b1ee8bd3a4b69e580");
 });

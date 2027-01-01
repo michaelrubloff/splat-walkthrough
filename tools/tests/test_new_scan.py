@@ -478,6 +478,18 @@ class NewScanFromTests(unittest.TestCase):
                 self.assertRegex(out, "WARNING: .*src/blocking.ts")
                 self.assertNotIn("run this", out)
 
+    def test_a_saved_grade_warns_only_when_it_is_in_the_films_own_effects(self):
+        src, _, _ = self.make_calibrated_source()
+        for project, label in (("LookGrade", "Look blue effects[0]"), ("FilmGrade", "EFFECTS[1]")):
+            with self.subTest(label):
+                effects = [{"label": label, "kind": "grade", "state": "saved"}]
+                saved = self.save_splat(src, name=project + ".ply", effects=effects)
+                out = self.run_new_scan("--name", project, "--from", src, "--ply", saved).stdout
+                if project == "LookGrade":
+                    self.assertNotIn("WARNING:", out)
+                else:
+                    self.assertRegex(out, r"WARNING: .*EFFECTS\[1\] \(grade\).*src/blocking.ts")
+
     def test_a_saved_scan_whose_survey_is_not_kept_still_names_its_effects(self):
         src, _, _ = self.make_calibrated_source()
         effects = [{"label": "EFFECTS[0]", "kind": "night", "state": "saved"}]

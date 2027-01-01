@@ -86,6 +86,7 @@ const KINDS: { name: string; item: FxItem; times: number[] }[] = [
   { name: "snow", item: { ...at, kind: "snow", grow: 3, tMelt: 7, melt: 2, fog: 0.05, flakes: 100, box: [20, 10, 20], ground: 0 }, times: [2, 5, 8.3] },
   { name: "unroll", item: { ...at, kind: "unroll", from: [-3, 1, 0], dir: [1, 0, 0], speed: 1.5, lead: 1, zone: 5, twist: 3, reach: 12 }, times: [0.2, 2, 4.5] },
   { name: "ripple", item: { ...at, kind: "ripple", anchor: [0, 0, 0], speed: 3, amp: 0.3, wave: 2, life: 4 }, times: [1.9, 3, 5.4] },
+  { name: "night with a local pick", item: { ...night, pick: { ...pick, radius: 1.5 } }, times: [2.6, 4] },
 ];
 
 const list = (v: readonly number[]) => v.map(x => Number(x).toExponential()).join(", ");
@@ -98,7 +99,7 @@ function twin(it: FxItem, time: number) {
       case "scan": return `fxScanSplat(int(inRow), fxTime, ${x(it.t0)}, ${v3(it.from)}, ${v3(it.dir)}, ${x(it.speed)}, ${x(it.reach)}, ${x(it.depth)}, ${v3(it.low)}, ${v3(it.high)}, ${x(glowKey)}, pos, scl, rgba)`;
       case "night": {
         const p = it.pick, zero = [0, 0, 0];
-        return `fxNightSplat(fxTime, ${x(it.t0)}, ${x(it.fall)}, ${x(it.tDawn)}, ${x(it.rise)}, ${!!p}, ${v3(fxUnitColor(p?.rgb ?? zero))}, ${x(p?.tol ?? 0)}, ${x(p?.minY ?? 0)}, ${v3(p?.at ?? zero)}, ${!!p?.normal}, ${v3(p?.normal ?? zero)}, ${x(p?.half ?? 0)}, ${v3(fxUnitColor(p?.lit ?? zero))}, ${x(p?.gain ?? 0)}, ${x(p?.reach ?? 1)}, ${x(glowKey)}, pos, rgba)`;
+        return `fxNightSplat(fxTime, ${x(it.t0)}, ${x(it.fall)}, ${x(it.tDawn)}, ${x(it.rise)}, ${!!p}, ${v3(fxUnitColor(p?.rgb ?? zero))}, ${x(p?.tol ?? 0)}, ${x(p?.minY ?? 0)}, ${v3(p?.at ?? zero)}, ${!!p?.normal}, ${v3(p?.normal ?? zero)}, ${x(p?.half ?? 0)}, ${x(p?.radius ?? 0)}, ${v3(fxUnitColor(p?.lit ?? zero))}, ${x(p?.gain ?? 0)}, ${x(p?.reach ?? 1)}, ${x(glowKey)}, pos, rgba)`;
       }
       // The haze depends on the lens and is never saved.
       case "snow": return `fxSnowSettleSplat(fxTime, fxLens, ${x(it.t0)}, ${x(it.grow)}, ${x(it.tMelt)}, ${x(it.melt)}, 0.0, pos, scl, quat, rgba)`;
@@ -234,6 +235,7 @@ function byHand(it: FxItem, t: number, i: number, s: Fields) {
         match = (1 - smoothstep(N.pickTolInner * p.tol, p.tol, len(sub(base.map(v => v / Math.max(top, 0.001)), fxUnitColor(p.rgb)))))
           * step(N.pickMinMax, top) * step(p.minY, s.pos[1]);
         if (p.normal) match *= step(Math.abs(dot(sub(s.pos, p.at), p.normal)), p.half);
+        if (p.radius !== undefined) match *= step(off, p.radius);
         dark = add(dark, tint, n * N.pickSpillStrength / (1 + (off / p.reach) ** 2) * (N.pickSpillLumBase + l));
         const flick = N.pickFlickBase + N.pickFlickAmp * Math.sin(t * N.pickFlickFreq1 + s.pos[0] * N.pickFlickPosX) * Math.sin(t * N.pickFlickFreq2);
         glow = lit(tint, p.gain * flick);
@@ -345,6 +347,22 @@ for (const { name, item, times } of [...KINDS, ...PATTERNS]) {
     t.diagnostic(`largest difference ${worst.toExponential(1)}`);
   });
 }
+
+test("a night pick includes the radius boundary and keeps its spill beyond it", { timeout: 30000 }, async () => {
+  const samples = [[0, 1, 0], [0, 1.5, 0], [0, 1.501, 0], [0, 1, -1], [0.4, 1, 0]];
+  const rows = new Float32Array(samples.flatMap(pos => [...pos, 1, 1, 1, 0, 0, 0, 1, ...pick.rgb, 1]));
+  const options = { ...opts(4), matrix: new Matrix4().toArray() };
+  const lamp = { ...pick, at: [0, 1, 0], normal: [1, 0, 0], half: 0.25 };
+  const bake = async (p: Kind<"night">["pick"]) => run(await fxKernel([{ ...night, pick: p }], options), rows);
+  const original = await bake(lamp), bounded = await bake({ ...lamp, radius: 0.5 });
+  const spill = await bake({ ...lamp, rgb: [0, 1, 0] }), dark = await bake(null);
+  const color = (values: Float32Array, i: number) => values.slice(i * SPLAT_FLOATS + 10, i * SPLAT_FLOATS + 13);
+  for (let i = 0; i < samples.length; i++) {
+    assert.deepEqual(color(bounded, i), color(i < 2 ? original : spill, i));
+    assert.notDeepEqual(color(spill, i), color(dark, i));
+    if (i < 4) assert.notDeepEqual(color(original, i), color(spill, i));
+  }
+});
 
 test("the shader's index hash gives the engine's exact values", { timeout: 10000 }, async () => {
   const { source } = await fxShader([KINDS[0].item], opts(3));

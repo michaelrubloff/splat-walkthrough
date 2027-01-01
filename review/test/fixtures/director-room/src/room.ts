@@ -92,7 +92,8 @@ export type FxCue =
   | (FxOn & { kind: "scan"; from: number[]; dir: number[]; speed: number; depth: number; reach?: number; colors?: [number[], number[]]; colours?: [number[], number[]] })
   // Night: day falls to night over `fall` seconds (dawn + rise: and returns). pick: what lights up at night, chosen
   // by color (`rgb`, within `tol`), by height (`above`) and, with `facing`, by lying within `half` meters of the
-  // upright plane through `at` that faces `facing`; it is lit in the color `lit` (default: rgb), `gain` times the
+  // upright plane through `at` that faces `facing`. Optional radius limits emission to a sphere around `at` in meters.
+  // The chosen surface is lit in the color `lit` (default: rgb), `gain` times the
   // glow's key (default 3), and throws its light about `reach` meters. stars: a dome of `count` points `radius` meters from the
   // lens: beyond everything in the capture, and nearer than a sky file's dome, which would hide them
   // (scripts/fxcheck.mts checks both ends). sky: a backdrop for a capture that has no sky file: [zenith, horizon]
@@ -103,7 +104,7 @@ export type FxCue =
       fall: number;
       dawn?: Cue;
       rise?: number;
-      pick?: { rgb: number[]; tol?: number; above?: number; at: number[]; facing?: number[]; half?: number; lit?: number[]; gain?: number; reach?: number };
+      pick?: { rgb: number[]; tol?: number; above?: number; at: number[]; facing?: number[]; half?: number; radius?: number; lit?: number[]; gain?: number; reach?: number };
       stars?: { count: number; radius: number };
       sky?: { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: boolean };
     })
@@ -116,6 +117,11 @@ export type FxCue =
   // flakes: how many; box: the box of falling snow that travels with the lens [across, up, across]. melt + meltS:
   // when it goes, and over how long.
   | (FxOn & { kind: "snow"; grow: number; melt?: Cue; meltS?: number; fog?: number; flakes?: number; box?: number[] })
+  // Grade: the scan's colors move toward a chosen light over `grow` seconds (default 2.5; clear + clearS: and back).
+  // tone: brightness out for brightness in at 0, 1/8 ... 1, never falling. saturation: color strength, 0 to 2. shadows,
+  // mids, highlights: an RGB shift for each tone range, -0.5 to 0.5 (its brightness part is dropped). amount: how much
+  // of all this shows, 0 to 1. It lights nothing: a lamp darkens with the wall beside it. tools/reflook.py fits one.
+  | (FxOn & { kind: "grade"; grow?: number; clear?: Cue; clearS?: number; amount?: number; tone?: number[]; saturation?: number; shadows?: number[]; mids?: number[]; highlights?: number[] })
   // Unroll: the place builds itself ahead of the walker. Beyond a front that runs along `dir` from `from` (a point on
   // the axis the place turns about: the middle of a corridor at mid height) everything is wrung round that axis,
   // flung outward and thinned to nothing. The front is `lead` meters out at `at` and runs away at `speed`; `zone`:

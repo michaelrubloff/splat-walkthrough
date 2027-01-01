@@ -36,6 +36,11 @@ Without `on`, a string draws out from its first note with the bulbs lighting beh
 place. `wind` runs from 0 (still, for indoors) to 1; 0.3 is a light breeze. Themes act on both: `horror` (a failing bulb,
 dead ones, grime), `winter`, `festive`, `abandoned`.
 
+If a lit string or lantern leaves the floor dark at night, try `--set note3-festoon.nightDownReach=3.6` with your
+piece's name. This sets the distance in meters straight down from each bulb's center (0.1 to 6). The light fades to
+zero at that distance, so choose a value greater than the height above the floor. The extra reach tapers off toward
+the horizontal. The ceiling, bulb brightness and daylight stay the same. Omit the setting to use the design's usual reach.
+
 ## Contact sheet questions
 
 Answer these with the ones in `guide-graphics.md`:

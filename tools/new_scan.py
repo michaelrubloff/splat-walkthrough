@@ -71,7 +71,7 @@ import scanin
 WINDOWS = sys.platform == "win32"
 PLY_HASH_BYTES = 4 * 1024 * 1024  # compare size + SHA-256 of first and last 4 MiB for multi-GB scans
 SAVED_LOOK_BYTES = 1024 * 1024  # the most a saved look's record may hold
-SAVED_KINDS = ("dissolve", "scan", "unroll", "ripple", "night", "snow", "pattern")
+SAVED_KINDS = ("dissolve", "scan", "unroll", "ripple", "night", "snow", "pattern", "grade")
 
 GENERATED_PLACEHOLDERS = {
     "exposure.json": '{"ev":[],"wb":[]}',  # fixed exposure until tools/exposure.py runs

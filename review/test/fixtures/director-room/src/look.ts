@@ -109,7 +109,7 @@ const rawFields = (kind: Kind) => Object.keys(FIELD_CLASS[kind]).filter(k => k !
 const allFields = [...new Set(kinds.flatMap(rawFields))];
 const roots = (fields: string[]) => [...new Set(fields.map(f => f.split(".")[0]))];
 const required: Record<Kind, string[]> = {
-  dissolve: ["from", "speed", "reach"], scan: ["from", "dir", "speed", "depth"], night: ["fall"], snow: ["grow"], fog: [], builtSnow: ["grow"],
+  dissolve: ["from", "speed", "reach"], scan: ["from", "dir", "speed", "depth"], night: ["fall"], snow: ["grow"], fog: [], builtSnow: ["grow"], grade: [],
   unroll: ["from", "dir", "speed"], ripple: ["from", "speed", "amp", "wave", "life"], pattern: ["from", "mode"],
 };
 
@@ -139,6 +139,7 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
     case "flakes": return count(value, path, 0, MAX_PARTICLES_PER_EFFECT);
     case "stars.count": return count(value, path, 1, MAX_PARTICLES_PER_EFFECT);
     case "stars.radius": return number(value, path, 10, MAX_LOOK_SIZE);
+    case "pick.radius": return number(value, path, 0.01, MAX_LOOK_SIZE);
     case "reach": case "speed": case "depth": case "zone": case "lead": case "wave": case "amp":
     case "pick.reach": case "pick.half": return number(value, path, 0, MAX_LOOK_SIZE);
     case "above": case "pick.above": return number(value, path, -MAX_LOOK_SIZE, MAX_LOOK_SIZE);
@@ -149,6 +150,15 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
       if (typeof value === "string") return string(value, path);
       if (!Number.isInteger(value) || Number(value) < 0) fail(path, "expected a place name or index");
       return;
+    case "tone": {
+      vector(value, path, 9, 0, 1);
+      const tone = value as number[], k = tone.findIndex((v, i) => i > 0 && v < tone[i - 1]);
+      if (k > 0) fail(`${path}[${k}]`, "a tone curve may not fall");
+      return;
+    }
+    case "shadows": case "mids": case "highlights": return vector(value, path, 3, -0.5, 0.5);
+    case "amount": return number(value, path, 0, 1);
+    case "saturation": return number(value, path, 0, 2);
     case "pick.at": return vector(value, path);
     case "color": return vector(value, path, 3, 0, 1);
     case "box": return vector(value, path, 3, 1, MAX_LOOK_SIZE);
@@ -173,6 +183,8 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
 }
 
 function group(key: string, value: unknown, path: string, fields: string[], raw: boolean, kind?: Kind) {
+  // A fit can be read before its look. Allow the full fog range until we know whether this is a grade.
+  if (!kind && key === "amount") return number(value, path, 0, WEATHER_FIELDS.amount.max);
   if (kind === "fog" && Object.hasOwn(WEATHER_FIELDS, key) && !["at", "clear", "color"].includes(key)) {
     const { min, max } = WEATHER_FIELDS[key as WeatherField];
     return number(value, path, min, max);

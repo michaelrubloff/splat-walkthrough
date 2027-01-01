@@ -16,10 +16,10 @@ function lightSlot() {
 // One pair per actual bulb. xyz is its moving center and w its reach. The tint includes
 // the current strike and flicker. Skip a whole string outside its bounding box.
 export type NightLamp = { sphere: THREE.Vector4; tint: THREE.Vector4 };
-type LampGroup = { name: string; bulbs: NightLamp[]; wall?: THREE.Vector4 };
+type LampGroup = { name: string; bulbs: NightLamp[]; wall?: THREE.Vector4; downReach?: number };
 export function nightLamps(groups: LampGroup[], weight = uniform(0)) {
   const lamps: NightLamp[] = [], corner = new THREE.Vector3();
-  const bounds = groups.map(({ name, bulbs, wall }) => {
+  const bounds = groups.map(({ name, bulbs, wall, downReach }) => {
     // festoonCheck already rejects longer strings. Bound the shader loop here too,
     // even for a group built outside the planner. Keep both ends of the run.
     const first = lamps.length, count = Math.min(bulbs.length, FESTOON_MAX_BULBS);
@@ -27,20 +27,22 @@ export function nightLamps(groups: LampGroup[], weight = uniform(0)) {
       console.warn(`gfx-lights "${name}": ${bulbs.length} bulbs exceed the night limit of ${count}, sampling across the string`);
       for (let i = 0; i < count; i++) lamps.push(bulbs[Math.round(i * (bulbs.length - 1) / (count - 1))]);
     } else lamps.push(...bulbs);
-    return { low: uniform(new THREE.Vector3()), high: uniform(new THREE.Vector3()), first, count,
+    return { low: uniform(new THREE.Vector3()), high: uniform(new THREE.Vector3()), first, count, downReach,
       wall: wall && uniform(wall) };
   });
   return {
     weight, lamps, bounds,
     update() {
-      for (const { low, high, first, count } of bounds) {
+      for (const { low, high, first, count, downReach } of bounds) {
         low.value.setScalar(Infinity);
         high.value.setScalar(-Infinity);
         for (let i = first; i < first + count; i++) {
           const s = lamps[i].sphere;
-          low.value.min(corner.set(s.x - s.w, s.y - s.w, s.z - s.w));
+          // The downward lobe can reach past the original radius at an angle.
+          const extent = Math.max(s.w, downReach ?? 0);
+          low.value.min(corner.set(s.x - extent, s.y - extent, s.z - extent));
           // A shaded bulb has no pool above its center.
-          high.value.max(corner.set(s.x + s.w, lamps[i].tint.w ? s.y : s.y + s.w, s.z + s.w));
+          high.value.max(corner.set(s.x + extent, lamps[i].tint.w ? s.y : s.y + s.w, s.z + extent));
         }
       }
     },

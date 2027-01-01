@@ -20,7 +20,7 @@ export type SplatPlan = {
 };
 
 // The kinds src/fxlib.ts createWorldModifier draws. Any other kind must not pass as saved.
-const IN_SHADER: readonly string[] = ["dissolve", "scan", "night", "snow", "unroll", "ripple", "pattern"];
+const IN_SHADER: readonly string[] = ["dissolve", "scan", "night", "snow", "grade", "unroll", "ripple", "pattern"];
 
 export function splatPlan(film: PlanFilm, time: number, place: number): SplatPlan {
   const items = film.fx?.items ?? [];

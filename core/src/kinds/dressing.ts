@@ -60,13 +60,17 @@ export function lowestReach(reach: number, half: number, angle: number): number 
   return reach * Math.cos(worst) + half * Math.sin(worst);
 }
 
-type Wanted = { name: string; on?: number; wind?: number; color?: string };
+type Wanted = { name: string; on?: number; wind?: number; color?: string; nightDownReach?: number };
 /** The settings both kinds share, checked by name. */
 export function dressingCheck(it: Wanted, kind: string): void {
   const bad = (what: string) => new Error(`graphic "${it.name}" (${kind}): ${what}`);
   if (it.on !== undefined && !(Number.isFinite(it.on) && it.on >= 0)) throw bad(`on must be 0 or more seconds after t0, not ${it.on}`);
   if (it.wind !== undefined && !(Number.isFinite(it.wind) && it.wind >= 0 && it.wind <= 1)) throw bad(`wind must be between 0 and 1, not ${it.wind}`);
   if (it.color !== undefined && !/^#[0-9a-f]{6}$/i.test(it.color)) throw bad(`color ${JSON.stringify(it.color)} is not #rrggbb`);
+  const reach = it.nightDownReach;
+  if (reach !== undefined && !(Number.isFinite(reach) && reach >= 0.1 && reach <= 6)) {
+    throw bad(`nightDownReach must be between 0.1 and 6 m, received ${reach}`);
+  }
 }
 /** A setting between two limits, checked by name. */
 export function within(it: Wanted, kind: string, field: string, value: number, lo: number, hi: number, unit = " m"): void {

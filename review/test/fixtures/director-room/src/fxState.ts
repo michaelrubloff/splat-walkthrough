@@ -25,6 +25,7 @@ import { DURATION_S, anchorTime } from "./motion.ts";
 import { MORPH_DEFAULTS, MORPH_RANGES, PATTERN_DEFAULTS, PATTERN_RAMP, PATTERN_RANGES, TIMELINE_RANGE } from "./morphlab/defaults.ts";
 import { MASK_MODES, PATTERN_MODES, REVEAL_FIELDS } from "./morphlab/modes.ts";
 import { PLACES, PORTALS, placeIndex } from "./places.ts";
+import { gradeShift } from "./fxMath.ts";
 import { atPlace, type Cue, type FxCue, type FxLook } from "./room.ts";
 import { FX_NEVER, fxWindow, type FxDef, type FxItem } from "./track.ts";
 
@@ -140,6 +141,7 @@ export const resolve = (c: FxCue, i: number): FxItem => {
               at: point("pick.at", p.at),
               normal: p.facing ? dir("pick.facing", p.facing) : null,
               half: num("pick.half", p.half ?? 3, 0.05),
+              ...(p.radius === undefined ? {} : { radius: num("pick.radius", p.radius, 0.01) }),
               lit: rgb("pick.lit", p.lit, p.rgb),
               gain: num("pick.gain", p.gain ?? 3.0, 1.2), // under the key it would darken what it lights; near it, flicker
               reach: num("pick.reach", p.reach ?? 15, 0.1),
@@ -192,6 +194,26 @@ export const resolve = (c: FxCue, i: number): FxItem => {
         box: ((b) => (b.length === 3 ? b : fail(i, c, "box must be [across, up, across]")))(c.box ?? [26, 12, 26]).map((x, k) => num(`box[${k}]`, x, 1)),
         ground: floorY,
       };
+    case "grade": {
+      const list = (name: string, v: unknown, n: number, min: number, max: number): number[] =>
+        Array.isArray(v) && v.length === n ? v.map((x, k) => num(`${name}[${k}]`, x, min, max)) : fail(i, c, `${name} must be ${n} numbers`);
+      const tone = list("tone", c.tone ?? [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1], 9, 0, 1);
+      if (tone.some((v, k) => k > 0 && v < tone[k - 1])) fail(i, c, "tone may not fall");
+      return {
+        kind: "grade",
+        place,
+        t0,
+        grow: num("grow", c.grow ?? 2.5, 0.05),
+        tClear: moment("clear", c.clear),
+        clearS: num("clearS", c.clearS ?? c.grow ?? 2.5, 0.05),
+        amount: num("amount", c.amount ?? 1, 0, 1),
+        tone,
+        saturation: num("saturation", c.saturation ?? 1, 0, 2),
+        shadows: gradeShift(list("shadows", c.shadows ?? [0, 0, 0], 3, -0.5, 0.5)),
+        mids: gradeShift(list("mids", c.mids ?? [0, 0, 0], 3, -0.5, 0.5)),
+        highlights: gradeShift(list("highlights", c.highlights ?? [0, 0, 0], 3, -0.5, 0.5)),
+      };
+    }
     case "unroll":
       return {
         kind: "unroll",

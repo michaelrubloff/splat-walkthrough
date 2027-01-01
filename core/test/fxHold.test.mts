@@ -9,7 +9,7 @@ import { FX_NEVER, PHONE, type FxItem } from "../src/track.ts";
 
 test("every kind has hold, field and save rules", { timeout: 1000 }, () => {
   // a formation belongs to a graphic: no look has fields for one
-  for (const [table, others] of [[FX_HOLD, 10], [FIELD_CLASS, 9], [FX_SAVE, 10]] as const) {
+  for (const [table, others] of [[FX_HOLD, 11], [FIELD_CLASS, 10], [FX_SAVE, 11]] as const) {
     const { morph, ...rest } = table;
     assert.ok(morph);
     // @ts-expect-error Omitting a kind must not compile.

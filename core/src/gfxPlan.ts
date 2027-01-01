@@ -223,6 +223,7 @@ export type FestoonItem = Base & {
   on?: number; // seconds after t0 at which the bulbs start to light (default: just behind the cable as it draws out)
   wind?: number; // 0 to 1: how much it sways (default 0.3)
   color?: string; // #rrggbb, every bulb's glow (default warm white by design)
+  nightDownReach?: number; // meters straight down from each bulb's center at night (0.1 to 6, default by design)
 };
 export type LanternItem = Base & {
   kind: "lantern";
@@ -232,6 +233,7 @@ export type LanternItem = Base & {
   on?: number; // seconds after t0 at which its lamp comes on (default: once it is in place)
   wind?: number; // 0 to 1: how much it swings (default 0.3)
   color?: string; // #rrggbb, its lamp's glow (default warm white by design)
+  nightDownReach?: number; // meters straight down from the lamp's center at night (0.1 to 6, default scales with size)
 } & ({ mount: "wall"; normal: UV } | { mount: "hang"; faceToward: UV });
 export type FigureShape = "arrow" | "heart" | "star" | "ring";
 /** What a formation forms: lines of words, a built-in shape, or a picture in public/logos/ (never committed). One of them. */

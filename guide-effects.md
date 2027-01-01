@@ -14,6 +14,7 @@ none of this and renders exactly as it always did.
 | `night` | day falls to night; what is picked by color lights up and throws its light; stars; a sky backdrop | how long the fall takes; optional `pick`, `stars`, `sky` |
 | `snow` | flakes fall round the lens and snow settles on what faces up, with a cold haze | how long it takes to settle |
 | `fog` | distant things fade into the air, and low mist lies on the ground and drifts | `reach`, the meters at which about a third of the view is left; `amount: 0` for mist alone, `low: 0` for fog alone |
+| `grade` | moves the scan's colors toward a chosen light: a tone curve, color strength and a tint per tone range | nothing; it can be fitted to a reference picture (below) |
 | `unroll` | beyond a front that runs away along an axis, the place is wrung round it and thinned to nothing | a point on the axis, a direction, a speed |
 | `ripple` | rings of waves run out across the floor; floor, walls and ceiling rise and fall, then settle | a point on the floor, a speed, a height, a wavelength, a life |
 | `builtSnow` | snow rises around prints and tracks, then melts if asked | installed `snow.ply`, `at` and `grow` |
@@ -39,6 +40,13 @@ none of this and renders exactly as it always did.
   color above white and bloom above the usual glow key. Set `"extSplats": true` in `src/scene.json` to request
   them (`film.extSplats` in the track). Effects write their light as a multiple of the key (`[fx-light]`).
   In a film with portals the rings' look sets the glow.
+- **Picking one lamp at night.** If a second lamp or a stripe of wall also glows, add `radius` to the
+  night cue’s `pick`. For example, `radius: 0.35` restricts emission to matching splat centers within
+  35 cm of `pick.at`. The height and plane checks still apply. Use `pick.reach` separately for the light
+  falling on nearby surfaces. Omit `radius` to keep the original selection.
+  For a shared look, set `"effects.0.pick.radius": 0.35` beside `effects.0.pick.at` and `effects.0.pick.rgb`
+  in the project's `src/looks/looks.json` fit. Replace 0 with the night effect's index. The radius is a
+  physical measurement, so fitting a different view leaves it unchanged. Use at least 0.01 m.
 - **Metering** (auto-exposure and white balance) runs without the effects, or the phone lifts a night back up and
   takes the blue out of snow (`[fx-meter]`). Remotion's `Meter` composition does this by itself; in HyperFrames and
   PlayCanvas add `--debug-opts noFx=true` to the metering render.
@@ -118,6 +126,36 @@ See `TOOLS.md` for tracks. Rebuild on route changes. Meter the film again after 
 
 With no cue the snow stays up. In `EFFECTS`, `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }` raises it over three
 seconds and melts it from second eight. Add `snow` for flakes and haze. PlayCanvas cannot draw added files.
+
+## Matching a reference picture
+
+For a color match, choose two or three views and render PNGs. For night, first place lamps in the scene
+and render a night look with `--held`. For snow, use the installed, freshly metered snow layer or a held
+snow look. Use the same camera positions and exposure settings throughout.
+
+1. Run `python -I tools/reflook.py <picture> --still a.png --still b.png --id match`. If the inputs use
+   a held look, add `--base <id>` to keep that look's effects before the new grade. The base stays intact.
+2. Inspect `tools/out/reference/match/sheet.jpg`. Judge shadows, surface colors and highlights. Bright lamps
+   and lit windows can bias the fit, so the tool leaves them out of dark references and night samples.
+3. Render `match` with `--held`. Compare the renders with the reference. To compensate for differences between
+   the prediction and the actual render, run
+   `python -I tools/reflook.py <picture> --still a.png --still b.png --refine match --render a1.png --render b1.png`.
+   Keep the same order. Render again to check the correction. Stop after at most two corrections.
+4. Show the actual renders beside the reference for approval. Keep a separate comparison without the grade.
+   A smaller distance can still mean flat shadows or lost highlights `[ref-look]`.
+
+The grade reaches the scan, any sky file and the surfaces of fitted graphics. Paint, metal and reflections
+follow the same color adjustment as the scan. Lamps and screens keep their own emitted light. The grade
+cannot place a lamp, build snow, add mist or replace the sky. Effects apply in list order, so a grade
+after `dissolve`, `scan` or `unroll` can darken their glow.
+
+**Checking haze at night.** The reference tool flags possible haze only when every reading is confident
+and the reference exceeds the stills' mean by more than 0.10. It leaves fog settings alone. To compare
+distance fog, use a separate single-place Radix project without graphics on WebGPU. Keep the camera,
+exposure and grade fixed. Build the air map as described above and set `low` and `halo` to zero for the trial.
+The map takes its colors from the capture. A daytime capture can make the distance glow at night.
+Try the reference photo's average color as an alternative. Convert the report's sRGB `reference.average`
+to linear RGB before setting `fog.color`.
 
 ## Choosing a pattern or morph
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { directorFixture, removeTempProject } from "../../review/test/helpers.mts";
-import { FX_SAVE } from "../src/fxMath.ts";
+import { FX_SAVE, gradeColor, gradeShift } from "../src/fxMath.ts";
 import { PATTERN_DEFAULTS } from "../src/morphlab/defaults.ts";
 import type { FxItem } from "../src/track.ts";
 import { plyFingerprint, readLayout } from "../scripts/plyRows.mts";
@@ -15,6 +15,9 @@ import { splatPlan, type PlanFilm } from "../scripts/splatPlan.mts";
 const at = { place: 0, t0: 1 }, NEVER = 1e9, zero = [0, 0, 0];
 const night: Extract<FxItem, { kind: "night" }> = { ...at, kind: "night", fall: 1, tDawn: 6, rise: 1, pick: null, stars: null, sky: null };
 const snow: Extract<FxItem, { kind: "snow" }> = { ...at, kind: "snow", grow: 1, tMelt: 6, melt: 1, fog: 0.1, flakes: 10, box: [9, 9, 9], ground: 0 };
+const grade = { kind: "grade" as const, grow: 2, amount: 0.7, saturation: 1.25,
+  tone: [0, 0.08, 0.21, 0.34, 0.44, 0.59, 0.72, 0.82, 0.95],
+  shadows: [-0.02, 0, 0.08], mids: [0.03, 0.01, 0], highlights: zero };
 const pattern: Extract<FxItem, { kind: "pattern" }> = { ...at, kind: "pattern", tBack: NEVER, ramp: 1, mode: 22, center: zero, settings: PATTERN_DEFAULTS };
 const morph: Extract<FxItem, { kind: "morph" }> = { ...at, kind: "morph", to: 1, via: 0, dur: 2, mask: 0, style: 0, center: zero, radius: 5, softness: 1 };
 const dissolve: Extract<FxItem, { kind: "dissolve" }> = { ...at, kind: "dissolve", tBack: NEVER, anchor: zero, speed: 2, reach: 6, minY: -NEVER, edge: 1 };
@@ -28,13 +31,14 @@ test("each kind is saved, partly saved or left out with the engine's own sentenc
   const scan: FxItem = { ...at, kind: "scan", from: zero, dir: [1, 0, 0], speed: 1, reach: 9, depth: 1, low: zero, high: zero };
   const unroll: FxItem = { ...at, kind: "unroll", from: zero, dir: [1, 0, 0], speed: 1, lead: 1, zone: 1, twist: 1, reach: 9 };
   const stars = { ...night, stars: { count: 9, radius: 30 } };
-  const plan = splatPlan(film([dissolve, scan, unroll, ripple, pattern, stars, snow]), 3, 0);
+  const graded = { ...at, ...grade, tClear: NEVER, clearS: 1 };
+  const plan = splatPlan(film([dissolve, scan, unroll, ripple, pattern, stars, snow, graded]), 3, 0);
   assert.deepEqual(plan.effects.map(e => [e.kind, e.state, e.sentence]), [
     ...(["dissolve", "scan", "unroll", "ripple", "pattern"] as const).map(k => [k, "saved", FX_SAVE[k].sentence]),
-    ["night", "partly", FX_SAVE.night.sentence], ["snow", "partly", FX_SAVE.snow.sentence],
+    ["night", "partly", FX_SAVE.night.sentence], ["snow", "partly", FX_SAVE.snow.sentence], ["grade", "saved", FX_SAVE.grade.sentence],
   ]);
-  assert.equal(plan.scan.length, 7);
-  assert.deepEqual(plan.sky, [stars, snow], "a sky file takes night and snow only");
+  assert.equal(plan.scan.length, 8);
+  assert.deepEqual(plan.sky, [stars, snow, graded]);
   const skyless = splatPlan(film([stars], { sky: false }), 3, 0);
   assert.deepEqual([skyless.sky, skyless.leftOut], [[], ["the stars", CAMERA]]);
   assert.deepEqual([plan.refused, plan.leftOut], [[], ["the stars", "the haze", "the falling snow", CAMERA]]);
@@ -195,6 +199,25 @@ test("a look is saved beside the film as a new scan with a record, and the scan 
   assert.equal(saved().length, 4);
   writeFileSync(scan, readFileSync(out));
   assert.match(pass("--look", "blue", "--held", "--time", "1.5"), /already a saved splat/);
+});
+
+test("a reference grade after night saves the engine's colors on both the scan and the sky", { timeout: 60000 }, async t => {
+  const { file, pass } = await project(t, { effects: "" });
+  const scene = JSON.parse(readFileSync(file("src/scene.json"), "utf8"));
+  writeFileSync(file("src/scene.json"), JSON.stringify({ ...scene, sky: "dome.ply" }));
+  writeFileSync(file("public/dome.ply"), ply(grid(10)));
+  writeFileSync(file("src/looks/blue.json"), JSON.stringify({ ...NIGHT, effects: [{ kind: "night", fall: 2 }, grade] }));
+  const text = pass("--look", "blue", "--held", "--time", "1.5", "--out", "graded.ply");
+  assert.match(text, /grade .*saved/);
+  assert.ok(text.includes(FX_SAVE.grade.sentence));
+  const lum = 0.299 * 0.6 + 0.587 * 0.5 + 0.114 * 0.4;
+  const expected = gradeColor([lum * 0.1 + 0.6 * 0.05, lum * 0.14 + 0.5 * 0.06, lum * 0.3 + 0.4 * 0.1],
+    { ...grade, shadows: gradeShift(grade.shadows), mids: gradeShift(grade.mids) }, 1);
+  for (const name of ["graded.ply", "graded_sky.ply"]) {
+    const { body } = await readLayout(file(name));
+    const row = readFileSync(file(name)).subarray(body);
+    expected.forEach((value, k) => assert.ok(Math.abs(0.5 + 0.28209479177387814 * row.readFloatLE(12 + 4 * k) - value) < 1e-5));
+  }
 });
 
 test("the film as it is: moved splats, dropped splats and graphics' neighbors in the list", { timeout: 60000 }, async t => {

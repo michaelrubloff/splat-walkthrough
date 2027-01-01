@@ -135,7 +135,7 @@ export type FxItem =
   | { kind: "scan"; place: number; t0: number; from: number[]; dir: number[]; speed: number; reach: number; depth: number; low: number[]; high: number[] }
   // day falls to night over `fall` seconds and returns from tDawn over `rise`. pick: what lights up (splats within
   // `tol` of the color `rgb`, above `minY`, and within `half` meters of the plane through `at` with normal `normal`
-  // when one is given), in the color `lit`, `gain` times the glow's key, lighting what is within about `reach` meters.
+  // when one is given, inside the optional radius around `at`), in the color `lit`, `gain` times the glow's key, lighting what is within about `reach` meters.
   // stars: a dome of points round the lens. sky: a backdrop for a capture with none, [zenith, horizon] by day and by night
   | {
       kind: "night";
@@ -144,7 +144,7 @@ export type FxItem =
       fall: number;
       tDawn: number;
       rise: number;
-      pick: null | { rgb: number[]; tol: number; minY: number; at: number[]; normal: number[] | null; half: number; lit: number[]; gain: number; reach: number };
+      pick: null | { rgb: number[]; tol: number; minY: number; at: number[]; normal: number[] | null; half: number; radius?: number; lit: number[]; gain: number; reach: number };
       stars: null | { count: number; radius: number };
       sky: null | { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: true };
     }
@@ -155,6 +155,9 @@ export type FxItem =
   // on what faces up over `grow` seconds, with a haze of `fog` per meter; it goes from tMelt over `melt` seconds.
   // ground: the world height of that place's floor datum
   | { kind: "snow"; place: number; t0: number; grow: number; tMelt: number; melt: number; fog: number; flakes: number; box: number[]; ground: number }
+  // colors move toward a grade over `grow` seconds and back from tClear over clearS: `tone` is nine brightnesses out for
+  // brightness in at 0, 1/8 ... 1; the three shifts hold no brightness; src/fxMath.ts gradeFormula is the arithmetic
+  | { kind: "grade"; place: number; t0: number; grow: number; tClear: number; clearS: number; amount: number; tone: number[]; saturation: number; shadows: number[]; mids: number[]; highlights: number[] }
   // along `dir` from `from` (a point on the axis the place turns about) everything beyond a front is wrung round the
   // axis by up to `twist` radians, flung outward and thinned to nothing over `zone` meters; the front starts `lead`
   // meters out at t0 and runs away at `speed` m/s until it has passed `reach`
@@ -196,6 +199,8 @@ export const fxWindow = (it: FxItem): [number, number] => {
     case "builtSnow":
     case "snow":
       return [it.t0, it.tMelt >= FX_NEVER ? FX_NEVER : it.tMelt + it.melt];
+    case "grade":
+      return [it.t0, it.tClear >= FX_NEVER ? FX_NEVER : it.tClear + it.clearS];
     case "unroll":
       // at work before it starts too: the place is not built until the front has passed
       return [-FX_NEVER, it.t0 + (it.reach - it.lead) / it.speed + 1.1];

@@ -29,6 +29,7 @@ const KIND_GLSL: Record<FxItem["kind"], () => string> = {
   snow: fxSnowGlsl,
   unroll: fxUnrollGlsl,
   ripple: fxRippleGlsl,
+  grade: radixOnly("grade"),
   pattern: radixOnly("pattern"),
   morph: radixOnly("morph"),
   formation: radixOnly("formation"),
@@ -45,7 +46,7 @@ const callFor = (it: FxItem, key: number): string => {
       const unitRgb = p ? fxUnitColor(p.rgb) : [0, 0, 0];
       const unitLit = p ? fxUnitColor(p.lit) : [0, 0, 0];
       const hasNorm = !!(p && p.normal);
-      return `fxNightSplat(t, ${f(it.t0)}, ${f(it.fall)}, ${f(it.tDawn)}, ${f(it.rise)}, ${p ? "true" : "false"}, ${v3(unitRgb)}, ${f(p?.tol ?? 0)}, ${f(p?.minY ?? 0)}, ${v3(p?.at ?? [0, 0, 0])}, ${hasNorm ? "true" : "false"}, ${v3(p?.normal ?? [0, 0, 0])}, ${f(p?.half ?? 0)}, ${v3(unitLit)}, ${f(p?.gain ?? 0)}, ${f(p?.reach ?? 1)}, ${f(key)}, pos, rgba);`;
+      return `fxNightSplat(t, ${f(it.t0)}, ${f(it.fall)}, ${f(it.tDawn)}, ${f(it.rise)}, ${p ? "true" : "false"}, ${v3(unitRgb)}, ${f(p?.tol ?? 0)}, ${f(p?.minY ?? 0)}, ${v3(p?.at ?? [0, 0, 0])}, ${hasNorm ? "true" : "false"}, ${v3(p?.normal ?? [0, 0, 0])}, ${f(p?.half ?? 0)}, ${f(p?.radius ?? 0)}, ${v3(unitLit)}, ${f(p?.gain ?? 0)}, ${f(p?.reach ?? 1)}, ${f(key)}, pos, rgba);`;
     }
     case "snow":
       return `fxSnowSettleSplat(t, cam, ${f(it.t0)}, ${f(it.grow)}, ${f(it.tMelt)}, ${f(it.melt)}, ${f(it.fog)}, pos, scl, quat, rgba);`;
@@ -55,6 +56,7 @@ const callFor = (it: FxItem, key: number): string => {
       return `fxRippleSplat(t, ${f(it.t0)}, ${v3(it.anchor)}, ${f(it.speed)}, ${f(it.amp)}, ${f(it.wave)}, ${f(it.life)}, pos, rgba);`;
     case "fog":
     case "builtSnow":
+    case "grade":
     case "pattern":
     case "morph":
     case "formation":

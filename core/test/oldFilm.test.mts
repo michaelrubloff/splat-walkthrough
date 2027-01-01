@@ -76,16 +76,21 @@ test("a film without a BACKGROUND line exports what it did with null, and takes 
   assert.match(full, /export const BACKGROUND[^=]*= null/);
   writeFileSync(join(dir, "blue.json"), JSON.stringify({ format: "splat-walkthrough-look", version: 1, id: "blue", name: "Blue", view: 4,
     background: { color: [0, 0, 1] }, effects: [{ kind: "snow", grow: 2 }] }));
+  writeFileSync(join(dir, "ref.json"), JSON.stringify({ format: "splat-walkthrough-look", version: 1, id: "ref", name: "Ref", view: 4,
+    effects: [{ kind: "grade", saturation: 0.5 }] }));
   const said = run("fxcheck");
   run("export-track", "--out", "a.json");
   run("export-track", "--look", "blue.json", "--out", "a-look.json");
+  run("export-track", "--look", "ref.json", "--out", "a-ref.json");
   writeFileSync(file, without(full, ["BACKGROUND"]));
   assert.equal(run("fxcheck"), said);
   run("export-track", "--out", "b.json");
   run("export-track", "--look", "blue.json", "--out", "b-look.json");
+  run("export-track", "--look", "ref.json", "--out", "b-ref.json");
   run("export-track", "--look", "none", "--out", "none.json");
   assert.ok(bytes("a.json").equals(bytes("b.json")));
   assert.ok(bytes("a-look.json").equals(bytes("b-look.json")));
+  assert.ok(bytes("a-ref.json").equals(bytes("b-ref.json")));
   writeFileSync(file, without(full, OPTIONAL));
   run("export-track", "--out", "c.json");
   run("export-look", "blue.json", "--out", "c-look.json");

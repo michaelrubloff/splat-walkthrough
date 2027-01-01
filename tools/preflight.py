@@ -701,7 +701,7 @@ def needs_radix_fx(root, use_node):
     if use_node:
         # Read the actual cues as well as literal lists (authors can import, spread or compose them).
         query = """import { EFFECTS } from './src/blocking.ts';
-            process.exit(EFFECTS.some(it => ['pattern','morph'].includes(it.kind)) ? 42 : 0)"""
+            process.exit(EFFECTS.some(it => ['pattern','morph','grade'].includes(it.kind)) ? 42 : 0)"""
         try:
             result = subprocess.run(["node", "--input-type=module", "-e", query], cwd=root,
                                     capture_output=True, timeout=30)
@@ -709,13 +709,13 @@ def needs_radix_fx(root, use_node):
                 return result.returncode == 42
         except (OSError, subprocess.SubprocessError):
             pass
-    return bool(re.search(r"""\bkind\s*:\s*["'](?:pattern|morph)["']""", expression))
+    return bool(re.search(r"""\bkind\s*:\s*["'](?:pattern|morph|grade)["']""", expression))
 
 
 def check_fx(root, use_node, engine="remotion"):
     """Effects (src/blocking.ts EFFECTS, src/fxMath.ts): the cues against the walk, the metering pass, the engine."""
     if (engine == "playcanvas" or not is_radix_project(root)) and needs_radix_fx(root, use_node):
-        report("FAIL", "[fx]", "pattern and morph effects need the Radix engine")
+        report("FAIL", "[fx]", "pattern, morph and grade effects need the Radix engine")
         return
     if not (root / "src" / "fxState.ts").exists():
         return  # a project made before effects: nothing to check

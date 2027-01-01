@@ -153,8 +153,10 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
     .join(", ").replace(/, ([^,]*)$/, " or $1") + " by design";
   const wind = String(WIND_DEFAULT), warm = "Warm white by design";
   const dressingDefaults: Record<string, Defaults> = {
-    festoon: { sag: `${100 * FESTOON_SAG.share} % of the run, at least ${FESTOON_SAG.start}`, every: byDesign(FESTOON, "every"), on: "As the cable draws out", wind, color: warm, walls: "None (eye bolts)" },
-    lantern: { drop: byDesign(LANTERN, "drop"), size: byDesign(LANTERN, "size"), on: "Once it is in place", wind, color: warm },
+    festoon: { sag: `${100 * FESTOON_SAG.share} % of the run, at least ${FESTOON_SAG.start}`, every: byDesign(FESTOON, "every"), on: "As the cable draws out", wind, color: warm, walls: "None (eye bolts)",
+      nightDownReach: "1.5 m, or 3.2 m for shaded bulbs" },
+    lantern: { drop: byDesign(LANTERN, "drop"), size: byDesign(LANTERN, "size"), on: "Once it is in place", wind, color: warm,
+      nightDownReach: "3 m at standard size, scaled with height up to 6 m" },
   };
   for (const type of variants("gfxPlan", "GfxItem")) {
     const kind = kindOf(type);

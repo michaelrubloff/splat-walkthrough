@@ -1,7 +1,7 @@
 import { TSL, type TslNode as N } from "@sparkjsdev/radix";
 import {
   FX_DISSOLVE as Dissolve, FX_FLOW as Flow, FX_HASH as Hash, FX_LUMA, FX_NIGHT as Night, FX_RIPPLE as Ripple,
-  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll, weatherEnvelope,
+  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll, gradeFormula, weatherEnvelope, type Grade, type GradeMath,
 } from "./fxMath.ts";
 
 const { If, abs, asin, clamp, cos, cross, dot, exp, float, length, max, min, mix, mod,
@@ -148,7 +148,7 @@ export function snowSurfaceWeights(w: N, distance: N, fog: N) {
 
 // GLSL twin: fxNightSplat.
 export function fxNightSplat(t: N, t0: N, fall: N, tDawn: N, rise: N, hasPick: boolean, pickUnitRgb: N,
-  pickTol: N, pickMinY: N, pickAt: N, hasPickNormal: boolean, pickNormal: N, pickHalf: N, pickUnitLit: N,
+  pickTol: N, pickMinY: N, pickAt: N, hasPickNormal: boolean, pickNormal: N, pickHalf: N, pickRadius: number | undefined, pickUnitLit: N,
   pickGain: N, pickReach: N, glowKey: N, fields: FxFields) {
   const { pos, rgba } = fields;
   const n = weatherWeight(t, t0, fall, tDawn, rise);
@@ -164,6 +164,8 @@ export function fxNightSplat(t: N, t0: N, fall: N, tDawn: N, rise: N, hasPick: b
         .oneMinus().mul(step(Night.pickMinMax, mx)).mul(step(pickMinY, pos.y)));
       if (hasPickNormal) match.mulAssign(step(abs(dot(pos.sub(pickAt), pickNormal)), pickHalf));
       const distance = length(pos.sub(pickAt));
+      // Only the emitter is bounded. The light it casts still follows pickReach.
+      if (pickRadius !== undefined) match.mulAssign(step(distance, float(pickRadius)));
       dark.addAssign(n.mul(Night.pickSpillStrength).div(pow(distance.div(pickReach), 2).add(1))
         .mul(pickUnitLit).mul(lum.add(Night.pickSpillLumBase)));
       const flick = sin(t.mul(Night.pickFlickFreq1).add(pos.x.mul(Night.pickFlickPosX))).mul(Night.pickFlickAmp)
@@ -233,6 +235,27 @@ export function fxSnowFlakeSplat(i: N, t: N, cam: N, t0: N, grow: N, tMelt: N, m
   const scl = vec3(g.z.mul(Snow.flakeScaleSpan).add(Snow.flakeScaleBase));
   const alpha = float(Snow.flakeAlpha).mul(step(g.x, w)).mul(nearFade).mul(smoothstep(0, Snow.flakeGroundFadeTop, p.y.sub(ground)));
   return { pos: p, scl, rgba: vec4(vec3(...Snow.flakeRgb), alpha) };
+}
+
+const GRADE_NODES: GradeMath<N> = {
+  num: x => float(x), add: (a, b) => a.add(b), sub: (a, b) => a.sub(b), mul: (a, b) => a.mul(b), div: (a, b) => a.div(b),
+  min: (a, b) => min(a, b), max: (a, b) => max(a, b), keep: a => a.toVar(),
+};
+
+/** The stored RGB transform shared by the capture and fitted surfaces. */
+export function gradeColorNode(color: N, grade: Grade, weight: N) {
+  const c = color.toVar();
+  return vec3(...gradeFormula(GRADE_NODES, [c.r, c.g, c.b], grade, weight));
+}
+
+/** Only the color changes. src/fxMath.ts gradeFormula is the arithmetic, shared with the CPU. */
+export function fxGradeSplat(t: N, t0: N, grow: N, tClear: N, clearS: N, grade: Grade, fields: FxFields) {
+  const { rgba } = fields;
+  const w = weatherWeight(t, t0, grow, tClear, clearS).toVar();
+  If(w.greaterThan(0), () => {
+    rgba.rgb.assign(gradeColorNode(rgba.rgb, grade, w));
+  });
+  return fields;
 }
 
 // GLSL twin: fxUnrollSplat.

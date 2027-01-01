@@ -334,6 +334,51 @@ test("night light warms dark surfaces, follows their normals and fades to zero",
   assert.deepEqual(pixel(0.5, -1, 1, 1), dark, "shade stops light above");
 });
 
+test("nightDownReach follows each group without changing its bulbs or daylight", limit, async t => {
+  const items = [festoon({ design: "opal" }), lantern({ design: "opalGlobe" }), onWall({ name: "wall" })];
+  const original = await build(items, t);
+  const tuned = await build([{ ...items[0], nightDownReach: 3.6 }, { ...items[1], nightDownReach: 5 }, items[2]], t);
+  const { lamps, bounds } = tuned.e.pieceLights!.night!;
+  assert.deepEqual(bounds.map(b => b.downReach), [3.6, 5, undefined]);
+  for (const time of [6, 4, 12, 6]) {
+    original.gfx.update(time);
+    tuned.gfx.update(time);
+    assert.equal(stateOf(tuned), stateOf(original));
+    for (const { first, count, low, high, downReach } of bounds) {
+      const bulbs = lamps.slice(first, first + count);
+      for (const { sphere: s } of bulbs) {
+        const reach = downReach ?? s.w;
+        assert.ok(low.value.y <= s.y - reach);
+        if (reach > s.w) {
+          // A point just inside the 45-degree cone can sit outside the old sphere.
+          const offset = (reach + s.w) / (2 * Math.SQRT2);
+          assert.ok(low.value.x <= s.x - offset && high.value.x >= s.x + offset);
+          assert.ok(low.value.z <= s.z - offset && high.value.z >= s.z + offset);
+        }
+      }
+      assert.equal(high.value.y, Math.max(...bulbs.map(({ sphere: s }) => s.y + s.w)));
+    }
+  }
+  assert.equal(loops(captureShader(tuned.e)).length, 3);
+});
+
+test("longer night pools light the floor, preserving the ceiling, rim and wall cut", limit, () => {
+  const { vec3, vec4 } = TSL;
+  const red = (down: number, across = 0, reach?: number, wall = false) => {
+    const pool = nightPoolNode(vec4(0, 0, 0, 1.5), vec4(1, 0.61, 0.23, 0),
+      vec3(across, -down, 0), vec3(0, down >= 0 ? 1 : -1, 0), wall ? vec4(1, 0, 0, 0) : undefined, reach);
+    return evaluate(pool as Node, 0);
+  };
+  assert.equal(red(2.3), 0);
+  assert.ok(red(2.3, 0, 4) > red(2.3, 0.8, 4) && red(2.3, 0.8, 4) > 0);
+  assert.ok(red(1.8, 1.8, 4) > 0, "the pool can extend beyond the old radius at an angle");
+  assert.ok(red(3.9, 0, 4) > 0);
+  assert.equal(red(4, 0, 4), 0);
+  assert.equal(red(1, 0, 0.5), 0);
+  assert.equal(red(2.3, -0.1, 4, true), 0);
+  for (const down of [-2, -1, -0.5, 0]) assert.equal(red(down, 0.5, 4), red(down, 0.5));
+});
+
 test("shaded bulbs light the floor beyond 1.5 m and cut off at the horizontal", limit, async t => {
   const { e, gfx } = await build([festoon({ design: "shaded" })], t);
   gfx.update(6);

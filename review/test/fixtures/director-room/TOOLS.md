@@ -85,7 +85,7 @@ src/portalState.ts     the portals' state at any time, from the walk alone: ring
 src/portalMath.ts      portal per-splat equations (explicit-input GLSL, float32 CPU center evaluator for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
 src/portalFx.ts        what an open portal looks like: the spark ring, the peel, its light, the glow (with portal.tsl.ts)
 src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 CPU center evaluators for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
-src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, unrolled, rippling; Radix modifiers and generators (with fx.tsl.ts) over src/fxMath.ts
+src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, graded, unrolled, rippling; Radix modifiers and generators (with fx.tsl.ts) over src/fxMath.ts
 src/fxState.ts         the film's effects (src/blocking.ts EFFECTS) resolved to world points and seconds
 src/gfxItems.ts        experimental: this project's graphics inside the scan (signs, labels, a dimension, a title,
                        routes, tickers, paint and arrows). Empty = none. Fitted graphics need Radix on WebGPU
@@ -261,6 +261,34 @@ are limited to 10,000 meters and speeds to 10,000 m/s. Pattern settings use `PAT
 `src/morphlab/defaults.ts`, including limits of 6 emitters, 6 instances and 12 for symmetry.
 A look's name has at most 100 characters and its note 1,000. A look file and `looks.json` have at most 1 MB each.
 These limits apply to look files and their fit overrides. The id `none` is reserved for removing a look.
+
+### Fit a look to a reference picture
+
+```
+python -I tools/reflook.py <picture> --still a.png --still b.png --id match [--amount 0.7] [--dry-run]
+python -I tools/reflook.py <picture> --base night --still a.png --still b.png --id night-match
+python -I tools/reflook.py <picture> --still a.png --still b.png --refine night-match --render a1.png --render b1.png
+python -I tools/lookstats.py <picture>       brightness, colors, haze, lamps and sky share
+```
+
+Choose two or three camera positions. Without a base, use ungraded PNGs of the film. With `--base night`,
+render `src/looks/night.json` with `--held` at those positions first. The new look copies the base effects
+in order and adds one grade. The base stays intact. If a project overrides the base in `src/looks/looks.json`,
+the two ids must resolve to the same base effects. The tool leaves those overrides untouched.
+
+A grade adjusts color. To light lamps, use a night
+effect and place the lamps in the project. For settled snow, install the snow layer, meter exposure again
+and use stills of the snowy scene. Indoor areas can stay dry.
+
+The tool fits the reference to the rendered surfaces on the CPU. It excludes bright lamps and windows
+from dark references and night samples. Inspect `tools/out/reference/<id>/sheet.jpg` and `report.json`.
+Render the new look with `--held` at the same positions. To correct differences between the prediction
+and the render, repeat the original picture and stills and supply each new PNG in the same order with
+`--refine`. The sheet labels the previous renders and the new predictions. Render again after a correction.
+Two corrections are available per fit. The original amount is retained.
+
+The tool keeps images local and writes no image into `src/` or `public/`. `--replace` starts a new fit
+over an unedited look the tool wrote. `--refine` also requires the original report. PlayCanvas cannot draw a grade.
 
 ## Save a look as a splat
 
