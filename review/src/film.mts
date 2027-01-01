@@ -412,10 +412,11 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
 
   const total = motion.DURATION_IN_FRAMES;
   const focus = motion.FOCUS_SOURCE ?? "unknown (the motion model does not say)";
-  // The practice film uses its subject points until someone measures focus for it.
   const origin = resolve(root, ".forked_from");
+  const creation = existsSync(origin) ? readFileSync(origin, "utf8").split(/\r?\n/) : [];
+  // The practice film uses its subject points until someone measures focus for it.
   const practice = focus.startsWith("subject points: afdepth.json is stale (frames 0 vs ") &&
-    existsSync(origin) && readFileSync(origin, "utf8").split(/\r?\n/).includes("tutorial: queensboro-tutorial");
+    creation.includes("tutorial: queensboro-tutorial");
   const focusSource = practice ? "subject points (tutorial)" : focus;
 
   let poseSum = 0;
@@ -759,8 +760,8 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     format: "splat-walkthrough-film",
     calibrated: calibrated(scene),
     calibrationTodo: hasCalibrationTodo(scene),
-    starterScene: isStarterScene(scene) && (!track.film || (track.film.places.length === 1 &&
-      !track.film.portals.length && !track.film.places[0].added?.length)),
+    starterScene: creation.includes("timeline: 1") && isStarterScene(scene) &&
+      (!track.film || (track.film.places.length === 1 && !track.film.portals.length && !track.film.places[0].added?.length)),
     version: 1,
     conventions: `${track.conventions} Room frame: world (x, z) = C + u*A + v*N. Times are seconds on the film's clock; frame = round(t * fps).`,
     project: { name: projectName, engine: detectEngine(root) },

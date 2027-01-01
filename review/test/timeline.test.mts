@@ -75,7 +75,7 @@ test("refs, anchors, until and wake given with the input ride on the segments; n
 });
 
 test("a provisional walk shows no measured speed", {timeout:2000}, () => {
-  const film = { ...starter, starterScene: true, timeline: { rows: rowsFromFilm(base) } } as unknown as FilmDoc;
+  const film = { ...starter, timeline: { rows: rowsFromFilm(base) } } as unknown as FilmDoc;
   const { rows } = filmForLaunch(film, "?timeline=1").timeline;
   assert.match(JSON.stringify(filmForLaunch(film, "").timeline.rows), /walk 0.60 m\/s/);
   assert.equal(row(rows,"speed"),undefined);

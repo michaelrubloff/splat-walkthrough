@@ -354,7 +354,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     const got = await win<Still>("POST", "/api/v1/still", t === undefined ? {} : { t });
     return {
       content: [jpeg(got.jpeg), { type: "text" as const, text: stillCaption("Still", got) }],
-      ...(got.provisional && { structuredContent: { provisional: true } }),
+      ...(got.provisional && { _meta: { provisional: true } }),
     };
   })());
 

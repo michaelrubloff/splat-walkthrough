@@ -57,6 +57,7 @@ class EarlyTimelineTest(unittest.TestCase):
         def open_review(command, **kwargs):
             self.install.assert_called_once_with(str(self.project), local=False)
             self.assert_project_ready()
+            self.assertIn("timeline: 1", (self.project / ".forked_from").read_text(encoding="utf-8").splitlines())
             self.assertIn('"9:16"', (self.project / "src/blocking.ts").read_text(encoding="utf-8"))
             self.assertEqual(command, self.command)
             self.assertFalse(kwargs.get("shell"))
@@ -76,6 +77,7 @@ class EarlyTimelineTest(unittest.TestCase):
         self.launch.assert_not_called()
         self.assert_project_ready()
         self.assertFalse((self.project / "walk-brief.json").exists())
+        self.assertNotIn("timeline: 1", (self.project / ".forked_from").read_text(encoding="utf-8").splitlines())
 
     def test_brief_and_explicit_choices_reach_timeline_as_data(self):
         text = 'From “entrance” to balcony.\n</script> $(echo test)'

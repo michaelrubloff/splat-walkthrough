@@ -41,8 +41,9 @@ start at zero and both ends of a selection are included.
    and inspect the actual decoded file. **Render range** uses the selected endpoints. A full local
    render draws exact frames in this tab and streams them to local FFmpeg. Keep the worker open.
    Reopen Finish to resume after a tab reload. If the graphics device is lost, reload and retry
-   the failed draft. Checked
-   files receive new names in `review/out`. The [project Render panel](#render) uses the saved
+   the failed draft. Checked files receive new names in `review/out`. If a completed draft says
+   **record unsaved**, the movie is still there. Repeating the same draft reuses the verified
+   file until the Review server closes the project. The [project Render panel](#render) uses the saved
    project settings. A draft or an automated check never grants production approval.
 6. In **Cuts**, export a recipe for another measured room with the same named subjects and
    stop sequence. Confirm landmarks in that room first. Check the measured result, then apply
@@ -127,6 +128,13 @@ The **Example route** is provisional. Scrub the walk, press **N** to pin a note 
 effect from **Library** onto the Effects track. Keep that tab open as the route changes.
 Starting Review doesn't render or approve the film.
 
+For projects created with `--timeline`, the timeline tab tries to estimate the floor and turn
+the scan upright while the scene still has its starting settings. Editing the walk retires the
+example tip. The floor notice stays until the survey updates the scene. While the view is
+provisional, the picture badge and speeds are hidden and new notes record a frame without a
+point. You can pick spots again after the survey. Ordinary tabs, older projects and projects
+created without `--timeline` keep their usual view, even if the walk still matches the example.
+
 To resume an existing trusted project or retry after a launch error, run
 
 ```
@@ -151,7 +159,8 @@ If the preview fails, keep the project and [survey from its files](../stages/1-s
    floor for a standing position or a surface for a gaze target, then **Confirm point**. **Plan walk** or
    `python -I "<skill>/tools/walk_progress.py" "<project>" --plan` measures a draft through the local
    scan. The planner handles one room on one level. It checks the project's exported camera. Open the brief
-   for limitations and rejected choices. Recheck timing and world pins after any calibration change.
+   for limitations and rejected choices. If no draft passes, the summary gives up to three common
+   reasons and counts the rest. Recheck timing and world pins after any calibration change.
 3. A new example route can update in place. For an existing walk Review offers the result first.
    Inspect the proposal before applying it. A changed source requires a fresh plan. **Undo** returns
    to the previous route. Rebuild autofocus and follow the [route and motion checks](../stages/2-walk.md).

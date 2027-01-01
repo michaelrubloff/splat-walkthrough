@@ -1,4 +1,5 @@
 export const starter = {
+  starterScene: true,
   project: { name: "new scan", engine: "unknown" as const },
   move: "walk" as const,
   route: { curve: "catmull-rom-centripetal" as const, waypoints: [

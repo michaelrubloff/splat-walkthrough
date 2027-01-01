@@ -4,7 +4,6 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import type { FilmDoc } from "./film-types.ts";
-import { isExampleRoute } from "./page/earlyTimeline.ts";
 import { renderPython } from "./renderPython.mts";
 
 type World = [number, number, number];
@@ -237,7 +236,7 @@ export function previewFloor(root: string, signal?: AbortSignal) {
   return (doc: FilmDoc | null) => {
     const stamp = doc?.scanStamps["scene.ply"];
     const version = doc?.sourceVersions?.["src/scene.json"];
-    if (signal?.aborted || !doc?.starterScene || !isExampleRoute(doc) || !stamp || !version) return null;
+    if (signal?.aborted || !doc?.starterScene || !stamp || !version) return null;
     const key = JSON.stringify([stamp, version]);
     if (last?.key === key) return last.result;
     const result = inventory(renderPython(root, process.platform),

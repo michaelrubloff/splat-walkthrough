@@ -147,7 +147,8 @@ test("a failed final record warns and cleans up a good "+(meter?"measurement":"m
     Object.assign(film.track.frames[0],{ev:0,wb:[1,1,1]});
     return {film};
   });
-  const {row,writer}=await call({op:"start",config:{...settings,from:0},meter,lo:0,hi:0});
+  const start={op:"start",config:{...settings,from:0},meter,lo:0,hi:0};
+  const {row,writer}=await call(start);
   Object.assign(stream,{width:row.width,height:row.height});
   const png=Buffer.alloc(33);
   png.writeUInt32BE(0x89504e47); png.writeUInt32BE(row.width,16); png.writeUInt32BE(row.height,20);
@@ -174,6 +175,7 @@ test("a failed final record warns and cleans up a good "+(meter?"measurement":"m
     assert.ok(result.recordWarning.includes("review/out/") && result.recordWarning.includes(row.file));
     assert.equal(worker.movie(root,row.id),join(root,row.file));
     assert.equal(readFileSync(join(root,row.file),"utf8"),"checked movie");
+    assert.deepEqual(await call(start),{reused:true,row:listed});
   }
   assert.equal(worker.activity(root),null);
   assert.deepEqual(fs.readdirSync(join(root,"review/out")).filter(x=>x.startsWith("draft-")),[]);

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { promisify } from "node:util";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,6 +15,7 @@ import { killProcessTree, spawnRevealCommand } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderPlan, RenderState } from "../src/render-types.ts";
 import { createRenderView } from "../src/page/renderView.ts";
 import { starter as example } from "./exampleRoute.mts";
+import { pageFunctions } from "./pageFunctions.mts";
 import { filmForLaunch, previewPlacement, previewPose } from "../src/page/earlyTimeline.ts";
 import { progressLine } from "../src/page/progress.ts";
 import { isStarterScene, previewFloor } from "../src/progress.mts";
@@ -1254,7 +1256,7 @@ test("a failed estimate is retried and closing Review stops its replacement", TE
   const { dir } = makeMinimalProject();
   const file = join(dir, "review/out/film.json");
   const film = JSON.parse(readFileSync(file, "utf8"));
-  Object.assign(film, example, { starterScene: true });
+  Object.assign(film, example);
   film.scanStamps = { "scene.ply": "invalid" };
   film.sourceVersions = { "src/scene.json": "version" };
   writeFileSync(file, JSON.stringify(film));
@@ -1285,17 +1287,20 @@ test("a failed estimate is retried and closing Review stops its replacement", TE
 
 // Exercise the real panel and HTTP routes. Only the drawing process, machine
 // readings, browser elements and clock are stand-ins.
-for (const kind of ["starter", "starter with sky", "starter with authored walk", "TODO remark", "rounded axes", "missing floor", "surveyed"]) {
+for (const kind of ["starter", "starter with sky", "legacy", "survey-first", "TODO remark", "rounded axes", "missing floor", "surveyed"]) {
   test(`Render plans and starts with a ${kind} scene`, TEST_TIMEOUT, async t => {
-    const authored = kind === "starter with authored walk";
-    const starter = kind.startsWith("starter") && !authored, surveyed = kind === "surveyed";
-    const todo = starter || authored || kind === "TODO remark";
+    const starter = kind.startsWith("starter"), surveyed = kind === "surveyed";
+    const generated = starter || kind === "legacy" || kind === "survey-first";
+    const todo = generated || kind === "TODO remark";
     const parent = mkdtempSync(join(tmpdir(), "review-calibration-"));
     const root = join(parent, "room");
     const scene = join(root, "src/scene.json");
+    const blocking = join(root, "src/blocking.ts");
+    const origin = join(root, ".forked_from");
+    const marked = () => readFileSync(origin, "utf8").split(/\r?\n/).includes("timeline: 1");
     const scan = join(parent, "scan.ply");
     try {
-      if (starter || authored) {
+      if (generated) {
         const python = renderPython(parent, process.platform);
         const missing = missingPython(python);
         if (missing) {
@@ -1303,10 +1308,14 @@ for (const kind of ["starter", "starter with sky", "starter with authored walk",
           return t.skip(missing);
         }
         copyFileSync(join(RADIX_FIXTURE, "public/scene.ply"), scan);
+        // Run the real setup, replacing just the browser handoff.
         execFileSync(python, [
-          "-I", "-B", "-X", "utf8", resolve(import.meta.dirname, "../../tools/new_scan.py"),
+          "-I", "-B", "-X", "utf8", "-c",
+          "import sys; sys.path.insert(0, sys.argv.pop(1)); import new_scan; new_scan.open_timeline = lambda *_: None; new_scan.main()",
+          resolve(import.meta.dirname, "../../tools"), ...(kind === "survey-first" ? [] : ["--timeline"]),
           "--name", "room", "--scan", scan, "--brief", "Walk across the room",
         ], { timeout: 30000, windowsHide: true });
+        assert.equal(marked(), kind !== "survey-first");
       } else {
         tempProject(RADIX_FIXTURE, { into: parent, name: "room" });
       }
@@ -1318,17 +1327,29 @@ for (const kind of ["starter", "starter with sky", "starter with authored walk",
         removeTempProject(parent);
         return t.skip(missing);
       }
-      if (starter || authored) {
-        if (kind === "starter with sky") {
+      if (generated) {
+        if (kind === "legacy") {
+          writeFileSync(origin, readFileSync(origin, "utf8").replace("timeline: 1\n", ""));
+          writeFileSync(blocking, readFileSync(blocking, "utf8").replace("EFFECTS: FxCue[] = []",
+            'EFFECTS: FxCue[] = [{ kind: "fog", at: 1, grow: 4, reach: 25 }]'));
+          const gfx = join(root, "src/gfxItems.ts");
+          writeFileSync(gfx, readFileSync(gfx, "utf8").replace("// gfx-add:",
+            '{ kind: "title", name: "hall", t0: 0, at: {u:2,v:0}, faceToward:{u:0,v:0}, cap:1, base:1, lines:["Hall"] },\n    // gfx-add:'));
+          assert.equal(marked(), false);
+        }
+        if (kind === "survey-first") {
+          execFileSync(python, ["-I", "-B", resolve(import.meta.dirname, "../../tools/engine_sync.py"), root],
+            { windowsHide: true, timeout: 30000 });
+          assert.equal(marked(), false);
+        }
+        if (kind === "starter with sky" || kind === "survey-first") {
           const sky = join(parent, "sky.ply");
           copyFileSync(scan, sky);
           execFileSync(python, ["-I", "-B", "tools/addplace.py", "--sky", sky],
             { cwd: root, windowsHide: true, timeout: 30000 });
+          assert.equal(marked(), starter);
         }
         const neutral = JSON.parse(readFileSync(scene, "utf8"));
-        // An authored route can still use the original, untouched metric scene.
-        const blocking = join(root, "src/blocking.ts");
-        if (authored) writeFileSync(blocking, readFileSync(blocking, "utf8").replace("u: 2.0,", "u: 3.0,"));
         assert.equal(isStarterScene(neutral), true);
         for (const change of [
           { TODO: "Confirm scale" }, { scale: 1.01 }, { floor: 0.001 }, { flipX: true }, { rot: [0, 0.01, 0] },
@@ -1359,13 +1380,31 @@ for (const kind of ["starter", "starter with sky", "starter with authored walk",
       },
     }, () => removeTempProject(parent));
     const get = (path: string) => fetchT(server.url + "/" + path);
+    if (kind === "legacy") {
+      const { stdout } = await promisify(execFile)(process.execPath,
+        [resolve(import.meta.dirname, "../review.mts"), "timeline", root, "--no-open"], { timeout: 30000, windowsHide: true });
+      assert.equal(stdout.trim(), server.url + "/?timeline=1");
+      assert.equal(marked(), false);
+    }
     const app = await get("app?timeline=1");
     assert.equal(app.status, 200);
     const tip = (await app.text()).match(/<strong>Example route<\/strong>(.*?)<\/span>/)?.[1] ?? "";
     assert.match(tip, /Scrub the timeline.*<kbd>N<\/kbd>.*pin a note/);
     assert.doesNotMatch(tip, /drag|effect/i);
-    const exported = await (await get("api/film")).json() as FilmDoc;
+    const readFilm = async () => (await (await get("api/film")).json()) as FilmDoc;
+    const exported = await readFilm();
     const film = filmForLaunch(exported, "?timeline=1");
+    const requests: string[] = [];
+    const page = { film, AbortSignal, showError: assert.fail, previewPose,
+      fetch: async (url: string) => { requests.push(url); return { ok: false }; } };
+    const { requestPreviewFloor } = pageFunctions(["requestPreviewFloor"], page);
+    function checkRequests(doc: FilmDoc, expected: boolean) {
+      page.film = doc;
+      requestPreviewFloor();
+      assert.deepEqual(requests.splice(0), expected ? ["api/preview-floor"] : []);
+    }
+    checkRequests(film, starter);
+    checkRequests(filmForLaunch(exported, ""), false);
     assert.equal(film.calibrated, surveyed);
     assert.equal(film.calibrationTodo, todo);
     assert.equal(film.starterScene, starter);
@@ -1393,12 +1432,12 @@ for (const kind of ["starter", "starter with sky", "starter with authored walk",
     } else {
       assert.equal(estimate, null);
       assert.equal(previewFloor(root)(film), null, "no worker promise");
-      if (authored) {
-        assert.equal(exported.starterScene, true);
-        assert.equal(film.route.waypoints[1].u, 3);
-        assert.deepEqual(film, filmForLaunch(exported, ""));
-        assert.equal(previewFloor(root)(exported), null);
-      } else if (todo) {
+      assert.deepEqual(film, filmForLaunch(exported, ""));
+      if (kind === "legacy") {
+        assert.equal(film.route.waypoints[1].u, 2);
+        assert.equal(film.values!.effects[0].kind, "fog");
+        assert.equal(film.values!.graphics[0].kind, "title");
+      } else if (kind === "TODO remark") {
         assert.equal(film.track.scene.floor, 5.2);
         assert.equal(film.track.scene.flipX, true);
       }
@@ -1475,5 +1514,33 @@ for (const kind of ["starter", "starter with sky", "starter with authored walk",
     assert.equal(starts, 1);
     checkWarning();
     assert.equal(readFileSync(scene, "utf8"), before);
+    if (kind === "starter" || kind === "legacy") {
+      t.mock.restoreAll();
+      await fetchT(server.url + "/api/render", { method: "DELETE" });
+      writeFileSync(blocking, readFileSync(blocking, "utf8").replace("u: 2.0,", "u: 3.0,"));
+      await eventually("edited walk", async () => (await readFilm()).route.waypoints[1].u === 3);
+      const afterEdit = await readFilm();
+      const edited = filmForLaunch(afterEdit, "?timeline=1");
+      checkRequests(edited, starter);
+      assert.equal(edited.timeline.rows.some(row => row.id === "speed"), !starter);
+      assert.deepEqual(await (await get("api/preview-floor")).json(), estimate);
+      if (!starter) {
+        assert.deepEqual(edited, filmForLaunch(afterEdit, ""));
+        return;
+      }
+      assert.deepEqual(previewPose(edited, estimate), estimate.pose);
+      const measured = JSON.parse(before);
+      delete measured.TODO;
+      measured.room.note = "Measured room";
+      measured.floor = 0.2;
+      writeFileSync(scene, JSON.stringify(measured));
+      await eventually("surveyed scene", async () => (await readFilm()).calibrated === true);
+      const updated = await readFilm();
+      assert.equal(marked(), true);
+      assert.equal(updated.starterScene, false);
+      assert.deepEqual(filmForLaunch(updated, "?timeline=1"), filmForLaunch(updated, ""));
+      checkRequests(updated, false);
+      assert.equal(await (await get("api/preview-floor")).json(), null);
+    }
   });
 }

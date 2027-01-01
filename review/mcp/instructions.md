@@ -80,8 +80,9 @@ start "window closed, from files". For an interactive walkthrough, open the trus
 and survey-first requests. If the preview fails, explain why and continue with Stage 1 from project files.
 Use manual blocking in Stage 2 without Review or outside a single room on one level.
 Other tools need the window running. `grab_still` also needs an open browser tab.
-When a still has `provisional: true`, it shows the preview before the survey has confirmed the floor and
-upright direction. Wait for the surveyed view before judging placement or taking measurements.
+When the caption says **Provisional view**, the survey has yet to confirm the floor and upright
+direction. `grab_still` also sets `_meta.provisional` to `true` alongside the image and caption.
+Wait for the surveyed view before judging placement or taking measurements.
 
 ## Ask the user first
 

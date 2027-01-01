@@ -13,7 +13,10 @@ import unittest
 
 for package in ('numpy', 'scipy'):
     if importlib.util.find_spec(package) is None:
-        raise unittest.SkipTest(f'Missing Python package: {package}')
+        reason = f'Missing Python package: {package}'
+        if 'CI' in os.environ:
+            raise RuntimeError(reason)
+        raise unittest.SkipTest(reason)
 
 import numpy as np
 
@@ -249,6 +252,11 @@ assert.ok(result.source.includes('u: 2.45'));
 
 
 class HeightTest(Bounded):
+    def test_summary_prioritizes_common_reasons_and_counts_other_distinct_reasons(self):
+        problems = ['early', 'step', 'turn', 'speed', 'late', 'turn.', 'step', 'turn', 'speed', 'late']
+        self.assertEqual(rejection_reason(problems),
+                         'No draft passed. turn. step. speed. 2 more reasons in the details. Review the marked points.')
+
     def test_flat_floor_reports_the_lens_and_keeps_other_failures(self):
         from scipy.spatial import cKDTree
         room = SimpleNamespace(space=cKDTree([[4, 1.75, 0]]), distances=lambda feet: np.ones(len(feet)))

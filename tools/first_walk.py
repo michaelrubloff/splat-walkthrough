@@ -6,6 +6,7 @@ The caller owns installation, source-version reconciliation and undo. This proce
 only to --out and the standard shared splat cache, never to the film's source.
 """
 import argparse
+from collections import Counter
 import hashlib
 import heapq
 import json
@@ -399,9 +400,13 @@ def stamp(root):
 
 
 def rejection_reason(problems):
-    # Keep each distinct explanation once. The details list every pace separately.
-    reasons = dict.fromkeys(problem.rstrip('.') for problem in problems)
-    return 'No draft passed. ' + '. '.join(reasons) + '. Review the marked points.'
+    # Ties keep the order of the candidates. The details list every pace separately.
+    reasons = Counter(problem.rstrip('.') for problem in problems)
+    summary = '. '.join(reason for reason, _ in reasons.most_common(3))
+    extra = len(reasons) - 3
+    if extra > 0:
+        summary += f'. {extra} more reason' + ('s' if extra > 1 else '') + ' in the details'
+    return 'No draft passed. ' + summary + '. Review the marked points.'
 
 
 def plan_walk(root, temp, node, report):

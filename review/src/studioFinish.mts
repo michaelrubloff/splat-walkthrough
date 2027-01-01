@@ -117,7 +117,13 @@ const measuring = new Map<string,Promise<unknown>>();
 export const activity = (root:string) => jobs.get(root)?.row.meter ? "exposure measurement" :
   jobs.has(root) ? "draft render" : measuring.has(root) ? "focus measurement" : null;
 export const busy = (root:string) => !!activity(root);
-function rows(root:string):RecordRow[] { return read(root,log,[]); }
+function rows(root:string):RecordRow[] {
+  const results=unsaved.get(root);
+  return read(root,log,[]).map((saved:RecordRow)=>{
+    const result=saved.state==="running" && results?.get(saved.id);
+    return result ? {...result,unsaved:true} : saved;
+  });
+}
 function save(root:string,row:RecordRow) {
   editProjectFile(root,log,src=>JSON.stringify([row,...(src ? JSON.parse(src) : []).filter((x:RecordRow)=>x.id!==row.id)]));
 }
@@ -356,9 +362,7 @@ async function end(root:string,job:Job,refresh:()=>Promise<any>) {
 
 async function status(root:string,film:FilmDoc,job?:Job) {
   const depth=read(root,af), levels=read(root,ae);
-  const records=rows(root).map(saved=>{
-    const result=saved.state==="running" && unsaved.get(root)?.get(saved.id);
-    const row=result ? {...result,unsaved:true} : saved;
+  const records=rows(root).map(row=>{
     if (row.state==="running" && row.id!==job?.row.id) return {...row,state:"failed",reason:"Worker interrupted. Retry this range."};
     if (row.state==="complete" && !playable(root,row)) return {...row,state:"failed",reason:"Missing or changed movie. Restore the file or retry."};
     return row;

@@ -169,14 +169,15 @@ test("a still and a note wait for the full picture before they move the playhead
   assert.deepEqual(log, ["complete", "complete done", "exact 5", "exact done", "thumb 320", "thumb done"]);
 });
 
-const untouched = { ...starter, starterScene: true, calibrated: false, timeline: { rows: [] } } as unknown as FilmDoc;
+const untouched = { ...starter, calibrated: false, timeline: { rows: [] } } as unknown as FilmDoc;
+const unmarked = { ...untouched, starterScene: false };
 const [start, end] = untouched.route.waypoints;
 const authored = { ...untouched, route: { ...untouched.route, waypoints: [start, { ...end, u: 3 }] } };
 
-test("only the example walk in a timeline tab disables spot picking and saves provisional notes", bounded, async () => {
+test("provisional notes and spot picking depend on the launch and scene, even after walk edits", bounded, async () => {
   const point = { u: 1, v: 2, y: 0 };
-  for (const source of [authored, untouched]) for (const search of ["?timeline=1", "", "?timeline=0"]) {
-    const starterScene = source === untouched && search === "?timeline=1";
+  for (const source of [authored, untouched, unmarked]) for (const search of ["?timeline=1", "", "?timeline=0"]) {
+    const starterScene = source !== unmarked && search === "?timeline=1";
     const film = filmForLaunch(source, search);
     const view = { pick: () => point, canvasThumbJpeg: async () => "data:image/jpeg;base64,AAAA" };
     const { pickSpotAt, saveNoteAtFrame, formatTitleLine } = pageFunctions(["pickSpotAt", "saveNoteAtFrame", "formatTitleLine"], {
@@ -187,7 +188,7 @@ test("only the example walk in a timeline tab disables spot picking and saves pr
     if (starterScene) await assert.rejects(pickSpotAt(5, 10, 20), /Calibrate/);
     else assert.equal(await pickSpotAt(5, 10, 20), point);
     const glide = filmForLaunch({ ...source, move: "glide", glide: { speed: 1, height: 2, ease: 1 } }, search);
-    assert.match(String(formatTitleLine(glide)), /1\.00 m\/s at 2\.00 m/);
+    assert.equal(/1\.00 m\/s at 2\.00 m/.test(String(formatTitleLine(glide))), !starterScene);
     const note = await saveNoteAtFrame(5, "Here", point) as { provisional?: boolean; point: unknown };
     assert.equal(note.provisional, starterScene ? true : undefined);
     assert.equal(note.point, starterScene ? null : point);
@@ -228,11 +229,11 @@ test("the badge says sharpening while the light 4K picture plays from base color
   assert.equal(shown(), "exact");
   assert.equal(badge.hidden, false);
   assert.equal(context.floorLine.hidden, true);
-  Object.assign(context,{film:filmForLaunch(authored, "?timeline=1")});
+  Object.assign(context,{film:filmForLaunch(unmarked, "?timeline=1")});
   assert.equal(shown(), "exact");
   assert.equal(badge.hidden, false);
   assert.equal(context.floorLine.hidden, true);
-  Object.assign(context,{film:filmForLaunch(untouched, "?timeline=1")});
+  Object.assign(context,{film:filmForLaunch(authored, "?timeline=1")});
   assert.equal(shown(),"provisional");
   assert.equal(badge.hidden, true);
   assert.equal(badge.textContent,"");
@@ -392,7 +393,7 @@ test("an old note marker stays hidden on the provisional view", bounded, () => {
   const elSpotMarker = {hidden:true, style:{}};
   const film = {track:{frames:[{pos:[0,0,0],quat:[0,0,0,1]}],camera:{hFov:90}}};
   const context = { landmark:null, marker:{frame:0,point:{world:[1,0,-2]}}, switches:{film}, state:{frame:0},
-    projectPoint, elSpotMarker, currentSize:()=>[640,360], film:filmForLaunch(authored, "?timeline=1") };
+    projectPoint, elSpotMarker, currentSize:()=>[640,360], film:filmForLaunch(unmarked, "?timeline=1") };
   const { projectMarker } = pageFunctions(["placeMarker","projectMarker"], context);
   projectMarker();
   assert.equal(elSpotMarker.hidden, false);

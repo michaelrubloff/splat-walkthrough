@@ -530,8 +530,9 @@ def main(argv=None):
         os.rmdir(dest)
         stop(f"couldn't hard-link the scan into {dest} ({e}). Both must be on one volume whose file system has hard "
              f"links (NTFS, APFS, ext4; not exFAT or FAT32). {HOW}")
+    launch = "timeline: 1\n" if a.timeline else ""
     write(os.path.join(dest, ".forked_from"),
-          f"{src}\n{datetime.datetime.now().isoformat(timespec='seconds')}\nengine: {engine}\n")
+          f"{src}\n{datetime.datetime.now().isoformat(timespec='seconds')}\nengine: {engine}\n{launch}")
 
     # Skip another capture's inventory at copy time, including unused shape files.
     inventory = any((Path(src) / path).exists() for path in ("src/objects.json", "src/objects"))

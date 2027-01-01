@@ -64,14 +64,18 @@ export const WAIT_MS = 60_000;
 // Check the interpreter the tool will use, with the same isolated package search.
 // Leave broken installations and unexpected probe failures visible to the test.
 export function missingPython(exe: string, ...packages: string[]): string | undefined {
+  function unavailable(reason: string) {
+    if (process.env.CI !== undefined) assert.fail(reason);
+    return reason;
+  }
   const probe = "import importlib.util, sys; print(', '.join(p for p in sys.argv[1:] if importlib.util.find_spec(p) is None))";
   const result = spawnSync(exe, ["-I", "-B", "-c", probe, ...packages],
     { encoding: "utf8", timeout: 10000, windowsHide: true });
-  if ((result.error as NodeJS.ErrnoException)?.code === "ENOENT" || result.status === 9009) return "Python is missing";
+  if ((result.error as NodeJS.ErrnoException)?.code === "ENOENT" || result.status === 9009) return unavailable("Python is missing");
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr);
   const missing = result.stdout.trim();
-  return missing ? "Missing Python packages: " + missing : undefined;
+  return missing ? unavailable("Missing Python packages: " + missing) : undefined;
 }
 
 /** A process id that belongs to no process: Linux ids never go that high, and the id of a process that has just ended can be given out again. */

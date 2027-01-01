@@ -26,15 +26,16 @@ recorded placement.
   before the survey. You can scrub the example route and pin notes while the assistant checks the scan.
   Say “survey first” for the earlier order or “no browser” to skip the window. For scripts, omit
   `--timeline` from `tools/new_scan.py`.
-- On a timeline-first launch with the original scene and example walk, Review tries to find the floor and
+- For projects created with `--timeline` that still have the starter scene, the timeline tab tries to find the floor and
   turn the preview upright. It checks all six axis directions and can use one of several levels
-  or a nearby patch of sloping ground. Linking a sky keeps the provisional notice, with the
+  or a nearby patch of sloping ground. Editing the walk or linking a sky keeps the provisional notice, with the
   picture badge and speeds hidden. You can scrub and pin frame notes while you wait for the survey.
   Reloading retries a failed estimate. The estimate leaves the project's calibration alone.
   Old notes still jump to their frames, with spot markers hidden in the provisional view.
-  The assistant sees a provisional label on stills from this view. Reopening an authored walk on
-  the timeline keeps the picture badge, speeds, glide figures and spot picking. New notes on
-  that walk keep their points even if you never changed the starter scene.
+  The assistant receives the image with a provisional label on stills from this view.
+  Once the survey changes the scene, the usual controls return. Older projects and projects
+  created without `--timeline` keep the picture badge, speeds, glide figures and spot picking
+  even when reopened on the timeline with the original scene and walk.
 - Render shows a neutral memory estimate while calibration is unconfirmed. Preview failures
   use the warning color even on a measured walk. A ready walk shows in green again.
 - If the device stops while opening at 4K, Review retries at 1080p. If the device stops on the
@@ -45,7 +46,8 @@ recorded placement.
   what to look at. After the survey, **Plan walk** measures a route through one room on one level.
   Plan walk respects your chosen lens height and gives the range for an out-of-bounds height.
   If the floor steps up or down, it explains that the assistant can lay out the route by hand.
-  When no draft passes, you can see why each candidate failed.
+  When no draft passes, Review lists the three most common reasons and counts the others.
+  The details show why each candidate failed.
 - In Review you can attach a direction to a frame, loop or point in the scan, save it as a draft and
   send it to a connected assistant. You can compare the result with the original frame in the same tab.
 
@@ -65,6 +67,7 @@ recorded placement.
   failure message visible. If Finish cannot save the record of a completed draft or exposure
   measurement, it explains why and gives the file location for a finished movie. The list
   shows the finished result with “record unsaved” for the rest of the Review session.
+  Repeating the same draft in that session reuses the verified movie.
 
 **Looks and objects**
 

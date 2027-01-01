@@ -663,7 +663,7 @@ test("structured edits are the agent's own steps: another session may undo them;
   checkAnswers();
 });
 
-test("grab_still flags a provisional image in the caption and structured answer", T, async t => {
+test("grab_still keeps the provisional image and flags it in the caption and metadata", T, async t => {
   const w = await startWindow(t);
   const page = fakePageClient(w.url, { answer: false });
   t.after(() => page.close());
@@ -676,7 +676,9 @@ test("grab_still flags a provisional image in the caption and structured answer"
   assert.equal((await post(w.url, path, { ...shot, provisional: "yes" })).status, 400);
   assert.equal((await post(w.url, path, { ...shot, provisional: true })).status, 200);
   const still = await pending;
-  assert.deepEqual(still.structuredContent, { provisional: true });
+  assert.equal(still.structuredContent, undefined);
+  assert.deepEqual(still._meta, { provisional: true });
+  assert.equal((still as ToolResult).content.find(c => c.type === "image")!.data, FAKE_JPEG_BASE64);
   assert.match(textOf(still as ToolResult), /Provisional view.*blue-night/);
   checkAnswers();
 });

@@ -22,6 +22,7 @@ test("only a timeline launch shows the tip for the starter route, independent of
 test("an existing walk, custom gaze, glide or older project opens without the starter tip", () => {
   const [start, end] = starter.route.waypoints;
   for (const changes of [
+    { starterScene: false },
     { route: { ...starter.route, waypoints: [start, { ...end, v: 1 }] } },
     { subjects: [{ ...starter.subjects[0], name: "cafe" }] },
     { values: { looks: [{ target: "path", o: 0, dur: 0.01 }] } },
@@ -64,6 +65,7 @@ test("only the starter's empty focus sample gets a shorter explanation, independ
   assert.deepEqual(lines.map(line => isExampleFocusWarning(search, starter, line)), [false, true, false]);
   const line = lines[1];
   assert.equal(isExampleFocusWarning("", starter, line), false);
+  assert.equal(isExampleFocusWarning(search, { ...starter, starterScene: false }, line), false);
   assert.equal(isExampleFocusWarning(search, { ...starter, move: "glide" }, line), false);
   assert.equal(isExampleFocusWarning(search, starter, line.replace("frames 0", "frames 200")), false);
   assert.equal(isExampleFocusWarning(search, starter, line + " (another failure)"), false);
